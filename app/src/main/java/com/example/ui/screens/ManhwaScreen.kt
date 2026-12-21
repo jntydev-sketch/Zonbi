@@ -1607,7 +1607,6 @@ internal fun ManhwaErrorActionBanner(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(settingsColors.cardContainer)
-            .border(1.dp, settingsColors.divider, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1710,7 +1709,6 @@ internal fun ManhwaPaginationRetryFooter(
             .padding(vertical = 8.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(settingsColors.cardContainer)
-            .border(1.dp, settingsColors.divider, RoundedCornerShape(14.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally

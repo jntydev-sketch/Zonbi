@@ -498,11 +498,6 @@ fun GroupedCard(
             .fillMaxWidth()
             .clip(cardShape)
             .background(resolvedCardColor)
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-                shape = cardShape
-            )
             .then(if (animateSize) Modifier.settingsAnimateContentSize() else Modifier)
             .padding(contentPadding),
         content = content

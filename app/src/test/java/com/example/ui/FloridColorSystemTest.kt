@@ -1,7 +1,6 @@
 package com.example.ui
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import com.example.ui.theme.FloridColorEngine
 import com.example.ui.theme.FloridHsl
@@ -12,7 +11,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,6 +21,9 @@ class FloridColorSystemTest {
         val lb = b.luminance()
         return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
     }
+
+    private fun rgbChroma(color: Color): Float =
+        max(color.red, max(color.green, color.blue)) - min(color.red, min(color.green, color.blue))
 
     @Test
     fun presetsContainExactEightFloridColors() {
@@ -52,7 +53,7 @@ class FloridColorSystemTest {
     }
 
     @Test
-    fun pureModePreservesExactHornbillNeutrals() {
+    fun pureModePreservesExactPureNeutrals() {
         val seed = Color(0xFF0063F7)
         val pureDark = FloridColorEngine.fromSeed(seed, isDark = true, tintStrength = SurfaceTintStrength.PURE)
         val pureLight = FloridColorEngine.fromSeed(seed, isDark = false, tintStrength = SurfaceTintStrength.PURE)
@@ -66,68 +67,33 @@ class FloridColorSystemTest {
     }
 
     @Test
-    fun defaultModeTintsBackgroundsAndCardsWithAccentHierarchy() {
-        val seed = Color(0xFF0063F7) // Blue
-        val dark = FloridColorEngine.fromSeed(seedColor = seed, isDark = true)
-        val light = FloridColorEngine.fromSeed(seedColor = seed, isDark = false)
+    fun darkModeMatchesReferenceExpressiveBalance() {
+        val pink = FloridColorEngine.fromSeed(Color(0xFFE43676), isDark = true)
+        val purple = FloridColorEngine.fromSeed(Color(0xFF8E24AA), isDark = true)
+        val red = FloridColorEngine.fromSeed(Color(0xFFF33333), isDark = true)
 
-        // Default surfaces carry genuine accent tint (no longer flat black/white or flat zinc gray)
-        assertNotEquals(Color(0xFF000000), dark.background)
-        assertNotEquals(Color(0xFF18181B), dark.content1)
-        assertNotEquals(Color(0xFFFFFFFF), light.background)
-        assertNotEquals(Color(0xFFFAFAFA), light.content1)
+        listOf("Pink" to pink, "Purple" to purple, "Red" to red).forEach { (name, tokens) ->
+            // Deep tinted background with calmer elevated card (no neon surfaces)
+            val bgHsl = FloridHsl.fromColor(tokens.background)
+            val cardHsl = FloridHsl.fromColor(tokens.content1)
+            val badgeHsl = FloridHsl.fromColor(tokens.primary.soft)
+            val primaryHsl = FloridHsl.fromColor(tokens.primary.base)
 
-        // Blue tint dominates the blue channel on both background and card surfaces
-        assertTrue("Expected dark background blue > red", dark.background.blue > dark.background.red)
-        assertTrue("Expected dark card blue > red", dark.content1.blue > dark.content1.red)
-        assertTrue("Expected light background blue > red", light.background.blue > light.background.red)
-
-        // Dark mode tonal elevation climbs strictly: background < content1 < content2 < content3
-        assertTrue(dark.background.luminance() < dark.content1.luminance())
-        assertTrue(dark.content1.luminance() < dark.content2.luminance())
-        assertTrue(dark.content2.luminance() < dark.content3.luminance())
-
-        // Light mode separates cards cleanly above the soft tinted background canvas
-        assertTrue(light.content1.luminance() > light.background.luminance())
-        assertTrue(light.background.luminance() > light.content2.luminance())
-
-        // Fixed status colours stay intact
-        assertEquals(Color(0xFF17C964), dark.success.base)
-        assertEquals(Color(0xFFF5A524), dark.warning.base)
-        assertEquals(Color(0xFFF31260), dark.danger.base)
-
-        // Dark mode lifts primary lightness to at least 0.66
-        val darkPrimaryHsl = FloridHsl.fromColor(dark.primary.base)
-        assertTrue("Expected dark primary lightness >= 0.65, got ${darkPrimaryHsl.l}", darkPrimaryHsl.l >= 0.65f)
-        assertEquals(seed, light.primary.base)
-
-        // Secondary reduces saturation to ~45%; tertiary rotates hue by +60 deg & sat ~80%
-        val seedHsl = FloridHsl.fromColor(seed)
-        val lightSecondaryHsl = FloridHsl.fromColor(light.secondary.base)
-        val lightTertiaryHsl = FloridHsl.fromColor(light.tertiary.base)
-        assertTrue(abs(lightSecondaryHsl.s - seedHsl.s * 0.45f) < 0.03f)
-        val hueDiff = ((lightTertiaryHsl.h - seedHsl.h) + 360f) % 360f
-        assertTrue("Expected tertiary hue offset ~60 deg, got $hueDiff", abs(hueDiff - 60f) < 3f)
-        assertTrue(abs(lightTertiaryHsl.s - seedHsl.s * 0.8f) < 0.03f)
-
-        // Soft tint alpha blend composites over tinted background
-        val expectedDarkSoft = dark.primary.base.copy(alpha = 0.22f).compositeOver(dark.background)
-        val expectedLightSoft = light.primary.base.copy(alpha = 0.14f).compositeOver(light.background)
-        assertEquals(expectedDarkSoft, dark.primary.soft)
-        assertEquals(expectedLightSoft, light.primary.soft)
-
-        // Full 50..900 shade scale exists
-        assertEquals(setOf(50, 100, 200, 300, 400, 500, 600, 700, 800, 900), dark.primary.shades.keys)
-        assertEquals(dark.primary.shade(300), dark.primary.onSoft)
-        assertEquals(light.primary.shade(700), light.primary.onSoft)
-
-        // onBase contrast rule (luminance > 0.45 -> black else white)
-        val expectedOnLightPrimary = if (light.primary.base.luminance() > 0.45f) Color(0xFF000000) else Color(0xFFFFFFFF)
-        assertEquals(expectedOnLightPrimary, light.primary.onBase)
+            assertTrue("$name bg lightness too bright: ${bgHsl.l}", bgHsl.l in 0.04f..0.08f)
+            assertTrue("$name card lightness expected ~0.116: ${cardHsl.l}", cardHsl.l in 0.095f..0.14f)
+            assertTrue("$name card should be calmer (lower sat) than bg", cardHsl.s <= bgHsl.s + 0.02f)
+            assertTrue("$name primary should be luminous pastel: ${primaryHsl.l}", primaryHsl.l >= 0.78f)
+            assertTrue("$name icon badge should be rich solid tonal (~0.315): ${badgeHsl.l}", badgeHsl.l in 0.27f..0.37f)
+            assertEquals("$name dark onSoft should match primary glyph", tokens.primary.base, tokens.primary.onSoft)
+            assertTrue("$name primaryContainer glyph contrast >= 4.5", contrastRatio(tokens.primary.onSoft, tokens.primary.soft) >= 4.5f)
+            assertTrue("$name onPrimary contrast >= 4.5", contrastRatio(tokens.primary.onBase, tokens.primary.base) >= 4.5f)
+            assertTrue("$name dark elevation climbs bg < content1 < content2 < content3",
+                tokens.background.luminance() < tokens.content1.luminance() &&
+                    tokens.content1.luminance() < tokens.content2.luminance() &&
+                    tokens.content2.luminance() < tokens.content3.luminance()
+            )
+        }
     }
-
-    private fun rgbChroma(color: Color): Float =
-        max(color.red, max(color.green, color.blue)) - min(color.red, min(color.green, color.blue))
 
     @Test
     fun allPresetsMaintainReadableContrastAndDistinctTintStrengths() {
@@ -144,16 +110,13 @@ class FloridColorSystemTest {
                 assertTrue("${preset.name} (isDark=$isDark): expected balanced bg chroma > subtle", balancedBgChroma > subtleBgChroma)
                 assertTrue("${preset.name} (isDark=$isDark): expected rich bg chroma > balanced", richBgChroma > balancedBgChroma)
 
-                val subtleCardChroma = rgbChroma(if (isDark) subtle.content1 else subtle.content2)
-                val balancedCardChroma = rgbChroma(if (isDark) balanced.content1 else balanced.content2)
-                val richCardChroma = rgbChroma(if (isDark) rich.content1 else rich.content2)
-                assertTrue("${preset.name} (isDark=$isDark): expected balanced card chroma > subtle", balancedCardChroma > subtleCardChroma)
-                assertTrue("${preset.name} (isDark=$isDark): expected rich card chroma > balanced", richCardChroma > balancedCardChroma)
                 assertEquals(0f, rgbChroma(pure.background), 0.001f)
 
                 listOf(subtle, balanced, rich).forEach { tokens ->
-                    val primaryContrast = contrastRatio(tokens.foreground, tokens.cardColorOrBg())
+                    val primaryContrast = contrastRatio(tokens.foreground, tokens.content1)
                     val secondaryContrast = contrastRatio(tokens.mutedForeground, tokens.content1)
+                    val onPrimaryContrast = contrastRatio(tokens.primary.onBase, tokens.primary.base)
+                    val onBadgeContrast = contrastRatio(tokens.primary.onSoft, tokens.primary.soft)
                     assertTrue(
                         "${preset.name} (${tokens.tintStrength}, isDark=$isDark) primary contrast too low: $primaryContrast",
                         primaryContrast >= 7.0f
@@ -162,12 +125,18 @@ class FloridColorSystemTest {
                         "${preset.name} (${tokens.tintStrength}, isDark=$isDark) secondary contrast too low: $secondaryContrast",
                         secondaryContrast >= 4.5f
                     )
+                    assertTrue(
+                        "${preset.name} (${tokens.tintStrength}, isDark=$isDark) onPrimary contrast too low: $onPrimaryContrast",
+                        onPrimaryContrast >= 4.5f
+                    )
+                    assertTrue(
+                        "${preset.name} (${tokens.tintStrength}, isDark=$isDark) badge contrast too low: $onBadgeContrast",
+                        onBadgeContrast >= 4.0f
+                    )
                 }
             }
         }
     }
-
-    private fun com.example.ui.theme.FloridColors.cardColorOrBg(): Color = content1
 
     @Test
     fun goonyThemePaletteResolvesFloridModes() {

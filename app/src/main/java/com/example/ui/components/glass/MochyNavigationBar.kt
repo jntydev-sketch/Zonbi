@@ -543,13 +543,7 @@ fun MochyNavigationBar(
     val colorScheme = androidx.compose.material3.MaterialTheme.colorScheme
     val isLight = !florid.isDark
     val pureBlack = !isLight && palette.bg == Color.Black
-    val chromeOutlineColor = if (isLight) {
-        colorScheme.outlineVariant
-    } else if (pureBlack) {
-        MochyChromeOutlineColor
-    } else {
-        colorScheme.outlineVariant.copy(alpha = 0.65f)
-    }
+    val chromeOutlineColor = if (isLight) colorScheme.outlineVariant else MochyChromeOutlineColor
     val pillHighlightColor = colorScheme.primary.copy(alpha = if (isLight) 0.16f else 0.22f)
     val selectedIndex by remember(selectedId, items) {
         derivedStateOf {

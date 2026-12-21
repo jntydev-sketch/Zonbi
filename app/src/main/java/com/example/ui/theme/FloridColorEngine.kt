@@ -3,7 +3,6 @@ package com.example.ui.theme
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +14,7 @@ import kotlin.math.min
 
 /**
  * Controls how strongly the selected accent seed tints backgrounds, cards,
- * borders, and neutral text across Dark and Light modes.
+ * and neutral text across Dark and Light modes.
  */
 enum class SurfaceTintStrength(
     val id: String,
@@ -34,7 +33,7 @@ enum class SurfaceTintStrength(
     SUBTLE(
         id = "subtle",
         label = "Subtle",
-        darkScale = 0.58f,
+        darkScale = 0.60f,
         lightScale = 0.55f,
         pureBase = false
     ),
@@ -48,8 +47,8 @@ enum class SurfaceTintStrength(
     RICH(
         id = "rich",
         label = "Rich",
-        darkScale = 1.42f,
-        lightScale = 1.38f,
+        darkScale = 1.45f,
+        lightScale = 1.35f,
         pureBase = false
     );
 
@@ -105,9 +104,8 @@ object ThemeTintPreferences {
 }
 
 /**
- * Pure-Kotlin port of Hornbill's `HColors` / `HColorRole` colour system extended
- * with perceptually balanced accent-tinted neutral surfaces (`background`,
- * `content1..4`, `border`, `borderStrong`, `foreground`, `mutedForeground`).
+ * HSL representation used to build perceptually balanced Material 3 Expressive /
+ * Florid tonal palettes directly from a single seed colour.
  */
 @Immutable
 data class FloridHsl(
@@ -161,7 +159,11 @@ data class FloridHsl(
 }
 
 /**
- * One accent colour and its accessible derived variants, mirroring Hornbill's `HColorRole`.
+ * One accent colour and its accessible derived Material 3 Expressive tonal variants:
+ * - Dark mode: luminous pastel `base` (L ≈ 0.82), deep accent-tinted `onBase` (L ≈ 0.22),
+ *   rich solid tonal `soft` / `primaryContainer` (L ≈ 0.315), pastel `onSoft` matching `base`.
+ * - Light mode: rich saturated `base`, crisp tinted near-white `onBase`,
+ *   airy pastel `soft` / `primaryContainer` (L ≈ 0.90), deep accent `onSoft` (L ≈ 0.22).
  */
 @Immutable
 data class FloridColorRole(
@@ -190,7 +192,8 @@ data class FloridColorRole(
         fun fromColor(
             base: Color,
             isDark: Boolean,
-            background: Color
+            containerSatScale: Float = 1f,
+            useMutedContainer: Boolean = false
         ): FloridColorRole {
             val hsl = FloridHsl.fromColor(base)
             val shades = ShadeLightnessSteps.mapValues { (step, lightness) ->
@@ -201,9 +204,71 @@ data class FloridColorRole(
                 }
                 hsl.copy(s = adjustedSat, l = lightness).toColor()
             }
-            val onBase = if (base.luminance() > 0.45f) Color(0xFF000000) else Color(0xFFFFFFFF)
-            val soft = base.copy(alpha = if (isDark) 0.22f else 0.14f).compositeOver(background)
-            val onSoft = if (isDark) shades.getValue(300) else shades.getValue(700)
+
+            val seedStrength = (hsl.s / 0.5f).coerceIn(0f, 1f)
+            fun contrastRatio(a: Color, b: Color): Float {
+                val la = a.luminance()
+                val lb = b.luminance()
+                return (max(la, lb) + 0.05f) / (min(la, lb) + 0.05f)
+            }
+            val darkInk = FloridHsl(
+                h = hsl.h,
+                s = (if (isDark) 0.50f else 0.48f) * seedStrength,
+                l = if (isDark) 0.21f else 0.12f
+            ).toColor()
+            val lightInk = if (isDark) {
+                FloridHsl(h = hsl.h, s = (0.18f * seedStrength).coerceIn(0f, 0.22f), l = 0.96f).toColor()
+            } else {
+                Color(0xFFFFFFFF)
+            }
+            val darkContrast = contrastRatio(darkInk, base)
+            val lightContrast = contrastRatio(lightInk, base)
+            val onBase = when {
+                darkContrast >= lightContrast && darkContrast >= 4.5f -> darkInk
+                lightContrast > darkContrast && lightContrast >= 4.5f -> lightInk
+                darkContrast >= lightContrast -> {
+                    val deeperInk = FloridHsl(
+                        h = hsl.h,
+                        s = (0.42f * seedStrength).coerceIn(0f, 0.48f),
+                        l = 0.05f
+                    ).toColor()
+                    if (contrastRatio(deeperInk, base) >= 4.5f) deeperInk else Color(0xFF000000)
+                }
+                else -> Color(0xFFFFFFFF)
+            }
+
+            val soft = if (isDark) {
+                val targetSat = if (useMutedContainer) {
+                    (0.22f * containerSatScale * seedStrength).coerceIn(0f, 0.28f)
+                } else {
+                    (0.40f * containerSatScale * seedStrength).coerceIn(0f, 0.46f)
+                }
+                val targetLight = if (useMutedContainer) 0.295f else 0.315f
+                FloridHsl(h = hsl.h, s = targetSat, l = targetLight).toColor()
+            } else {
+                val targetSat = if (useMutedContainer) {
+                    (0.26f * containerSatScale * seedStrength).coerceIn(0f, 0.34f)
+                } else {
+                    (0.58f * containerSatScale * seedStrength).coerceIn(0f, 0.68f)
+                }
+                val targetLight = if (useMutedContainer) 0.90f else 0.895f
+                FloridHsl(h = hsl.h, s = targetSat, l = targetLight).toColor()
+            }
+
+            val onSoft = if (isDark) {
+                if (useMutedContainer) {
+                    FloridHsl(h = hsl.h, s = (0.28f * seedStrength).coerceIn(0f, 0.36f), l = 0.905f).toColor()
+                } else {
+                    base
+                }
+            } else {
+                FloridHsl(
+                    h = hsl.h,
+                    s = (if (useMutedContainer) 0.32f else 0.54f) * seedStrength,
+                    l = 0.21f
+                ).toColor()
+            }
+
             return FloridColorRole(
                 base = base,
                 onBase = onBase,
@@ -216,7 +281,7 @@ data class FloridColorRole(
 }
 
 /**
- * Full colour token set for one brightness mode, mirroring Hornbill's `HColors`.
+ * Full colour token set for one brightness mode.
  */
 @Immutable
 data class FloridColors(
@@ -250,8 +315,8 @@ data class FloridColors(
 }
 
 object FloridColorEngine {
-    const val DARK_MIN_LIGHTNESS = 0.66f
-    const val DARK_SOFT_ALPHA = 0.22f
+    const val DARK_MIN_LIGHTNESS = 0.80f
+    const val DARK_SOFT_ALPHA = 0.32f
     const val LIGHT_SOFT_ALPHA = 0.14f
 
     val NeutralLight: Map<Int, Color> = linkedMapOf(
@@ -285,38 +350,64 @@ object FloridColorEngine {
     val DarkForeground = Color(0xFFECEDEE)
     val LightForeground = Color(0xFF11181C)
 
-    // Fixed semantic status colours matching Hornbill
+    // Fixed semantic status colours
     val SuccessColor = Color(0xFF17C964)
     val WarningColor = Color(0xFFF5A524)
     val DangerColor = Color(0xFFF31260)
 
     /**
-     * Perceptual hue saturation balancer: warm reds/oranges/yellows read strongly
-     * even at low saturation, whereas cool blues/indigos/purples look clean and
-     * refined with slightly richer surface tinting.
+     * Perceptual hue balancer calibrated directly against the Florid reference
+     * dark themes (Pink #150C0F/#22191A/#713243, Purple #120D11/#1F1A20/#5F3769,
+     * Red #140C0A/#231918/#72342F).
      */
-    private fun hueSaturationFactor(rawHue: Float): Float {
+    private fun hueSurfaceFactor(rawHue: Float): Float {
         val h = ((rawHue % 360f) + 360f) % 360f
         return when {
-            h < 25f -> 0.84f        // Red
-            h < 50f -> 0.78f        // Orange
-            h < 95f -> 0.68f        // Yellow / Chartreuse (avoid olive/mud)
+            h < 25f -> 1.02f        // Red / Coral
+            h < 50f -> 0.88f        // Orange / Amber
+            h < 95f -> 0.72f        // Yellow / Chartreuse
             h < 155f -> 0.90f       // Green
             h < 195f -> 0.94f       // Teal / Cyan
-            h < 265f -> 1.06f       // Blue / Indigo
-            h < 315f -> 0.98f       // Purple / Violet
-            else -> 0.86f           // Pink / Rose
+            h < 260f -> 0.96f       // Blue / Indigo
+            h < 318f -> 0.70f       // Purple / Violet (matches #120D11 / #1F1A20 calm plum)
+            else -> 0.94f           // Pink / Rose (matches #150C0F / #22191A)
         }
     }
 
-    private fun tintedNeutralColor(
+    private fun huePrimaryDarkSat(rawHue: Float, seedSat: Float): Float {
+        val h = ((rawHue % 360f) + 360f) % 360f
+        val cap = when {
+            h < 25f -> 0.96f        // Soft coral-red (#FFB5AC)
+            h < 50f -> 0.92f        // Soft peach-amber
+            h < 155f -> 0.62f       // Soft mint-emerald
+            h < 195f -> 0.64f       // Soft aqua-teal
+            h < 260f -> 0.88f       // Soft periwinkle-blue
+            h < 318f -> 0.64f       // Soft lavender-purple (#E8B5EE)
+            else -> 0.96f           // Soft blossom-pink (#FFB0C3)
+        }
+        return min(seedSat, cap).coerceIn(0f, 1f)
+    }
+
+    private fun hueContainerSatFactor(rawHue: Float): Float {
+        val h = ((rawHue % 360f) + 360f) % 360f
+        return when {
+            h < 25f -> 1.04f        // Red badge (#72342F)
+            h < 50f -> 0.92f
+            h < 155f -> 0.88f
+            h < 195f -> 0.90f
+            h < 260f -> 0.96f
+            h < 318f -> 0.80f       // Purple badge (#5F3769)
+            else -> 0.98f           // Pink badge (#713243)
+        }
+    }
+
+    private fun tintedColor(
         hue: Float,
-        baseSat: Float,
-        satMultiplier: Float,
+        sat: Float,
         lightness: Float
     ): Color = FloridHsl(
         h = hue,
-        s = (baseSat * satMultiplier).coerceIn(0f, 0.50f),
+        s = sat.coerceIn(0f, 1f),
         l = lightness.coerceIn(0f, 1f)
     ).toColor()
 
@@ -329,45 +420,47 @@ object FloridColorEngine {
             return if (isDark) NeutralDark else NeutralLight
         }
         val seedChrominance = (seedHsl.s / 0.65f).coerceIn(0f, 1f)
-        val hueFactor = hueSaturationFactor(seedHsl.h)
+        val hueFactor = hueSurfaceFactor(seedHsl.h)
         val scale = if (isDark) strength.darkScale else strength.lightScale
-        val baseSat = (if (isDark) 0.28f else 0.30f) * hueFactor * seedChrominance * scale
 
+        // Key reference insight: cards are intentionally CALMER (lower saturation)
+        // and gently lifted in lightness above the tinted background canvas.
         return if (isDark) {
+            val cardSat = (0.16f * hueFactor * seedChrominance * scale).coerceIn(0f, 0.28f)
             linkedMapOf(
-                50 to tintedNeutralColor(seedHsl.h, baseSat, 1.04f, 0.105f),  // Cards (content1)
-                100 to tintedNeutralColor(seedHsl.h, baseSat, 0.92f, 0.152f), // Buttons/Fields/Sheet cards (content2)
-                200 to tintedNeutralColor(seedHsl.h, baseSat, 0.78f, 0.215f), // Border / content3
-                300 to tintedNeutralColor(seedHsl.h, baseSat, 0.66f, 0.305f), // Border strong / content4
-                400 to tintedNeutralColor(seedHsl.h, baseSat, 0.44f, 0.510f), // Muted text / chevron
-                500 to tintedNeutralColor(seedHsl.h, baseSat, 0.38f, 0.665f), // Secondary text
-                600 to tintedNeutralColor(seedHsl.h, baseSat, 0.28f, 0.805f),
-                700 to tintedNeutralColor(seedHsl.h, baseSat, 0.22f, 0.875f),
-                800 to tintedNeutralColor(seedHsl.h, baseSat, 0.18f, 0.925f),
-                900 to tintedNeutralColor(seedHsl.h, baseSat, 0.14f, 0.960f)
+                50 to tintedColor(seedHsl.h, cardSat, 0.116f),              // Cards (content1: #231918 / #22191A / #1F1A20)
+                100 to tintedColor(seedHsl.h, cardSat * 1.08f, 0.165f),     // Buttons / fields / sheet cards (content2)
+                200 to tintedColor(seedHsl.h, cardSat * 0.92f, 0.220f),     // Subtle dividers / content3
+                300 to tintedColor(seedHsl.h, cardSat * 0.82f, 0.305f),     // Strong surface / content4
+                400 to tintedColor(seedHsl.h, cardSat * 0.50f, 0.505f),     // Chevron / muted icons
+                500 to tintedColor(seedHsl.h, (0.08f * seedChrominance * scale).coerceIn(0f, 0.14f), 0.625f), // Secondary text (#A69796 / #A5989A / #A49CA4)
+                600 to tintedColor(seedHsl.h, cardSat * 0.45f, 0.770f),
+                700 to tintedColor(seedHsl.h, cardSat * 0.38f, 0.850f),
+                800 to tintedColor(seedHsl.h, cardSat * 0.32f, 0.905f),
+                900 to tintedColor(seedHsl.h, cardSat * 0.26f, 0.950f)
             )
         } else {
-            // In light mode, cards (50) stay noticeably brighter than the tinted background canvas
-            // while holding enough lightness headroom for visible accent tinting in 8-bit sRGB.
+            val cardSat = (0.16f * hueFactor * seedChrominance * scale).coerceIn(0f, 0.26f)
             linkedMapOf(
-                50 to tintedNeutralColor(seedHsl.h, baseSat, 0.95f, 0.978f),  // Elevated cards (content1)
-                100 to tintedNeutralColor(seedHsl.h, baseSat, 1.05f, 0.916f), // Buttons/Fields (content2)
-                200 to tintedNeutralColor(seedHsl.h, baseSat, 0.85f, 0.860f), // Border / content3
-                300 to tintedNeutralColor(seedHsl.h, baseSat, 0.68f, 0.792f), // Border strong / content4
-                400 to tintedNeutralColor(seedHsl.h, baseSat, 0.44f, 0.555f), // Chevron / muted icon
-                500 to tintedNeutralColor(seedHsl.h, baseSat, 0.40f, 0.410f), // Secondary text
-                600 to tintedNeutralColor(seedHsl.h, baseSat, 0.34f, 0.305f),
-                700 to tintedNeutralColor(seedHsl.h, baseSat, 0.30f, 0.215f),
-                800 to tintedNeutralColor(seedHsl.h, baseSat, 0.28f, 0.145f),
-                900 to tintedNeutralColor(seedHsl.h, baseSat, 0.26f, 0.095f)
+                50 to tintedColor(seedHsl.h, cardSat * 0.90f, 0.985f),      // Calm elevated card (content1)
+                100 to tintedColor(seedHsl.h, cardSat * 1.35f, 0.930f),     // Buttons / fields (content2)
+                200 to tintedColor(seedHsl.h, cardSat * 1.05f, 0.875f),     // Dividers / content3
+                300 to tintedColor(seedHsl.h, cardSat * 0.85f, 0.805f),     // Strong surface / content4
+                400 to tintedColor(seedHsl.h, cardSat * 0.50f, 0.555f),     // Chevron / muted icons
+                500 to tintedColor(seedHsl.h, (0.09f * seedChrominance * scale).coerceIn(0f, 0.15f), 0.405f), // Secondary text
+                600 to tintedColor(seedHsl.h, cardSat * 0.42f, 0.305f),
+                700 to tintedColor(seedHsl.h, cardSat * 0.36f, 0.215f),
+                800 to tintedColor(seedHsl.h, cardSat * 0.32f, 0.145f),
+                900 to tintedColor(seedHsl.h, cardSat * 0.28f, 0.095f)
             )
         }
     }
 
     /**
      * Generates the complete [FloridColors] token set from [seedColor], [isDark],
-     * and [tintStrength]. Defaults to [SurfaceTintStrength.BALANCED] so the accent
-     * visibly and cohesively shapes backgrounds, cards, sheets, and borders.
+     * and [tintStrength], matching the reference Florid / Material 3 Expressive
+     * dark-surface balance: deep tinted background, calmer borderless tonal cards,
+     * luminous pastel primary accent, and rich solid tonal icon containers.
      */
     fun fromSeed(
         seedColor: Color,
@@ -377,51 +470,79 @@ object FloridColorEngine {
         val seedHsl = FloridHsl.fromColor(seedColor)
         val neutral = buildTintedNeutralScale(seedHsl = seedHsl, isDark = isDark, strength = tintStrength)
 
+        val seedChrominance = (seedHsl.s / 0.65f).coerceIn(0f, 1f)
+        val hueFactor = hueSurfaceFactor(seedHsl.h)
+        val scale = if (isDark) tintStrength.darkScale else tintStrength.lightScale
+
         val background: Color
         val foreground: Color
         if (tintStrength.pureBase) {
             background = if (isDark) DarkBackground else LightBackground
             foreground = if (isDark) DarkForeground else LightForeground
         } else {
-            val seedChrominance = (seedHsl.s / 0.65f).coerceIn(0f, 1f)
-            val hueFactor = hueSaturationFactor(seedHsl.h)
-            val scale = if (isDark) tintStrength.darkScale else tintStrength.lightScale
-            val bgSat = (if (isDark) 0.28f else 0.38f) * hueFactor * seedChrominance * scale
-            val fgSat = 0.12f * hueFactor * seedChrominance * scale.coerceAtMost(1.1f)
-            background = tintedNeutralColor(
+            // Background sits slightly richer in hue than the calmer cards on top of it
+            val bgSat = (if (isDark) 0.28f else 0.34f) * hueFactor * seedChrominance * scale
+            val fgSat = (if (isDark) 0.22f else 0.16f) * hueFactor * seedChrominance * scale.coerceAtMost(1.1f)
+            background = tintedColor(
                 hue = seedHsl.h,
-                baseSat = bgSat,
-                satMultiplier = 1f,
-                lightness = if (isDark) 0.052f else 0.948f
+                sat = bgSat.coerceIn(0f, 0.42f),
+                lightness = if (isDark) 0.060f else 0.955f
             )
-            foreground = tintedNeutralColor(
+            foreground = tintedColor(
                 hue = seedHsl.h,
-                baseSat = fgSat,
-                satMultiplier = 1f,
-                lightness = if (isDark) 0.935f else 0.095f
+                sat = fgSat.coerceIn(0f, 0.30f),
+                lightness = if (isDark) 0.895f else 0.105f
             )
         }
 
-        fun tune(hsl: FloridHsl): Color {
-            val tuned = if (isDark && hsl.l < DARK_MIN_LIGHTNESS) {
-                hsl.copy(l = DARK_MIN_LIGHTNESS)
-            } else {
-                hsl
-            }
-            return tuned.toColor()
+        val containerSatScale = hueContainerSatFactor(seedHsl.h)
+
+        val primaryColor = if (isDark) {
+            FloridHsl(
+                h = seedHsl.h,
+                s = huePrimaryDarkSat(seedHsl.h, seedHsl.s),
+                l = if (seedHsl.l < 0.82f) 0.82f else seedHsl.l.coerceAtMost(0.86f)
+            ).toColor()
+        } else {
+            val lightL = seedHsl.l.coerceIn(0.32f, 0.46f)
+            seedHsl.copy(l = lightL).toColor()
         }
 
-        val primary = if (isDark) tune(seedHsl) else seedColor
-        val secondary = tune(seedHsl.copy(s = (seedHsl.s * 0.45f).coerceIn(0f, 1f)))
-        val tertiary = tune(
-            seedHsl.copy(
+        val secondaryColor = if (isDark) {
+            FloridHsl(
+                h = seedHsl.h,
+                s = (seedHsl.s * 0.42f).coerceIn(0f, 0.45f),
+                l = 0.78f
+            ).toColor()
+        } else {
+            FloridHsl(
+                h = seedHsl.h,
+                s = (seedHsl.s * 0.42f).coerceIn(0f, 0.45f),
+                l = 0.44f
+            ).toColor()
+        }
+
+        val tertiaryColor = if (isDark) {
+            FloridHsl(
                 h = (seedHsl.h + 60f) % 360f,
-                s = (seedHsl.s * 0.8f).coerceIn(0f, 1f)
-            )
-        )
+                s = (seedHsl.s * 0.72f).coerceIn(0f, 0.75f),
+                l = 0.80f
+            ).toColor()
+        } else {
+            FloridHsl(
+                h = (seedHsl.h + 60f) % 360f,
+                s = (seedHsl.s * 0.72f).coerceIn(0f, 0.75f),
+                l = 0.42f
+            ).toColor()
+        }
 
-        fun role(color: Color): FloridColorRole =
-            FloridColorRole.fromColor(base = color, isDark = isDark, background = background)
+        fun role(color: Color, muted: Boolean = false): FloridColorRole =
+            FloridColorRole.fromColor(
+                base = color,
+                isDark = isDark,
+                containerSatScale = containerSatScale,
+                useMutedContainer = muted
+            )
 
         fun backgroundStep(lightAmount: Float, darkAmount: Float): Color =
             lerp(background, foreground, if (isDark) darkAmount else lightAmount)
@@ -455,12 +576,12 @@ object FloridColorEngine {
             overlay = Color(0x80000000),
             shadow = Color(0xFF000000),
             neutral = neutral,
-            primary = role(primary),
-            secondary = role(secondary),
-            tertiary = role(tertiary),
-            success = role(SuccessColor),
-            warning = role(WarningColor),
-            danger = role(DangerColor),
+            primary = role(primaryColor, muted = false),
+            secondary = role(secondaryColor, muted = true),
+            tertiary = role(tertiaryColor, muted = true),
+            success = role(SuccessColor, muted = false),
+            warning = role(WarningColor, muted = false),
+            danger = role(DangerColor, muted = false),
             tintStrength = tintStrength
         )
     }

@@ -1201,7 +1201,6 @@ internal fun EKentaiErrorActionBanner(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(settingsColors.cardContainer)
-            .border(1.dp, settingsColors.divider, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

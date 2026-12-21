@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -755,11 +754,6 @@ private fun ThemeSurfacePreviewCard(
                 .fillMaxWidth()
                 .clip(outerShape)
                 .background(settingsColors.background)
-                .border(
-                    width = 1.dp,
-                    color = colorScheme.outlineVariant,
-                    shape = outerShape
-                )
                 .padding(14.dp)
                 .testTag("theme_live_preview_card")
         ) {
@@ -768,11 +762,6 @@ private fun ThemeSurfacePreviewCard(
                     .fillMaxWidth()
                     .clip(innerShape)
                     .background(settingsColors.cardContainer)
-                    .border(
-                        width = 1.dp,
-                        color = colorScheme.outlineVariant,
-                        shape = innerShape
-                    )
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -834,21 +823,18 @@ private fun ThemeSurfacePreviewCard(
                         label = stringResource(id = R.string.theme_preview_chip_bg),
                         swatchColor = settingsColors.background,
                         textColor = settingsColors.textSecondary,
-                        borderColor = colorScheme.outlineVariant,
                         modifier = Modifier.weight(1f)
                     )
                     PreviewToneChip(
                         label = stringResource(id = R.string.theme_preview_chip_card),
                         swatchColor = settingsColors.buttonContainer,
                         textColor = settingsColors.textPrimary,
-                        borderColor = colorScheme.outlineVariant,
                         modifier = Modifier.weight(1f)
                     )
                     PreviewToneChip(
                         label = stringResource(id = R.string.theme_preview_chip_accent),
                         swatchColor = colorScheme.primary,
                         textColor = colorScheme.onPrimary,
-                        borderColor = colorScheme.primary,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -862,15 +848,13 @@ private fun PreviewToneChip(
     label: String,
     swatchColor: androidx.compose.ui.graphics.Color,
     textColor: androidx.compose.ui.graphics.Color,
-    borderColor: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
             .height(34.dp)
             .clip(CircleShape)
-            .background(swatchColor)
-            .border(width = 1.dp, color = borderColor, shape = CircleShape),
+            .background(swatchColor),
         contentAlignment = Alignment.Center
     ) {
         Text(
