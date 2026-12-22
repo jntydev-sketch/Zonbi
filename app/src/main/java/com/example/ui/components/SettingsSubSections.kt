@@ -76,7 +76,7 @@ fun SettingsMainMenu(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
-        // Top Card: Account (moved to top of Settings)
+        // Top Card: Account
         Column {
             SettingsSectionHeader(text = "Account")
             GroupedCard {
@@ -95,66 +95,175 @@ fun SettingsMainMenu(
             }
         }
 
-        // Group 1: Core Experience
-        GroupedCard {
-            SettingsRow(
-                title = "Display",
-                iconRole = AppIconRole.SETTINGS_DISPLAY,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.DISPLAY) },
-                modifier = Modifier.testTag("settings_display_row")
-            )
-            SettingsDivider()
-            SettingsRow(
-                title = "Captions",
-                iconRole = AppIconRole.SETTINGS_CAPTIONS,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.CAPTIONS) },
-                modifier = Modifier.testTag("settings_captions_row")
-            )
-            SettingsDivider()
-            SettingsRow(
-                title = "Catalogues Management",
-                iconRole = AppIconRole.SETTINGS_CATALOGUES,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.CATALOGUES_MANAGEMENT) },
-                modifier = Modifier.testTag("settings_catalogues_row")
-            )
-            SettingsDivider()
-            SettingsRow(
-                title = "Notifications",
-                iconRole = AppIconRole.NOTIFICATION,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.NOTIFICATIONS) },
-                modifier = Modifier.testTag("settings_notifications_row")
-            )
-            SettingsDivider()
-            SettingsRow(
-                title = "Privacy",
-                iconRole = AppIconRole.SETTINGS_PRIVACY,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.PRIVACY) },
-                modifier = Modifier.testTag("settings_privacy_row")
-            )
+        // Group 1: Personalization
+        Column {
+            SettingsSectionHeader(text = "Personalization")
+            GroupedCard {
+                SettingsRow(
+                    title = "Appearance",
+                    subtitle = "Theme mode, accent color, Dominant Color, icons",
+                    iconRole = AppIconRole.SETTINGS_DISPLAY,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.DISPLAY_THEME_COLORS) },
+                    modifier = Modifier.testTag("settings_display_theme_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Motion & Chrome",
+                    subtitle = "Header icons and transition speed",
+                    iconRole = AppIconRole.TUNE,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.DISPLAY_NAVIGATION_MOTION) },
+                    modifier = Modifier.testTag("settings_display_navigation_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Home & Cards",
+                    subtitle = "Hero banner, catalogue headers & Kanime",
+                    iconRole = AppIconRole.HOME,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.DISPLAY_HOME) },
+                    modifier = Modifier.testTag("settings_display_home_row")
+                )
+            }
         }
 
-        // Group 2: Services & Data
-        GroupedCard {
-            SettingsRow(
-                title = "Integrations",
-                iconRole = AppIconRole.SETTINGS_INTEGRATIONS,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.INTEGRATIONS) },
-                modifier = Modifier.testTag("settings_integrations_row")
-            )
-            SettingsDivider()
-            SettingsRow(
-                title = "Sample Dataset",
-                iconRole = AppIconRole.SETTINGS_SAMPLE_DATA,
-                trailing = { SettingsNavigationChevron() },
-                onClick = { onNavigateTo(SettingsSection.SAMPLE_DATA) },
-                modifier = Modifier.testTag("settings_sample_data_row")
-            )
+        // Group 2: Media & Playback
+        Column {
+            SettingsSectionHeader(text = "Media & Playback")
+            GroupedCard {
+                SettingsRow(
+                    title = "Scene Details",
+                    subtitle = "Dominant Color, Stage cards, cover & badges",
+                    iconRole = AppIconRole.MOVIE,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.DISPLAY_SCENE_DETAILS) },
+                    modifier = Modifier.testTag("settings_display_scene_details_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Subtitles & Translation",
+                    subtitle = "SubtitleCat, descriptions & Manhwa reader",
+                    iconRole = AppIconRole.SETTINGS_CAPTIONS,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.CAPTIONS) },
+                    modifier = Modifier.testTag("settings_captions_row")
+                )
+            }
+        }
+
+        // Group 3: Content & Discovery
+        Column {
+            SettingsSectionHeader(text = "Content & Discovery")
+            GroupedCard {
+                SettingsRow(
+                    title = "Catalogues & Order",
+                    subtitle = "Manage Home catalogues and display order",
+                    iconRole = AppIconRole.SETTINGS_CATALOGUES,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.CATALOGUES_ORDER) },
+                    modifier = Modifier.testTag("settings_catalogues_order_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Card Logos",
+                    subtitle = "Customize logos shown on landscape cards",
+                    iconRole = AppIconRole.IMAGE,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.CATALOGUES_LOGOS) },
+                    modifier = Modifier.testTag("settings_catalogues_logos_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Filters",
+                    subtitle = "Blocked studios, performers & release visibility",
+                    iconRole = AppIconRole.SETTINGS_FILTER,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.CATALOGUES_FILTERS) },
+                    modifier = Modifier.testTag("settings_catalogues_filters_row")
+                )
+            }
+        }
+
+        // Group 4: Alerts & Privacy
+        Column {
+            SettingsSectionHeader(text = "Alerts & Privacy")
+            GroupedCard {
+                SettingsRow(
+                    title = "Notifications",
+                    subtitle = "Permissions, monitored sources & battery",
+                    iconRole = AppIconRole.NOTIFICATION,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.NOTIFICATIONS) },
+                    modifier = Modifier.testTag("settings_notifications_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Privacy & Security",
+                    subtitle = "Passcode lock and media privacy blur",
+                    iconRole = AppIconRole.SETTINGS_PRIVACY,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.PRIVACY) },
+                    modifier = Modifier.testTag("settings_privacy_row")
+                )
+            }
+        }
+
+        // Group 5: Services & Connections
+        Column {
+            SettingsSectionHeader(text = "Services & Connections")
+            GroupedCard {
+                SettingsRow(
+                    title = "Debrid Services",
+                    subtitle = "Real-Debrid, Torbox & priority",
+                    iconRole = AppIconRole.CLOUD_SYNC,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.INTEGRATIONS_DEBRID) },
+                    modifier = Modifier.testTag("settings_integrations_debrid_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Metadata Providers",
+                    subtitle = "StashDB and JAVStash API keys",
+                    iconRole = AppIconRole.SETTINGS_INTEGRATIONS,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.INTEGRATIONS_METADATA) },
+                    modifier = Modifier.testTag("settings_integrations_metadata_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "AI Services",
+                    subtitle = "Gemini key for Kanime & Manhwa translation",
+                    iconRole = AppIconRole.SETTINGS_AI,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.INTEGRATIONS_AI) },
+                    modifier = Modifier.testTag("settings_integrations_ai_row")
+                )
+            }
+        }
+
+        // Group 6: Data & Storage
+        Column {
+            SettingsSectionHeader(text = "Data & Storage")
+            GroupedCard {
+                SettingsRow(
+                    title = "Backup & Sync",
+                    subtitle = "Cloud sync, restore history & local backup file",
+                    iconRole = AppIconRole.COMPRESS,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.DATA_BACKUP) },
+                    modifier = Modifier.testTag("settings_data_backup_row")
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = "Sample Dataset",
+                    subtitle = "Load or clear local sample scenes",
+                    iconRole = AppIconRole.SETTINGS_SAMPLE_DATA,
+                    trailing = { SettingsNavigationChevron() },
+                    onClick = { onNavigateTo(SettingsSection.SAMPLE_DATA) },
+                    modifier = Modifier.testTag("settings_sample_data_row")
+                )
+            }
         }
     }
 }

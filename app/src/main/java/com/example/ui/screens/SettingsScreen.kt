@@ -55,7 +55,8 @@ private fun resolveSettingsSection(raw: String?): SettingsSection? = when (raw?.
     "NOTIFICATIONS" -> SettingsSection.NOTIFICATIONS
     "INTEGRATIONS" -> SettingsSection.INTEGRATIONS
     "FILTER" -> SettingsSection.CATALOGUES_FILTERS
-    "PROFILE", "DATA_BACKUP" -> SettingsSection.PROFILE
+    "PROFILE" -> SettingsSection.PROFILE
+    "DATA_BACKUP" -> SettingsSection.DATA_BACKUP
     "SAMPLE_DATA" -> SettingsSection.SAMPLE_DATA
     else -> null
 }
@@ -66,6 +67,7 @@ private fun SettingsSection.isNotificationSection(): Boolean = this == SettingsS
     this == SettingsSection.NOTIFICATIONS_BATTERY
 
 private fun SettingsSection.isInputSection(): Boolean = this == SettingsSection.PROFILE ||
+    this == SettingsSection.DATA_BACKUP ||
     this == SettingsSection.INTEGRATIONS_DEBRID ||
     this == SettingsSection.INTEGRATIONS_METADATA ||
     this == SettingsSection.INTEGRATIONS_AI ||
@@ -169,7 +171,7 @@ fun SettingsScreen(
         if (currentSection != SettingsSection.CATALOGUES_ORDER) {
             showAddCatalogueSheet = false
         }
-        if (currentSection != SettingsSection.PROFILE) {
+        if (currentSection != SettingsSection.PROFILE && currentSection != SettingsSection.DATA_BACKUP) {
             openRestoreHistoryRequest = false
         }
         if (currentSection != SettingsSection.SAMPLE_DATA) {
@@ -471,18 +473,6 @@ fun SettingsScreen(
                                     onHideHomeCatalogSortLabelsChange = { next ->
                                         viewModel.setHideHomeCatalogSortLabels(next)
                                     },
-                                    adaptiveCoverAspectRatio = currentSettings.adaptiveCoverAspectRatio,
-                                    onAdaptiveCoverAspectRatioChange = { next ->
-                                        viewModel.updateSettings { it.copy(adaptiveCoverAspectRatio = next) }
-                                    },
-                                    edgeEffectEnabled = currentSettings.edgeEffectEnabled,
-                                    onEdgeEffectEnabledChange = { next ->
-                                        viewModel.updateSettings { it.copy(edgeEffectEnabled = next) }
-                                    },
-                                    showSceneDurationBadge = currentSettings.showSceneDurationBadge,
-                                    onShowSceneDurationBadgeChange = { next ->
-                                        viewModel.updateSettings { it.copy(showSceneDurationBadge = next) }
-                                    },
                                     heroModeEnabled = currentSettings.heroModeEnabled,
                                     heroCatalogCount = currentSettings.heroCatalogIds
                                         .asSequence()
@@ -491,6 +481,10 @@ fun SettingsScreen(
                                         .distinctBy { it.lowercase(java.util.Locale.US) }
                                         .count(),
                                     onOpenHeroMode = { navigateToSection(SettingsSection.HERO_MODE) },
+                                    showKanimeCatalogIcons = currentSettings.showKanimeCatalogIcons,
+                                    onShowKanimeCatalogIconsChange = { next ->
+                                        viewModel.updateSettings { it.copy(showKanimeCatalogIcons = next) }
+                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -539,42 +533,11 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        SettingsSection.DISPLAY_VIDEO_PLAYER -> {
-                            SettingsScrollableContainer(
-                                scrollKey = "settings_scroll_${section.name}",
-                                viewModel = viewModel,
-                                isReady = isPageSettled,
-                                contentTopPadding = contentTopPadding,
-                                contentBottomPadding = subSectionBottomPadding
-                            ) { contentModifier ->
-                                SettingsDisplayVideoPlayerPage(
-                                    enableVideoPlayerGestures = currentSettings.enableVideoPlayerGestures,
-                                    onEnableVideoPlayerGesturesChange = { next ->
-                                        viewModel.updateSettings { it.copy(enableVideoPlayerGestures = next) }
-                                    },
-                                    lockInlinePlayerPortrait = currentSettings.lockInlinePlayerPortrait,
-                                    onLockInlinePlayerPortraitChange = { next ->
-                                        viewModel.updateSettings { it.copy(lockInlinePlayerPortrait = next) }
-                                    },
-                                    modifier = contentModifier
-                                )
-                            }
-                        }
+                        SettingsSection.DISPLAY_VIDEO_PLAYER,
                         SettingsSection.DISPLAY_DIRECTORY -> {
-                            SettingsScrollableContainer(
-                                scrollKey = "settings_scroll_${section.name}",
-                                viewModel = viewModel,
-                                isReady = isPageSettled,
-                                contentTopPadding = contentTopPadding,
-                                contentBottomPadding = subSectionBottomPadding
-                            ) { contentModifier ->
-                                SettingsDisplayDirectoryPage(
-                                    showManagementCards = currentSettings.showManagementCards,
-                                    onShowManagementCardsChange = { next ->
-                                        viewModel.updateSettings { it.copy(showManagementCards = next) }
-                                    },
-                                    modifier = contentModifier
-                                )
+                            LaunchedEffect(section) {
+                                sectionBackStack.clear()
+                                currentSection = SettingsSection.MAIN_MENU
                             }
                         }
                         SettingsSection.DISPLAY_KANIME -> {
@@ -779,6 +742,13 @@ fun SettingsScreen(
                                     isPasscodeEnabled = currentSettings.isPasscodeEnabled,
                                     betaTestPrivacy = currentSettings.betaTestPrivacy,
                                     onNavigateTo = { navigateToSection(it) },
+                                    passcodeHash = currentSettings.passcodeHash,
+                                    onEnablePasscode = { pin -> viewModel.enablePasscode(pin) },
+                                    onDisablePasscode = { viewModel.disablePasscode() },
+                                    onChangePasscode = { pin -> viewModel.changePasscode(pin) },
+                                    onBetaTestPrivacyChange = { next ->
+                                        viewModel.updateSettings { it.copy(betaTestPrivacy = next) }
+                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -1086,12 +1056,14 @@ fun SettingsScreen(
                         // ---------------------------------------------------------
                         // ACCOUNT & SAMPLE DATASET
                         // ---------------------------------------------------------
-                        SettingsSection.PROFILE -> {
+                        SettingsSection.PROFILE,
+                        SettingsSection.DATA_BACKUP -> {
                             val scrollState = rememberRestorableScrollState(
                                 scrollKey = "settings_scroll_${section.name}",
                                 viewModel = viewModel,
                                 isReady = isPageSettled
                             )
+                            val isAccountPage = section == SettingsSection.PROFILE
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
@@ -1146,7 +1118,9 @@ fun SettingsScreen(
                                     onDeleteSnapshot = { snapshotId -> viewModel.deleteSnapshotById(snapshotId) },
                                     openRestoreHistoryRequest = openRestoreHistoryRequest,
                                     onOpenRestoreHistoryHandled = { openRestoreHistoryRequest = false },
-                                    onBeforeExternalActivityLaunch = { viewModel.suppressNextBackgroundLock() }
+                                    onBeforeExternalActivityLaunch = { viewModel.suppressNextBackgroundLock() },
+                                    showProfileBanner = isAccountPage,
+                                    showAccountDangerActions = isAccountPage
                                 )
                             }
                         }
@@ -1190,7 +1164,7 @@ fun SettingsScreen(
                 } else {
                     null
                 },
-                onRestoreHistory = if (currentSection == SettingsSection.PROFILE && supabaseSyncState.isAuthenticated) {
+                onRestoreHistory = if ((currentSection == SettingsSection.PROFILE || currentSection == SettingsSection.DATA_BACKUP) && supabaseSyncState.isAuthenticated) {
                     { openRestoreHistoryRequest = true }
                 } else {
                     null

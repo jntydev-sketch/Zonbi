@@ -569,8 +569,8 @@ fun KanimeEpisodesScreen(
                                     exoPlayer = if (activeInlineForStage != null) {
                                         viewModel.sharedPlayerManager.getPlayer()
                                     } else null,
-                                    enableVideoPlayerGestures = settings.enableVideoPlayerGestures,
-                                    lockInlinePlayerPortrait = settings.lockInlinePlayerPortrait,
+                                    enableVideoPlayerGestures = true,
+                                    lockInlinePlayerPortrait = true,
                                     onPlayEpisode = ::triggerPlayActive,
                                     onCancelResolution = { viewModel.cancelVideoResolution() },
                                     onDismissResolutionError = { viewModel.dismissVideoError() },

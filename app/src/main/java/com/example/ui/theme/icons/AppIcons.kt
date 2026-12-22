@@ -111,6 +111,8 @@ enum class AppIconRole {
     SETTINGS_FILTER,
     SETTINGS_SAMPLE_DATA,
     SETTINGS_CATALOGUES,
+    SETTINGS_AI,
+    SETTINGS_BATTERY,
     CLOUD_SYNC,
     NO_SIGNAL,
     UPLOAD,
@@ -564,6 +566,16 @@ object AppIcons {
                 AppIconStyle.OUTLINE -> Iconsax.Outline.Layer
                 AppIconStyle.BROKEN -> Iconsax.Broken.Layer
                 AppIconStyle.SOLID -> Iconsax.Bold.Layer
+            }
+            AppIconRole.SETTINGS_AI -> when (effectiveStyle) {
+                AppIconStyle.OUTLINE -> AiSparkleOutlineIcon
+                AppIconStyle.BROKEN -> AiSparkleBrokenIcon
+                AppIconStyle.SOLID -> AiSparkleSolidIcon
+            }
+            AppIconRole.SETTINGS_BATTERY -> when (effectiveStyle) {
+                AppIconStyle.OUTLINE -> BatteryChargingOutlineIcon
+                AppIconStyle.BROKEN -> BatteryChargingBrokenIcon
+                AppIconStyle.SOLID -> BatteryChargingSolidIcon
             }
             AppIconRole.CLOUD_SYNC -> when (effectiveStyle) {
                 AppIconStyle.OUTLINE -> Iconsax.Outline.CloudChange
@@ -1899,6 +1911,253 @@ private val FireSolidIcon: ImageVector by lazy {
             curveTo(10.62f, 18.9f, 9.5f, 17.78f, 9.5f, 16.4f)
             curveTo(9.5f, 15.1f, 10.5f, 13.9f, 12.0f, 12.6f)
             close()
+        }
+    }.build()
+}
+
+private val AiSparkleOutlineIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AiSparkleOutline",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(10.5f, 3.0f)
+            curveTo(11.1f, 7.6f, 13.4f, 9.9f, 18.0f, 10.5f)
+            curveTo(13.4f, 11.1f, 11.1f, 13.4f, 10.5f, 18.0f)
+            curveTo(9.9f, 13.4f, 7.6f, 11.1f, 3.0f, 10.5f)
+            curveTo(7.6f, 9.9f, 9.9f, 7.6f, 10.5f, 3.0f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(18.0f, 15.0f)
+            curveTo(18.3f, 17.0f, 19.0f, 17.7f, 21.0f, 18.0f)
+            curveTo(19.0f, 18.3f, 18.3f, 19.0f, 18.0f, 21.0f)
+            curveTo(17.7f, 19.0f, 17.0f, 18.3f, 15.0f, 18.0f)
+            curveTo(17.0f, 17.7f, 17.7f, 17.0f, 18.0f, 15.0f)
+            close()
+        }
+    }.build()
+}
+
+private val AiSparkleBrokenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AiSparkleBroken",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(10.5f, 3.0f)
+            curveTo(11.1f, 7.6f, 13.4f, 9.9f, 18.0f, 10.5f)
+            curveTo(14.5f, 10.95f, 12.2f, 12.4f, 11.15f, 15.1f)
+            moveTo(9.85f, 15.1f)
+            curveTo(8.8f, 12.4f, 6.5f, 10.95f, 3.0f, 10.5f)
+            curveTo(7.6f, 9.9f, 9.9f, 7.6f, 10.5f, 3.0f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(18.0f, 15.0f)
+            curveTo(18.3f, 17.0f, 19.0f, 17.7f, 21.0f, 18.0f)
+            curveTo(19.0f, 18.3f, 18.3f, 19.0f, 18.0f, 21.0f)
+            curveTo(17.7f, 19.0f, 17.0f, 18.3f, 15.0f, 18.0f)
+        }
+    }.build()
+}
+
+private val AiSparkleSolidIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AiSparkleSolid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(10.5f, 3.0f)
+            curveTo(11.1f, 7.6f, 13.4f, 9.9f, 18.0f, 10.5f)
+            curveTo(13.4f, 11.1f, 11.1f, 13.4f, 10.5f, 18.0f)
+            curveTo(9.9f, 13.4f, 7.6f, 11.1f, 3.0f, 10.5f)
+            curveTo(7.6f, 9.9f, 9.9f, 7.6f, 10.5f, 3.0f)
+            close()
+            moveTo(18.0f, 15.0f)
+            curveTo(18.3f, 17.0f, 19.0f, 17.7f, 21.0f, 18.0f)
+            curveTo(19.0f, 18.3f, 18.3f, 19.0f, 18.0f, 21.0f)
+            curveTo(17.7f, 19.0f, 17.0f, 18.3f, 15.0f, 18.0f)
+            curveTo(17.0f, 17.7f, 17.7f, 17.0f, 18.0f, 15.0f)
+            close()
+        }
+    }.build()
+}
+
+private val BatteryChargingOutlineIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "BatteryChargingOutline",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(13.0f, 5.0f)
+            horizontalLineTo(7.0f)
+            curveTo(3.5f, 5.0f, 2.0f, 6.5f, 2.0f, 10.0f)
+            verticalLineTo(14.0f)
+            curveTo(2.0f, 17.5f, 3.5f, 19.0f, 7.0f, 19.0f)
+            horizontalLineTo(13.0f)
+            curveTo(16.5f, 19.0f, 18.0f, 17.5f, 18.0f, 14.0f)
+            verticalLineTo(10.0f)
+            curveTo(18.0f, 6.5f, 16.5f, 5.0f, 13.0f, 5.0f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(20.5f, 9.5f)
+            curveTo(21.7f, 9.5f, 22.0f, 10.0f, 22.0f, 11.0f)
+            verticalLineTo(13.0f)
+            curveTo(22.0f, 14.0f, 21.7f, 14.5f, 20.5f, 14.5f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(10.0f, 8.0f)
+            lineTo(8.11f, 11.3f)
+            curveTo(7.72f, 11.98f, 8.04f, 12.5f, 8.81f, 12.5f)
+            horizontalLineTo(11.19f)
+            curveTo(11.96f, 12.5f, 12.28f, 13.02f, 11.89f, 13.7f)
+            lineTo(10.0f, 16.0f)
+        }
+    }.build()
+}
+
+private val BatteryChargingBrokenIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "BatteryChargingBroken",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(13.0f, 5.0f)
+            horizontalLineTo(7.0f)
+            curveTo(3.5f, 5.0f, 2.0f, 6.5f, 2.0f, 10.0f)
+            verticalLineTo(14.0f)
+            curveTo(2.0f, 17.5f, 3.5f, 19.0f, 7.0f, 19.0f)
+            horizontalLineTo(10.0f)
+            moveTo(14.0f, 19.0f)
+            curveTo(16.8f, 18.8f, 18.0f, 17.2f, 18.0f, 14.0f)
+            verticalLineTo(10.0f)
+            curveTo(18.0f, 8.1f, 17.5f, 6.8f, 16.6f, 6.0f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(20.5f, 9.5f)
+            curveTo(21.7f, 9.5f, 22.0f, 10.0f, 22.0f, 11.0f)
+            verticalLineTo(13.0f)
+            curveTo(22.0f, 14.0f, 21.7f, 14.5f, 20.5f, 14.5f)
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.5f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(10.0f, 8.0f)
+            lineTo(8.11f, 11.3f)
+            curveTo(7.72f, 11.98f, 8.04f, 12.5f, 8.81f, 12.5f)
+            horizontalLineTo(11.19f)
+            curveTo(11.96f, 12.5f, 12.28f, 13.02f, 11.89f, 13.7f)
+            lineTo(10.0f, 16.0f)
+        }
+    }.build()
+}
+
+private val BatteryChargingSolidIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "BatteryChargingSolid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(
+            fill = SolidColor(Color.Black),
+            pathFillType = PathFillType.EvenOdd
+        ) {
+            moveTo(7.0f, 5.0f)
+            horizontalLineTo(13.0f)
+            curveTo(16.5f, 5.0f, 18.0f, 6.5f, 18.0f, 10.0f)
+            verticalLineTo(14.0f)
+            curveTo(18.0f, 17.5f, 16.5f, 19.0f, 13.0f, 19.0f)
+            horizontalLineTo(7.0f)
+            curveTo(3.5f, 19.0f, 2.0f, 17.5f, 2.0f, 14.0f)
+            verticalLineTo(10.0f)
+            curveTo(2.0f, 6.5f, 3.5f, 5.0f, 7.0f, 5.0f)
+            close()
+            moveTo(10.6f, 7.7f)
+            lineTo(8.1f, 11.6f)
+            curveTo(7.75f, 12.15f, 8.0f, 12.75f, 8.65f, 12.75f)
+            horizontalLineTo(10.35f)
+            lineTo(9.4f, 16.3f)
+            lineTo(11.9f, 12.4f)
+            curveTo(12.25f, 11.85f, 12.0f, 11.25f, 11.35f, 11.25f)
+            horizontalLineTo(9.65f)
+            close()
+        }
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.6f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(20.5f, 9.5f)
+            curveTo(21.7f, 9.5f, 22.0f, 10.0f, 22.0f, 11.0f)
+            verticalLineTo(13.0f)
+            curveTo(22.0f, 14.0f, 21.7f, 14.5f, 20.5f, 14.5f)
         }
     }.build()
 }

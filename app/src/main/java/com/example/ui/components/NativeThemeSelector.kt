@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -19,8 +21,8 @@ private data class ThemeModeOption(
 )
 
 /**
- * Mode selector matching Florid's theme modes (System, Light, Dark) inside the
- * flat matte grouped radio-check card style.
+ * Mode selector (`Light | Dark | Amoled`) using the same elastic sliding capsule
+ * switcher as Surface tint.
  */
 @Composable
 fun NativeThemeSelector(
@@ -29,43 +31,45 @@ fun NativeThemeSelector(
     modifier: Modifier = Modifier
 ) {
     val settingsColors = rememberSettingsColors()
-    val haptic = LocalHapticFeedback.current
+    val systemIsDark = isSystemInDarkTheme()
 
-    val options = listOf(
-        ThemeModeOption(id = "System", title = stringResource(id = R.string.theme_mode_system)),
-        ThemeModeOption(id = "Light", title = stringResource(id = R.string.theme_mode_light)),
-        ThemeModeOption(id = "Dark", title = stringResource(id = R.string.theme_mode_dark))
-    )
+    val lightLabel = stringResource(id = R.string.theme_mode_light)
+    val darkLabel = stringResource(id = R.string.theme_mode_dark)
+    val amoledLabel = stringResource(id = R.string.theme_mode_amoled)
 
-    // Treat legacy "Amoled" saved preference as Dark since Florid Dark is pure #000000.
-    val normalizedSelected = if (selectedTheme.equals("Amoled", ignoreCase = true)) {
-        "Dark"
-    } else {
-        selectedTheme
+    val options = remember(lightLabel, darkLabel, amoledLabel) {
+        listOf(
+            ThemeModeOption(id = "Light", title = lightLabel),
+            ThemeModeOption(id = "Dark", title = darkLabel),
+            ThemeModeOption(id = "Amoled", title = amoledLabel)
+        )
     }
+
+    val normalizedSelected = when {
+        selectedTheme.equals("System", ignoreCase = true) -> if (systemIsDark) "Dark" else "Light"
+        selectedTheme.equals("Light", ignoreCase = true) -> "Light"
+        selectedTheme.equals("Amoled", ignoreCase = true) -> "Amoled"
+        else -> "Dark"
+    }
+    val selectedIndex = options.indexOfFirst {
+        it.id.equals(normalizedSelected, ignoreCase = true)
+    }.coerceAtLeast(1)
 
     Column(modifier = modifier.fillMaxWidth()) {
         SettingsSectionHeader(text = stringResource(id = R.string.theme_mode_section))
-        GroupedCard {
-            options.forEachIndexed { index, option ->
-                if (index > 0) {
-                    SettingsDivider()
+        SlidingCapsuleTextBar(
+            labels = remember(options) { options.map { it.title } },
+            selectedIndex = selectedIndex,
+            onSelectIndex = { index ->
+                options.getOrNull(index)?.let { option ->
+                    if (!normalizedSelected.equals(option.id, ignoreCase = true)) {
+                        onSelectTheme(option.id)
+                    }
                 }
-                val isSelected = normalizedSelected.equals(option.id, ignoreCase = true)
-                SettingsRadioRow(
-                    title = option.title,
-                    selected = isSelected,
-                    colors = settingsColors,
-                    onClick = {
-                        if (!isSelected) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectTheme(option.id)
-                        }
-                    },
-                    modifier = Modifier.testTag("theme_mode_${option.id.lowercase()}")
-                )
-            }
-        }
+            },
+            colors = settingsColors,
+            testTagPrefix = "theme_mode"
+        )
     }
 }
 

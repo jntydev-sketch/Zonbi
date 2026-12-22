@@ -121,6 +121,8 @@ fun DataBackupSection(
     openRestoreHistoryRequest: Boolean = false,
     onOpenRestoreHistoryHandled: () -> Unit = {},
     onBeforeExternalActivityLaunch: () -> Unit = {},
+    showProfileBanner: Boolean = true,
+    showAccountDangerActions: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = rememberSettingsColors()
@@ -1130,25 +1132,27 @@ fun DataBackupSection(
             }
 
             // 1A. Fixed Profile Card (Background + Soft Gradient Mask + Left Avatar + Right Username)
-            Column {
-                SettingsSectionHeader(text = "Account")
+            if (showProfileBanner) {
+                Column {
+                    SettingsSectionHeader(text = "Account")
 
-                AccountProfileBannerCard(
-                    username = displayUsername,
-                    avatarUrl = cleanAvatarUrl,
-                    avatarPosX = supabaseSyncState.avatarPosX,
-                    avatarPosY = supabaseSyncState.avatarPosY,
-                    avatarZoom = supabaseSyncState.avatarZoom,
-                    backgroundUrl = supabaseSyncState.backgroundUrl,
-                    backgroundPosX = supabaseSyncState.backgroundPosX,
-                    backgroundPosY = supabaseSyncState.backgroundPosY,
-                    backgroundZoom = supabaseSyncState.backgroundZoom,
-                    showEditButton = true,
-                    isUpdating = supabaseSyncState.isUpdatingAvatar,
-                    enabled = !isBusy,
-                    onEditClick = { showProfileEditorSheet = true },
-                    colors = colors
-                )
+                    AccountProfileBannerCard(
+                        username = displayUsername,
+                        avatarUrl = cleanAvatarUrl,
+                        avatarPosX = supabaseSyncState.avatarPosX,
+                        avatarPosY = supabaseSyncState.avatarPosY,
+                        avatarZoom = supabaseSyncState.avatarZoom,
+                        backgroundUrl = supabaseSyncState.backgroundUrl,
+                        backgroundPosX = supabaseSyncState.backgroundPosX,
+                        backgroundPosY = supabaseSyncState.backgroundPosY,
+                        backgroundZoom = supabaseSyncState.backgroundZoom,
+                        showEditButton = true,
+                        isUpdating = supabaseSyncState.isUpdatingAvatar,
+                        enabled = !isBusy,
+                        onEditClick = { showProfileEditorSheet = true },
+                        colors = colors
+                    )
+                }
             }
 
             // 1B. Side-by-Side Cloud Data & Last Sync Cards (each with title above its rounded card)
@@ -1311,42 +1315,44 @@ fun DataBackupSection(
                     }
                 }
 
-                SettingsDivider()
+                if (showAccountDangerActions) {
+                    SettingsDivider()
 
-                SettingsRow(
-                    title = if (supabaseSyncState.isDeletingAccount) {
-                        "Deleting My Data..."
-                    } else {
-                        "Delete My Data"
-                    },
-                    subtitle = "Permanently remove account & cloud data",
-                    iconRole = AppIconRole.DELETE,
-                    danger = true,
-                    onClick = if (!isBusy) {
-                        {
-                            deleteDialogStep = 1
-                            deletePasswordInput = ""
-                            showDeletePassword = false
-                            isVerifyingDeletePassword = false
-                            deletePasswordError = null
-                            deleteCountdownSeconds = 5
-                            showDeleteAccountDialog = true
-                        }
-                    } else null,
-                    modifier = Modifier.testTag("supabase_delete_account_button")
-                )
+                    SettingsRow(
+                        title = if (supabaseSyncState.isDeletingAccount) {
+                            "Deleting My Data..."
+                        } else {
+                            "Delete My Data"
+                        },
+                        subtitle = "Permanently remove account & cloud data",
+                        iconRole = AppIconRole.DELETE,
+                        danger = true,
+                        onClick = if (!isBusy) {
+                            {
+                                deleteDialogStep = 1
+                                deletePasswordInput = ""
+                                showDeletePassword = false
+                                isVerifyingDeletePassword = false
+                                deletePasswordError = null
+                                deleteCountdownSeconds = 5
+                                showDeleteAccountDialog = true
+                            }
+                        } else null,
+                        modifier = Modifier.testTag("supabase_delete_account_button")
+                    )
 
-                SettingsDivider()
+                    SettingsDivider()
 
-                SettingsRow(
-                    title = "Log out",
-                    iconRole = AppIconRole.EXTERNAL_PLAYER,
-                    danger = true,
-                    onClick = if (!isBusy) {
-                        { showSignOutConfirmDialog = true }
-                    } else null,
-                    modifier = Modifier.testTag("supabase_signout_button")
-                )
+                    SettingsRow(
+                        title = "Log out",
+                        iconRole = AppIconRole.EXTERNAL_PLAYER,
+                        danger = true,
+                        onClick = if (!isBusy) {
+                            { showSignOutConfirmDialog = true }
+                        } else null,
+                        modifier = Modifier.testTag("supabase_signout_button")
+                    )
+                }
             }
         } else {
             // =================================================================

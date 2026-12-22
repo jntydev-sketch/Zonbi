@@ -112,7 +112,6 @@ fun ColorPalettePicker(
                 if (dynamicColorSupported) {
                     SettingsRow(
                         title = stringResource(id = R.string.dynamic_color_title),
-                        subtitle = stringResource(id = R.string.dynamic_color_subtitle),
                         trailing = {
                             AppSwitch(
                                 checked = isDynamicSelected,
@@ -195,7 +194,6 @@ fun ColorPalettePicker(
         GroupedCard(colors = settingsColors) {
             SettingsRow(
                 title = stringResource(id = R.string.dominant_color_accent_title),
-                subtitle = stringResource(id = R.string.dominant_color_accent_subtitle),
                 trailing = {
                     AppSwitch(
                         checked = dominantColorAccentEnabled,

@@ -282,9 +282,9 @@ fun BookmarksScreen(
                         onFullscreenInlineVideoWithMode = { pos, startInLandscape -> viewModel.openFullscreenFromInline(link.id, pos, startInLandscape = startInLandscape) },
                         onEnterPipInlineVideo = { pos -> viewModel.enterPipFromInline(link.id, pos) },
                         exoPlayer = if (activeInlineVideo?.cardId == link.id) viewModel.sharedPlayerManager.getPlayer() else null,
-                        enableVideoPlayerGestures = settings.enableVideoPlayerGestures,
-                        lockInlinePlayerPortrait = settings.lockInlinePlayerPortrait,
-                        adaptiveCoverAspectRatio = settings.adaptiveCoverAspectRatio
+                        enableVideoPlayerGestures = true,
+                        lockInlinePlayerPortrait = true,
+                        adaptiveCoverAspectRatio = true
                     )
                 }
             }

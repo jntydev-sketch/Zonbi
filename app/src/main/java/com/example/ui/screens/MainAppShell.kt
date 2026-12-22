@@ -159,9 +159,9 @@ fun MainAppShell(viewModel: MainViewModel) {
     }
 
     // Synchronize screen orientation when inline card video playback is active (and not in fullscreen)
-    LaunchedEffect(activity, activeVideo, activeInlineVideo, currentSettings.lockInlinePlayerPortrait) {
+    LaunchedEffect(activity, activeVideo, activeInlineVideo) {
         if (activity != null && activeVideo == null) {
-            if (activeInlineVideo != null && currentSettings.lockInlinePlayerPortrait) {
+            if (activeInlineVideo != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             } else {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -239,7 +239,6 @@ fun MainAppShell(viewModel: MainViewModel) {
     val landscapeLogoState = remember(
         currentSettings.logoOnLandscape,
         currentSettings.javstashLogoOnLandscape,
-        currentSettings.showSceneDurationBadge,
         parsedLogoConfigs,
         currentSettings.stashDbApiKey,
         currentSettings.javstashApiKey,
@@ -279,7 +278,7 @@ fun MainAppShell(viewModel: MainViewModel) {
             studioLogosByName = studioLogosByName,
             stashDbApiKey = currentSettings.stashDbApiKey,
             javstashApiKey = currentSettings.javstashApiKey,
-            showSceneDurationBadge = currentSettings.showSceneDurationBadge,
+            showSceneDurationBadge = true,
             manualUnlinkedSceneIds = manualUnlinkedSceneIds,
             onRequestEditStudioLandscapeLogo = { studioName, logoUrl, coverUrl, isJavStash, cardAspectRatio ->
                 buildLogoItem(studioName, logoUrl, coverUrl, isJavStash, cardAspectRatio)?.let {
@@ -356,7 +355,7 @@ fun MainAppShell(viewModel: MainViewModel) {
         LocalScreenTransitionSettledState provides screenTransitionSettledState,
         LocalNavBarBottomInset provides navBarBottomInsetDp,
         LocalHazeState provides (if (keepHazeCapture) hazeState else null),
-        com.example.ui.components.LocalCardEdgeEffectEnabled provides currentSettings.edgeEffectEnabled,
+        com.example.ui.components.LocalCardEdgeEffectEnabled provides false,
         com.example.ui.components.LocalSavedActorIndex provides savedActorIndex,
         com.example.ui.components.LocalSavedSceneLookup provides savedSceneLookup,
         com.example.ui.components.LocalHistorySceneLookup provides historySceneLookup,
@@ -1046,7 +1045,7 @@ fun MainAppShell(viewModel: MainViewModel) {
                                     startInLandscape = video.startInLandscape,
                                     startInVrMode = video.startInVrMode,
                                     exoPlayer = viewModel.sharedPlayerManager.getPlayer(),
-                                    lockInlinePortrait = currentSettings.lockInlinePlayerPortrait,
+                                    lockInlinePortrait = true,
                                     onClose = { viewModel.closeVideo() },
                                     onTerminateAll = { viewModel.terminateAllVideoPlayback() }
                                 )

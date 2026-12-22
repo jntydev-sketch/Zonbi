@@ -40,8 +40,8 @@ fun SettingsDisplayHub(
             SettingsSectionHeader(text = "App-Wide")
             GroupedCard {
                 SettingsRow(
-                    title = "Theme & Colors",
-                    iconRole = AppIconRole.BRUSH_ADJUST,
+                    title = "Appearance",
+                    iconRole = AppIconRole.SETTINGS_DISPLAY,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.DISPLAY_THEME_COLORS) },
                     modifier = Modifier.testTag("settings_display_theme_row")
@@ -50,7 +50,7 @@ fun SettingsDisplayHub(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Navigation & Motion",
+                    title = "Motion & Chrome",
                     iconRole = AppIconRole.TUNE,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.DISPLAY_NAVIGATION_MOTION) },
@@ -63,7 +63,7 @@ fun SettingsDisplayHub(
             SettingsSectionHeader(text = "Screens & Interfaces")
             GroupedCard {
                 SettingsRow(
-                    title = "Home Screen",
+                    title = "Home & Cards",
                     iconRole = AppIconRole.HOME,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.DISPLAY_HOME) },
@@ -78,36 +78,6 @@ fun SettingsDisplayHub(
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.DISPLAY_SCENE_DETAILS) },
                     modifier = Modifier.testTag("settings_display_scene_details_row")
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Video Player",
-                    iconRole = AppIconRole.VIDEOCAM,
-                    trailing = { SettingsNavigationChevron() },
-                    onClick = { onNavigateTo(SettingsSection.DISPLAY_VIDEO_PLAYER) },
-                    modifier = Modifier.testTag("settings_display_video_player_row")
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Directory",
-                    iconRole = AppIconRole.DIRECTORY,
-                    trailing = { SettingsNavigationChevron() },
-                    onClick = { onNavigateTo(SettingsSection.DISPLAY_DIRECTORY) },
-                    modifier = Modifier.testTag("settings_display_directory_row")
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Kanime",
-                    iconRole = AppIconRole.PLAY,
-                    trailing = { SettingsNavigationChevron() },
-                    onClick = { onNavigateTo(SettingsSection.DISPLAY_KANIME) },
-                    modifier = Modifier.testTag("settings_display_kanime_row")
                 )
             }
         }
@@ -143,15 +113,12 @@ fun SettingsDisplayThemeColorsPage(
     val dominantColorAccentEnabled by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled.collectAsState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
+    val isAmoledMode = themeName.equals("Amoled", ignoreCase = true)
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
-        ThemeSurfacePreviewCard(
-            tintStrength = tintStrength,
-            settingsColors = settingsColors
-        )
-
         NativeThemeSelector(
             selectedTheme = themeName,
             onSelectTheme = onThemeChange
@@ -163,7 +130,7 @@ fun SettingsDisplayThemeColorsPage(
         )
 
         SettingsExpandableVisibility(
-            visible = !dominantColorAccentEnabled,
+            visible = !dominantColorAccentEnabled && !isAmoledMode,
             label = "surface_tint_expand"
         ) {
             SurfaceTintStrengthSelector(
@@ -190,7 +157,6 @@ fun SettingsDisplayThemeColorsPage(
             GroupedCard {
                 SettingsRow(
                     title = stringResource(id = R.string.settings_icon_style_title),
-                    subtitle = "Choose outline or broken icon stroke style across the app",
                     trailing = {
                         SettingsValueChevron(
                             value = activeIconStyleEnum.label,
@@ -207,7 +173,6 @@ fun SettingsDisplayThemeColorsPage(
     if (showIconStyleDialog) {
         SettingsModalBottomSheet(
             title = stringResource(id = R.string.settings_icon_style_title),
-            subtitle = "Choose the icon library style across the app",
             onDismissRequest = { showIconStyleDialog = false },
             colors = settingsColors,
             modifier = Modifier.testTag("icon_style_picker_dialog")
@@ -260,28 +225,7 @@ fun SettingsDisplayNavigationMotionPage(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
-        // 1. Navigation Bar Style
-        Column {
-            SettingsSectionHeader(text = stringResource(id = R.string.nav_bar_style_section))
-            GroupedCard {
-                SettingsRow(
-                    title = stringResource(id = R.string.nav_bar_style_mochy_title),
-                    subtitle = stringResource(id = R.string.nav_bar_style_mochy_subtitle),
-                    trailing = {
-                        SettingsRadioIndicator(
-                            selected = true,
-                            colors = settingsColors
-                        )
-                    },
-                    modifier = Modifier.testTag("navbar_style_mochy_frosted_row")
-                )
-            }
-            SettingsFooterCaption(
-                text = stringResource(id = R.string.nav_bar_style_mochy_fixed_note)
-            )
-        }
-
-        // 2. Top Bar
+        // 1. Top Bar
         Column {
             SettingsSectionHeader(text = "Top Bar")
             GroupedCard {
@@ -449,15 +393,11 @@ fun SettingsDisplayNavigationMotionPage(
 fun SettingsDisplayHomePage(
     hideHomeCatalogSortLabels: Boolean,
     onHideHomeCatalogSortLabelsChange: (Boolean) -> Unit,
-    adaptiveCoverAspectRatio: Boolean,
-    onAdaptiveCoverAspectRatioChange: (Boolean) -> Unit,
-    edgeEffectEnabled: Boolean,
-    onEdgeEffectEnabledChange: (Boolean) -> Unit,
-    showSceneDurationBadge: Boolean,
-    onShowSceneDurationBadgeChange: (Boolean) -> Unit,
     heroModeEnabled: Boolean = false,
     heroCatalogCount: Int = 0,
     onOpenHeroMode: (() -> Unit)? = null,
+    showKanimeCatalogIcons: Boolean? = null,
+    onShowKanimeCatalogIconsChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val settingsColors = rememberSettingsColors()
@@ -507,52 +447,25 @@ fun SettingsDisplayHomePage(
             }
         }
 
-        Column {
-            SettingsSectionHeader(text = "Scene Cards")
-            GroupedCard {
-                SettingsRow(
-                    title = "Adaptive Cover Aspect Ratio",
-                    subtitle = "Match cover images' natural dimensions and smoothly transition to 16:9 during video playback",
-                    trailing = {
-                        AppSwitch(
-                            checked = adaptiveCoverAspectRatio,
-                            onCheckedChange = onAdaptiveCoverAspectRatioChange,
-                            modifier = Modifier.testTag("adaptive_cover_aspect_ratio_switch")
-                        )
-                    },
-                    onClick = { onAdaptiveCoverAspectRatioChange(!adaptiveCoverAspectRatio) }
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Edge Effect",
-                    subtitle = "Add a soft, thin edge frame around cards",
-                    trailing = {
-                        AppSwitch(
-                            checked = edgeEffectEnabled,
-                            onCheckedChange = onEdgeEffectEnabledChange,
-                            modifier = Modifier.testTag("edge_effect_switch")
-                        )
-                    },
-                    onClick = { onEdgeEffectEnabledChange(!edgeEffectEnabled) }
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = stringResource(id = R.string.settings_scene_duration_badge_title),
-                    subtitle = stringResource(id = R.string.settings_scene_duration_badge_subtitle),
-                    trailing = {
-                        AppSwitch(
-                            checked = showSceneDurationBadge,
-                            onCheckedChange = onShowSceneDurationBadgeChange,
-                            modifier = Modifier.testTag("scene_duration_badge_switch")
-                        )
-                    },
-                    onClick = { onShowSceneDurationBadgeChange(!showSceneDurationBadge) },
-                    modifier = Modifier.testTag("settings_scene_duration_badge_row")
-                )
+        if (showKanimeCatalogIcons != null && onShowKanimeCatalogIconsChange != null) {
+            Column {
+                SettingsSectionHeader(text = "Kanime")
+                GroupedCard {
+                    SettingsRow(
+                        title = stringResource(id = R.string.settings_kanime_catalog_icons_title),
+                        subtitle = stringResource(id = R.string.settings_kanime_catalog_icons_subtitle),
+                        iconRole = AppIconRole.PLAY,
+                        trailing = {
+                            AppSwitch(
+                                checked = showKanimeCatalogIcons,
+                                onCheckedChange = onShowKanimeCatalogIconsChange,
+                                modifier = Modifier.testTag("kanime_catalog_icons_switch")
+                            )
+                        },
+                        onClick = { onShowKanimeCatalogIconsChange(!showKanimeCatalogIcons) },
+                        modifier = Modifier.testTag("settings_kanime_catalog_icons_row")
+                    )
+                }
             }
         }
     }
@@ -843,83 +756,6 @@ fun SettingsDisplaySceneDetailsPage(
 }
 
 @Composable
-fun SettingsDisplayVideoPlayerPage(
-    enableVideoPlayerGestures: Boolean,
-    onEnableVideoPlayerGesturesChange: (Boolean) -> Unit,
-    lockInlinePlayerPortrait: Boolean,
-    onLockInlinePlayerPortraitChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
-    ) {
-        Column {
-            SettingsSectionHeader(text = "Controls & Orientation")
-            GroupedCard {
-                SettingsRow(
-                    title = "Player Gestures",
-                    subtitle = "Control volume and brightness via vertical swipes in the video overlay player",
-                    trailing = {
-                        AppSwitch(
-                            checked = enableVideoPlayerGestures,
-                            onCheckedChange = onEnableVideoPlayerGesturesChange,
-                            modifier = Modifier.testTag("player_gestures_switch")
-                        )
-                    },
-                    onClick = { onEnableVideoPlayerGesturesChange(!enableVideoPlayerGestures) }
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Lock Card Player Orientation",
-                    subtitle = "Keep portrait lock during inline card playback while allowing fullscreen landscape",
-                    trailing = {
-                        AppSwitch(
-                            checked = lockInlinePlayerPortrait,
-                            onCheckedChange = onLockInlinePlayerPortraitChange,
-                            modifier = Modifier.testTag("lock_inline_player_portrait_switch")
-                        )
-                    },
-                    onClick = { onLockInlinePlayerPortraitChange(!lockInlinePlayerPortrait) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SettingsDisplayDirectoryPage(
-    showManagementCards: Boolean,
-    onShowManagementCardsChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
-    ) {
-        Column {
-            SettingsSectionHeader(text = "Actors & Studios")
-            GroupedCard {
-                SettingsRow(
-                    title = "Cards Layout",
-                    subtitle = "Display cards for Actors and Studios management",
-                    trailing = {
-                        AppSwitch(
-                            checked = showManagementCards,
-                            onCheckedChange = onShowManagementCardsChange,
-                            modifier = Modifier.testTag("cards_management_switch")
-                        )
-                    },
-                    onClick = { onShowManagementCardsChange(!showManagementCards) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun SettingsDisplayKanimePage(
     showKanimeCatalogIcons: Boolean,
     onShowKanimeCatalogIconsChange: (Boolean) -> Unit,
@@ -947,155 +783,6 @@ fun SettingsDisplayKanimePage(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun ThemeSurfacePreviewCard(
-    tintStrength: com.example.ui.theme.SurfaceTintStrength,
-    settingsColors: SettingsColors,
-    modifier: Modifier = Modifier
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val outerShape = androidx.compose.foundation.shape.RoundedCornerShape(SettingsTokens.CardRadius)
-    val innerShape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
-
-    val florid = com.example.ui.theme.LocalFloridColors.current
-
-    Column(modifier = modifier.fillMaxWidth()) {
-        SettingsSectionHeader(text = stringResource(id = R.string.theme_preview_section))
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(outerShape)
-                .appScreenBackground(settingsColors.background)
-                .testTag("theme_live_preview_card")
-        ) {
-            if (florid.isDominantAccent) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(florid.headerColor)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = stringResource(id = R.string.dominant_color_accent_title),
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        ),
-                        color = florid.foreground.copy(alpha = 0.90f),
-                        maxLines = 1
-                    )
-                }
-            }
-            Box(modifier = Modifier.padding(14.dp)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(innerShape)
-                        .background(settingsColors.cardContainer)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f).padding(end = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
-                                contentDescription = null,
-                                tint = settingsColors.textPrimary,
-                                modifier = Modifier.size(SettingsTokens.IconSize)
-                            )
-                            Column {
-                                Text(
-                                    text = stringResource(id = R.string.theme_preview_title),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = settingsColors.textPrimary
-                                )
-                                Text(
-                                    text = if (florid.isDominantAccent) {
-                                        "Dominant Accent"
-                                    } else {
-                                        "${stringResource(id = R.string.theme_preview_subtitle)} · ${tintStrength.label}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 12.5.sp
-                                    ),
-                                    color = settingsColors.textSecondary
-                                )
-                            }
-                        }
-
-                        AppSwitch(
-                            checked = true,
-                            onCheckedChange = null,
-                            enabled = true
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PreviewToneChip(
-                            label = stringResource(id = R.string.theme_preview_chip_bg),
-                            swatchColor = if (florid.isDominantAccent) florid.headerColor else settingsColors.background,
-                            textColor = if (florid.isDominantAccent) florid.foreground else settingsColors.textSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        PreviewToneChip(
-                            label = stringResource(id = R.string.theme_preview_chip_card),
-                            swatchColor = settingsColors.buttonContainer,
-                            textColor = settingsColors.textPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        PreviewToneChip(
-                            label = stringResource(id = R.string.theme_preview_chip_accent),
-                            swatchColor = colorScheme.primary,
-                            textColor = colorScheme.onPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreviewToneChip(
-    label: String,
-    swatchColor: androidx.compose.ui.graphics.Color,
-    textColor: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(CircleShape)
-            .background(swatchColor),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            ),
-            color = textColor,
-            maxLines = 1
-        )
     }
 }
 

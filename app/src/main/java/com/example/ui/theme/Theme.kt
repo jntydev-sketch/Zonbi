@@ -88,6 +88,7 @@ fun GoonyTheme(
     val systemIsDark = isSystemInDarkTheme()
     val targetPalette = GoonyThemePalette.fromName(paletteName, systemIsDark = systemIsDark)
     val isLight = targetPalette is GoonyThemePalette.Light
+    val isAmoled = targetPalette is GoonyThemePalette.Amoled
     val isDark = !isLight
     val isSystemDynamic = accentColorHex.equals(MaterialYouColorPresets.SYSTEM_DYNAMIC_ID, ignoreCase = true)
 
@@ -103,7 +104,8 @@ fun GoonyTheme(
         }
     }
 
-    val floridColors = remember(resolvedSeed, isDark, effectiveTintStrength, effectiveDominantAccent) {
+    val resolvedTintStrength = if (isAmoled) SurfaceTintStrength.PURE else effectiveTintStrength
+    val floridColors = remember(resolvedSeed, isDark, resolvedTintStrength, effectiveDominantAccent) {
         if (effectiveDominantAccent) {
             FloridColorEngine.fromDominantAccent(
                 seedColor = resolvedSeed,
@@ -113,7 +115,7 @@ fun GoonyTheme(
             FloridColorEngine.fromSeed(
                 seedColor = resolvedSeed,
                 isDark = isDark,
-                tintStrength = effectiveTintStrength
+                tintStrength = resolvedTintStrength
             )
         }
     }

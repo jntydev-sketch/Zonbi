@@ -302,7 +302,7 @@ fun SettingsCataloguesHub(
             SettingsSectionHeader(text = "Catalogues & Feeds")
             GroupedCard {
                 SettingsRow(
-                    title = "Home Catalogues & Order",
+                    title = "Catalogues & Order",
                     iconRole = AppIconRole.SETTINGS_CATALOGUES,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.CATALOGUES_ORDER) },
@@ -312,7 +312,7 @@ fun SettingsCataloguesHub(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Landscape Card Logos",
+                    title = "Card Logos",
                     iconRole = AppIconRole.IMAGE,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.CATALOGUES_LOGOS) },
@@ -322,7 +322,7 @@ fun SettingsCataloguesHub(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = "Content & Feed Filters",
+                    title = "Filters",
                     iconRole = AppIconRole.SETTINGS_FILTER,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.CATALOGUES_FILTERS) },
@@ -365,7 +365,7 @@ fun SettingsNotificationsHub(
 
                 SettingsRow(
                     title = "Monitored Sources",
-                    iconRole = AppIconRole.LANGUAGE_WEB,
+                    iconRole = AppIconRole.USER_GROUP,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.NOTIFICATIONS_SOURCES) },
                     modifier = Modifier.testTag("settings_notifications_sources_row")
@@ -375,7 +375,7 @@ fun SettingsNotificationsHub(
 
                 SettingsRow(
                     title = "Background & Battery",
-                    iconRole = AppIconRole.TUNE,
+                    iconRole = AppIconRole.SETTINGS_BATTERY,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.NOTIFICATIONS_BATTERY) },
                     modifier = Modifier.testTag("settings_notifications_battery_row")
@@ -637,33 +637,134 @@ fun SettingsPrivacyHub(
     isPasscodeEnabled: Boolean,
     betaTestPrivacy: Boolean,
     onNavigateTo: (SettingsSection) -> Unit,
+    passcodeHash: String = "",
+    onEnablePasscode: ((String) -> Unit)? = null,
+    onDisablePasscode: (() -> Unit)? = null,
+    onChangePasscode: ((String) -> Unit)? = null,
+    onBetaTestPrivacyChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val inlinePasscodeEnabled = onEnablePasscode != null && onDisablePasscode != null && onChangePasscode != null
+    var activeDialogMode by remember { mutableStateOf<PasscodeDialogMode?>(null) }
+
+    if (inlinePasscodeEnabled && activeDialogMode != null) {
+        PasscodeSetupDialog(
+            mode = activeDialogMode!!,
+            storedHash = passcodeHash,
+            onSuccess = { newPin ->
+                when (activeDialogMode) {
+                    PasscodeDialogMode.SETUP_NEW -> {
+                        if (newPin != null) onEnablePasscode!!(newPin)
+                    }
+                    PasscodeDialogMode.VERIFY_TO_DISABLE -> {
+                        onDisablePasscode!!()
+                    }
+                    PasscodeDialogMode.CHANGE_OLD, PasscodeDialogMode.CHANGE_NEW -> {
+                        if (newPin != null) onChangePasscode!!(newPin)
+                    }
+                    null -> {}
+                }
+                activeDialogMode = null
+            },
+            onDismiss = { activeDialogMode = null }
+        )
+    }
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
         Column {
-            SettingsSectionHeader(text = "Security & Privacy")
+            SettingsSectionHeader(text = "App Security")
             GroupedCard {
-                SettingsRow(
-                    title = "App Passcode Lock",
-                    iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
-                    trailing = { SettingsNavigationChevron() },
-                    onClick = { onNavigateTo(SettingsSection.PRIVACY_APP_LOCK) },
-                    modifier = Modifier.testTag("settings_privacy_app_lock_row")
-                )
+                if (inlinePasscodeEnabled) {
+                    SettingsRow(
+                        title = "App Passcode Lock",
+                        iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
+                        trailing = {
+                            AppSwitch(
+                                checked = isPasscodeEnabled,
+                                onCheckedChange = { enable ->
+                                    activeDialogMode = if (enable) {
+                                        PasscodeDialogMode.SETUP_NEW
+                                    } else {
+                                        PasscodeDialogMode.VERIFY_TO_DISABLE
+                                    }
+                                },
+                                modifier = Modifier.testTag("app_passcode_switch")
+                            )
+                        },
+                        onClick = {
+                            activeDialogMode = if (isPasscodeEnabled) {
+                                PasscodeDialogMode.VERIFY_TO_DISABLE
+                            } else {
+                                PasscodeDialogMode.SETUP_NEW
+                            }
+                        },
+                        modifier = Modifier.testTag("settings_privacy_app_lock_row")
+                    )
 
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Media & Cover Blur",
-                    iconRole = AppIconRole.VISIBILITY_OFF,
-                    trailing = { SettingsNavigationChevron() },
-                    onClick = { onNavigateTo(SettingsSection.PRIVACY_MEDIA_BLUR) },
-                    modifier = Modifier.testTag("settings_privacy_media_blur_row")
-                )
+                    SettingsExpandableVisibility(visible = isPasscodeEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            SettingsDivider()
+                            SettingsRow(
+                                title = "Change Passcode",
+                                iconRole = AppIconRole.KEY,
+                                trailing = { SettingsNavigationChevron() },
+                                onClick = { activeDialogMode = PasscodeDialogMode.CHANGE_OLD }
+                            )
+                        }
+                    }
+                } else {
+                    SettingsRow(
+                        title = "App Passcode Lock",
+                        iconRole = if (isPasscodeEnabled) AppIconRole.LOCK else AppIconRole.LOCK_OPEN,
+                        trailing = { SettingsNavigationChevron() },
+                        onClick = { onNavigateTo(SettingsSection.PRIVACY_APP_LOCK) },
+                        modifier = Modifier.testTag("settings_privacy_app_lock_row")
+                    )
+                }
             }
+            SettingsFooterCaption(
+                text = if (isPasscodeEnabled) {
+                    "Application is protected by a 4-digit numeric code required upon launch."
+                } else {
+                    "Protect access to the app with a 4-digit numeric passcode on launch."
+                }
+            )
+        }
+
+        Column {
+            SettingsSectionHeader(text = "Media Privacy")
+            GroupedCard {
+                if (onBetaTestPrivacyChange != null) {
+                    SettingsRow(
+                        title = "Beta Test Privacy",
+                        subtitle = "Blur images and covers across all screens",
+                        iconRole = AppIconRole.VISIBILITY_OFF,
+                        trailing = {
+                            AppSwitch(
+                                checked = betaTestPrivacy,
+                                onCheckedChange = onBetaTestPrivacyChange,
+                                modifier = Modifier.testTag("beta_test_privacy_switch")
+                            )
+                        },
+                        onClick = { onBetaTestPrivacyChange(!betaTestPrivacy) },
+                        modifier = Modifier.testTag("settings_privacy_media_blur_row")
+                    )
+                } else {
+                    SettingsRow(
+                        title = "Media & Cover Blur",
+                        iconRole = AppIconRole.VISIBILITY_OFF,
+                        trailing = { SettingsNavigationChevron() },
+                        onClick = { onNavigateTo(SettingsSection.PRIVACY_MEDIA_BLUR) },
+                        modifier = Modifier.testTag("settings_privacy_media_blur_row")
+                    )
+                }
+            }
+            SettingsFooterCaption(
+                text = "Applies a privacy blur to obscure image content across all screens while keeping browsing active."
+            )
         }
     }
 }
@@ -818,7 +919,7 @@ fun SettingsIntegrationsHub(
 
                 SettingsRow(
                     title = "Metadata Providers",
-                    iconRole = AppIconRole.KEY,
+                    iconRole = AppIconRole.SETTINGS_INTEGRATIONS,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.INTEGRATIONS_METADATA) },
                     modifier = Modifier.testTag("settings_integrations_metadata_row")
@@ -828,7 +929,7 @@ fun SettingsIntegrationsHub(
 
                 SettingsRow(
                     title = "AI Services",
-                    iconRole = AppIconRole.TRANSLATE,
+                    iconRole = AppIconRole.SETTINGS_AI,
                     trailing = { SettingsNavigationChevron() },
                     onClick = { onNavigateTo(SettingsSection.INTEGRATIONS_AI) },
                     modifier = Modifier.testTag("settings_integrations_ai_row")

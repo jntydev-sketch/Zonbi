@@ -596,14 +596,14 @@ internal fun SceneDetailsHeroSection(
 
             if (!isTrailerShowing && !hidePlayButton) {
                 val playButtonSize by animateDpAsState(
-                    targetValue = if (applyHeroStageFrame) 64.dp else 56.dp,
+                    targetValue = if (applyHeroStageFrame) 48.dp else 56.dp,
                     animationSpec = AppMotion.DefaultDpSpec,
                     label = "scene_details_play_size"
                 )
                 val useDominantPlay = dominantPlayButtonColor != null
                 val playButtonBg = when {
                     useDominantPlay -> dominantPlayButtonColor!!
-                    applyHeroStageFrame -> accent.copy(alpha = 0.94f)
+                    applyHeroStageFrame -> accent.copy(alpha = 0.92f)
                     else -> Color.Black.copy(alpha = 0.55f)
                 }
                 val playIconTint = if (useDominantPlay) {
@@ -618,9 +618,17 @@ internal fun SceneDetailsHeroSection(
                         .clip(CircleShape)
                         .background(playButtonBg)
                         .border(
-                            width = if (applyHeroStageFrame || useDominantPlay) 2.dp else 1.5.dp,
+                            width = when {
+                                applyHeroStageFrame -> 1.25.dp
+                                useDominantPlay -> 1.75.dp
+                                else -> 1.5.dp
+                            },
                             color = Color.White.copy(
-                                alpha = if (applyHeroStageFrame || useDominantPlay) 0.34f else 0.35f
+                                alpha = when {
+                                    applyHeroStageFrame -> 0.26f
+                                    useDominantPlay -> 0.34f
+                                    else -> 0.35f
+                                }
                             ),
                             shape = CircleShape
                         )
@@ -640,7 +648,7 @@ internal fun SceneDetailsHeroSection(
                         contentDescription = "Play Scene",
                         tint = playIconTint,
                         modifier = Modifier
-                            .size(if (applyHeroStageFrame) 30.dp else 26.dp)
+                            .size(if (applyHeroStageFrame) 21.dp else 26.dp)
                             .padding(start = 2.dp)
                     )
                 }

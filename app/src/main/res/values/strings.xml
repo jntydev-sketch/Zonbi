@@ -199,6 +199,7 @@
     <string name="theme_mode_system">System</string>
     <string name="theme_mode_light">Light</string>
     <string name="theme_mode_dark">Dark</string>
+    <string name="theme_mode_amoled">Amoled</string>
     <string name="dynamic_color_section">Dynamic color</string>
     <string name="dynamic_color_title">Material You</string>
     <string name="dynamic_color_subtitle">Use system colors on supported Android devices</string>

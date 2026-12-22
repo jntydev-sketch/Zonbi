@@ -225,7 +225,7 @@ fun StashSceneDetailsScreen(
                     )
                 }
                 val needsWatchPageMeta = cachedHd.isNullOrBlank() ||
-                    (activeSettings.showSceneDurationBadge && currentScene.durationSeconds == null) ||
+                    currentScene.durationSeconds == null ||
                     currentScene.previewVideoUrl.isNullOrBlank()
                 if (!phUrl.isNullOrBlank() && needsWatchPageMeta) {
                     val meta = runCatching {
@@ -332,7 +332,7 @@ fun StashSceneDetailsScreen(
                         currentScene.parentStudioName.isNullOrBlank() ||
                         currentScene.code.isNullOrBlank() ||
                         currentScene.tagNames.isEmpty() ||
-                        (activeSettings.showSceneDurationBadge && currentScene.durationSeconds == null)
+                        currentScene.durationSeconds == null
                     )
             ) {
                 val res = com.example.network.StashDbApiService.fetchSceneById(
@@ -884,8 +884,8 @@ fun StashSceneDetailsScreen(
                     isCatalogueNativeAvatarScene = isCatalogueNativeAvatarScene,
                     logoOnDetails = currentSettings.logoOnDetails,
                     javstashApiKey = currentSettings.javstashApiKey,
-                    enableVideoPlayerGestures = currentSettings.enableVideoPlayerGestures,
-                    lockInlinePlayerPortrait = currentSettings.lockInlinePlayerPortrait,
+                    enableVideoPlayerGestures = true,
+                    lockInlinePlayerPortrait = true,
                     sharedResolvedPrimaryLogoUrl = sharedResolvedPrimaryLogoUrl,
                     onPrimaryLogoResolved = { url ->
                         if (!url.isNullOrBlank()) {
