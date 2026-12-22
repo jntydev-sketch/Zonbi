@@ -9,11 +9,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.SettingsEntity
 import com.example.ui.SettingsSection
@@ -606,6 +608,41 @@ fun SettingsDisplaySceneDetailsPage(
                     onClick = { onSceneDetailsDominantColorChange(!sceneDetailsDominantColor) },
                     modifier = Modifier.testTag("settings_scene_details_dominant_color_row")
                 )
+
+                val context = LocalContext.current
+                androidx.compose.runtime.LaunchedEffect(context) {
+                    com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+                }
+                val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
+                    .collectAsStateWithLifecycle()
+
+                SettingsExpandableVisibility(
+                    visible = sceneDetailsDominantColor,
+                    label = "scene_details_stage_cards_expand"
+                ) {
+                    Column {
+                        SettingsDivider()
+                        SettingsRow(
+                            title = stringResource(id = R.string.settings_scene_details_stage_cards_title),
+                            subtitle = stringResource(id = R.string.settings_scene_details_stage_cards_subtitle),
+                            trailing = {
+                                AppSwitch(
+                                    checked = stageCardsEnabled,
+                                    onCheckedChange = { next ->
+                                        com.example.ui.components.SceneDetailsCardStylePreferences
+                                            .setStageCardsEnabled(context, next)
+                                    },
+                                    modifier = Modifier.testTag("scene_details_stage_cards_switch")
+                                )
+                            },
+                            onClick = {
+                                com.example.ui.components.SceneDetailsCardStylePreferences
+                                    .setStageCardsEnabled(context, !stageCardsEnabled)
+                            },
+                            modifier = Modifier.testTag("settings_scene_details_stage_cards_row")
+                        )
+                    }
+                }
             }
         }
 

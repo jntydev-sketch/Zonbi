@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -129,7 +130,9 @@ fun PhotosetEditorialCard(
     shimmerBrush: Brush? = null,
     instantReveal: Boolean = false,
     highQuality: Boolean = false,
-    fallbackImageUrl: String? = null
+    fallbackImageUrl: String? = null,
+    useStageStyle: Boolean = false,
+    stageIsLight: Boolean = false
 ) {
     val context = LocalContext.current
     val palette = LocalVaultPalette.current
@@ -169,10 +172,28 @@ fun PhotosetEditorialCard(
         builder.build()
     }
 
+    val cardShape = if (useStageStyle) {
+        androidx.compose.foundation.shape.RoundedCornerShape(SceneStageCardTokens.CornerRadius)
+    } else {
+        PhotosetCardShape
+    }
+    val stageRimBrush = remember(stageIsLight) { SceneStageCardTokens.photosetScrimBrush() }
+
     Box(
         modifier = modifier
-            .clip(PhotosetCardShape)
-            .background(palette.cardBg)
+            .clip(cardShape)
+            .background(if (useStageStyle) Color.Black.copy(alpha = 0.28f) else palette.cardBg)
+            .then(
+                if (useStageStyle) {
+                    Modifier.border(
+                        width = SceneStageCardTokens.BorderWidth,
+                        color = SceneStageCardTokens.borderColor(stageIsLight),
+                        shape = cardShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -215,6 +236,14 @@ fun PhotosetEditorialCard(
                 }
                 .privacyImageBlur(isBetaTest)
         )
+
+        if (useStageStyle) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(stageRimBrush)
+            )
+        }
     }
 }
 
@@ -225,25 +254,47 @@ fun PhotosetEditorialCard(
 fun PhotosetMoreGalleryCard(
     remainingCount: Int,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useStageStyle: Boolean = false,
+    stageIsLight: Boolean = false
 ) {
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
     val isLight = isAppLightTheme()
 
-    val cardBrush = remember(palette.cardBg, palette.surface, accent, isLight) {
-        Brush.verticalGradient(
-            colors = listOf(
-                lerp(palette.cardBg, accent, if (isLight) 0.08f else 0.12f),
-                lerp(palette.surface, Color.Black, if (isLight) 0.03f else 0.35f)
+    val cardBrush = remember(palette.cardBg, palette.surface, accent, isLight, useStageStyle, stageIsLight) {
+        if (useStageStyle) {
+            SceneStageCardTokens.cardBrush(stageIsLight)
+        } else {
+            Brush.verticalGradient(
+                colors = listOf(
+                    lerp(palette.cardBg, accent, if (isLight) 0.08f else 0.12f),
+                    lerp(palette.surface, Color.Black, if (isLight) 0.03f else 0.35f)
+                )
             )
-        )
+        }
+    }
+    val cardShape = if (useStageStyle) {
+        androidx.compose.foundation.shape.RoundedCornerShape(SceneStageCardTokens.CornerRadius)
+    } else {
+        PhotosetCardShape
     }
 
     Box(
         modifier = modifier
-            .clip(PhotosetCardShape)
+            .clip(cardShape)
             .background(brush = cardBrush)
+            .then(
+                if (useStageStyle) {
+                    Modifier.border(
+                        width = SceneStageCardTokens.BorderWidth,
+                        color = SceneStageCardTokens.borderColor(stageIsLight),
+                        shape = cardShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -256,19 +307,36 @@ fun PhotosetMoreGalleryCard(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.15f)),
+                    .background(
+                        if (useStageStyle) {
+                            SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+                        } else {
+                            accent.copy(alpha = 0.15f)
+                        }
+                    )
+                    .then(
+                        if (useStageStyle) {
+                            Modifier.border(
+                                width = 1.dp,
+                                color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+                                shape = CircleShape
+                            )
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = appIcon(AppIconRole.CAROUSEL),
                     contentDescription = null,
-                    tint = accent,
+                    tint = if (useStageStyle && !stageIsLight) Color.White else accent,
                     modifier = Modifier.size(18.dp)
                 )
             }
             Text(
                 text = "+$remainingCount",
-                color = palette.textPrimary,
+                color = if (useStageStyle && !stageIsLight) Color.White else palette.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.ExtraBold
             )

@@ -46,8 +46,105 @@ data class SceneDominantPalette(
     val surfacePillColor: Color,
     val onContainerColor: Color,
     val onContainerSecondaryColor: Color,
-    val isExtracted: Boolean
+    val isExtracted: Boolean,
+    val cardColor: Color = surfacePillColor,
+    val chipColor: Color = surfacePillColor
 )
+
+/**
+ * Lightweight, zero-migration preference holder synced with `startup_prefs_v1`
+ * for the Scene Details sub-option that renders cards in the Kentai "Tap to play"
+ * stage card style when Dominant Color Background is active.
+ */
+object SceneDetailsCardStylePreferences {
+    private const val PREFS_NAME = "startup_prefs_v1"
+    private const val KEY_STAGE_CARDS_ENABLED = "scene_details_stage_cards_style"
+
+    private val _stageCardsEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val stageCardsEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _stageCardsEnabled
+
+    @Volatile
+    private var hydrated = false
+
+    fun hydrate(context: Context) {
+        if (hydrated) return
+        hydrated = true
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            _stageCardsEnabled.value = prefs.getBoolean(KEY_STAGE_CARDS_ENABLED, false)
+        }
+    }
+
+    fun setStageCardsEnabled(context: Context, enabled: Boolean) {
+        _stageCardsEnabled.value = enabled
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_STAGE_CARDS_ENABLED, enabled)
+                .apply()
+        }
+    }
+}
+
+/**
+ * Shared visual tokens replicating the Kentai Episode "Tap to play" stage card style:
+ * vertical translucent scrim over the dominant backdrop, crisp subtle hairline rim,
+ * and dark translucent pill chips.
+ */
+object SceneStageCardTokens {
+    val CornerRadius = androidx.compose.ui.unit.Dp(20f)
+    val BorderWidth = androidx.compose.ui.unit.Dp(1f)
+
+    fun cardBrush(isLight: Boolean): androidx.compose.ui.graphics.Brush =
+        if (isLight) {
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.64f),
+                    Color.White.copy(alpha = 0.50f),
+                    Color.White.copy(alpha = 0.42f)
+                )
+            )
+        } else {
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(
+                    Color.Black.copy(alpha = 0.24f),
+                    Color.Black.copy(alpha = 0.38f),
+                    Color.Black.copy(alpha = 0.62f)
+                )
+            )
+        }
+
+    fun heroScrimBrush(): androidx.compose.ui.graphics.Brush =
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.18f),
+                Color.Black.copy(alpha = 0.36f),
+                Color.Black.copy(alpha = 0.72f)
+            )
+        )
+
+    fun photosetScrimBrush(): androidx.compose.ui.graphics.Brush =
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.10f),
+                Color.Black.copy(alpha = 0.22f),
+                Color.Black.copy(alpha = 0.56f)
+            )
+        )
+
+    fun borderColor(isLight: Boolean): Color =
+        if (isLight) Color.Black.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.18f)
+
+    fun pillBackgroundColor(isLight: Boolean): Color =
+        if (isLight) Color.White.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.52f)
+
+    fun pillBorderColor(isLight: Boolean): Color =
+        if (isLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.18f)
+
+    fun bottomFadeColor(isLight: Boolean): Color =
+        if (isLight) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.68f)
+}
 
 /**
  * Lightweight, dependency-free dominant color extractor inspired by perceptual palette quantization.
@@ -270,6 +367,8 @@ object SceneDominantColorExtractor {
             val headerTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.92f, 0.90f)))
             val topTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat, 0.87f)))
             val midTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.65f, 0.94f)))
+            val cardTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.45f, 0.99f)))
+            val chipTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.72f, 0.93f)))
             SceneDominantPalette(
                 headerColor = lerp(themePalette.surface, headerTint, 0.72f),
                 topBackdropColor = lerp(themePalette.bg, topTint, 0.78f),
@@ -278,7 +377,9 @@ object SceneDominantColorExtractor {
                 surfacePillColor = Color.Black.copy(alpha = 0.055f),
                 onContainerColor = themePalette.textPrimary,
                 onContainerSecondaryColor = themePalette.textSecondary,
-                isExtracted = true
+                isExtracted = true,
+                cardColor = lerp(Color.White, cardTint, 0.62f),
+                chipColor = lerp(themePalette.surface, chipTint, 0.72f)
             )
         } else {
             // Preserve the cover's mood while clamping value & saturation so white text stays crisp.
@@ -287,6 +388,8 @@ object SceneDominantColorExtractor {
             val topTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat, 0.35f)))
             val midTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.85f, 0.20f)))
             val bottomTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.65f, 0.11f)))
+            val cardTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.62f, 0.19f)))
+            val chipTone = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, richSat * 0.56f, 0.27f)))
             SceneDominantPalette(
                 headerColor = headerTone,
                 topBackdropColor = topTone,
@@ -295,7 +398,9 @@ object SceneDominantColorExtractor {
                 surfacePillColor = Color.White.copy(alpha = 0.085f),
                 onContainerColor = Color(0xFFF6F7FA),
                 onContainerSecondaryColor = Color.White.copy(alpha = 0.72f),
-                isExtracted = true
+                isExtracted = true,
+                cardColor = cardTone,
+                chipColor = chipTone
             )
         }
     }
@@ -361,7 +466,9 @@ fun rememberSceneDominantPalette(
                 surfacePillColor = themePalette.surface.copy(alpha = 0.4f),
                 onContainerColor = themePalette.textPrimary,
                 onContainerSecondaryColor = themePalette.textSecondary,
-                isExtracted = false
+                isExtracted = false,
+                cardColor = themePalette.cardBg,
+                chipColor = themePalette.surface
             )
         }
     }
@@ -376,6 +483,8 @@ fun rememberSceneDominantPalette(
     val surfacePillColor by animateColorAsState(target.surfacePillColor, colorSpec, label = "dominant_pill_color")
     val onContainerColor by animateColorAsState(target.onContainerColor, colorSpec, label = "dominant_on_container")
     val onSecondaryColor by animateColorAsState(target.onContainerSecondaryColor, colorSpec, label = "dominant_on_secondary")
+    val cardColor by animateColorAsState(target.cardColor, colorSpec, label = "dominant_card_color")
+    val chipColor by animateColorAsState(target.chipColor, colorSpec, label = "dominant_chip_color")
 
     return SceneDominantPalette(
         headerColor = headerColor,
@@ -385,6 +494,8 @@ fun rememberSceneDominantPalette(
         surfacePillColor = surfacePillColor,
         onContainerColor = onContainerColor,
         onContainerSecondaryColor = onSecondaryColor,
-        isExtracted = target.isExtracted
+        isExtracted = target.isExtracted,
+        cardColor = cardColor,
+        chipColor = chipColor
     )
 }

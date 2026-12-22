@@ -681,7 +681,14 @@ fun StashSceneDetailsScreen(
         enabled = currentSettings.sceneDetailsDominantColor,
         themePalette = palette
     )
+    LaunchedEffect(context) {
+        com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+    }
+    val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
+        .collectAsStateWithLifecycle()
     val useDominantTheme = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
+    val stageIsLight = palette.name.equals("light", ignoreCase = true)
+    val useStageCardsStyle = useDominantTheme && stageCardsEnabled
     val effectiveHeaderTint = if (useDominantTheme) dominantPalette.onContainerColor else palette.textPrimary
     val effectiveTextPrimary = if (useDominantTheme) dominantPalette.onContainerColor else palette.textPrimary
     val effectiveTextSecondary = if (useDominantTheme) dominantPalette.onContainerSecondaryColor else palette.textSecondary
@@ -799,7 +806,9 @@ fun StashSceneDetailsScreen(
                         if (!url.isNullOrBlank()) {
                             sharedResolvedPrimaryLogoUrl = url
                         }
-                    }
+                    },
+                    useStageCardsStyle = useStageCardsStyle,
+                    stageIsLight = stageIsLight
                 )
 
                 Column(
@@ -912,7 +921,9 @@ fun StashSceneDetailsScreen(
                                 initialPreviewIndex = null
                             )
                         },
-                        onOpenPhotoIndex = { idx -> directPreviewPhotoIndex = idx }
+                        onOpenPhotoIndex = { idx -> directPreviewPhotoIndex = idx },
+                        useStageCardsStyle = useStageCardsStyle,
+                        stageIsLight = stageIsLight
                     )
 
                     SceneDetailsPerformersSection(
@@ -932,7 +943,9 @@ fun StashSceneDetailsScreen(
                                 displayName = displayPerfName,
                                 avatarUrl = avatarUrl
                             )
-                        }
+                        },
+                        headingColor = effectiveTextPrimary,
+                        nameColor = effectiveTextPrimary
                     )
 
                     SceneDetailsStudioSectionContainer(
@@ -957,7 +970,13 @@ fun StashSceneDetailsScreen(
                             tags = currentScene.tagNames,
                             onTagClick = { tagName ->
                                 viewModel.openHomeCatalogTag(currentScene, tagName)
-                            }
+                            },
+                            useStageCardsStyle = useStageCardsStyle,
+                            stageIsLight = stageIsLight,
+                            headingColor = effectiveTextPrimary,
+                            dominantCardColor = if (useDominantTheme) dominantPalette.cardColor else null,
+                            dominantChipColor = if (useDominantTheme) dominantPalette.chipColor else null,
+                            dominantContentColor = if (useDominantTheme) dominantPalette.onContainerColor else null
                         )
                     }
 
@@ -981,10 +1000,32 @@ fun StashSceneDetailsScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
+                        val linkCardShape = RoundedCornerShape(
+                            if (useStageCardsStyle) {
+                                com.example.ui.components.SceneStageCardTokens.CornerRadius
+                            } else {
+                                10.dp
+                            }
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(linkCardShape)
+                                .then(
+                                    if (useStageCardsStyle) {
+                                        Modifier
+                                            .background(
+                                                com.example.ui.components.SceneStageCardTokens.cardBrush(stageIsLight)
+                                            )
+                                            .border(
+                                                width = com.example.ui.components.SceneStageCardTokens.BorderWidth,
+                                                color = com.example.ui.components.SceneStageCardTokens.borderColor(stageIsLight),
+                                                shape = linkCardShape
+                                            )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable {
                                     try {
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetStudioUrl))
@@ -993,7 +1034,10 @@ fun StashSceneDetailsScreen(
                                         Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                                .padding(vertical = 10.dp),
+                                .padding(
+                                    horizontal = if (useStageCardsStyle) 14.dp else 0.dp,
+                                    vertical = if (useStageCardsStyle) 12.dp else 10.dp
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {

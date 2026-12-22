@@ -132,6 +132,17 @@ import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import com.example.ui.components.SceneStageCardTokens
 import com.example.ui.theme.privacyImageBlur
 import kotlinx.coroutines.launch
 
@@ -158,7 +169,9 @@ internal fun SceneDetailsHeroSection(
     enableVideoPlayerGestures: Boolean,
     lockInlinePlayerPortrait: Boolean,
     sharedResolvedPrimaryLogoUrl: String?,
-    onPrimaryLogoResolved: (String?) -> Unit
+    onPrimaryLogoResolved: (String?) -> Unit,
+    useStageCardsStyle: Boolean = false,
+    stageIsLight: Boolean = false
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -204,12 +217,44 @@ internal fun SceneDetailsHeroSection(
         label = "scene_details_hero_aspect_ratio"
     )
 
+    val applyHeroStageFrame = useStageCardsStyle && !isAnyVideoActive
+    val heroHorizontalInset by animateDpAsState(
+        targetValue = if (applyHeroStageFrame) 16.dp else 0.dp,
+        animationSpec = AppMotion.DefaultDpSpec,
+        label = "scene_details_hero_inset_h"
+    )
+    val heroTopInset by animateDpAsState(
+        targetValue = if (applyHeroStageFrame) 8.dp else 0.dp,
+        animationSpec = AppMotion.DefaultDpSpec,
+        label = "scene_details_hero_inset_top"
+    )
+    val heroCornerRadius by animateDpAsState(
+        targetValue = if (applyHeroStageFrame) SceneStageCardTokens.CornerRadius else 0.dp,
+        animationSpec = AppMotion.DefaultDpSpec,
+        label = "scene_details_hero_corner"
+    )
+    val heroShape = RoundedCornerShape(heroCornerRadius)
+    val heroStageScrimBrush = remember { SceneStageCardTokens.heroScrimBrush() }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(start = heroHorizontalInset, end = heroHorizontalInset, top = heroTopInset)
             .aspectRatio(heroAspectRatio)
+            .clip(heroShape)
             .clipToBounds()
-            .background(palette.cardBg)
+            .background(if (applyHeroStageFrame) Color.Black.copy(alpha = 0.30f) else palette.cardBg)
+            .then(
+                if (applyHeroStageFrame) {
+                    Modifier.border(
+                        width = SceneStageCardTokens.BorderWidth,
+                        color = SceneStageCardTokens.borderColor(stageIsLight),
+                        shape = heroShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .pointerInput(currentScene.id, isAnyVideoActive, isTrailerActivated) {
                 if (isAnyVideoActive || isTrailerActivated) return@pointerInput
                 awaitEachGesture {
@@ -535,14 +580,34 @@ internal fun SceneDetailsHeroSection(
                 }
             }
 
-            if (!isTrailerShowing) {
+            if (applyHeroStageFrame && !isTrailerShowing) {
                 Box(
                     modifier = Modifier
-                        .size(56.dp)
+                        .fillMaxSize()
+                        .zIndex(0.5f)
+                        .background(heroStageScrimBrush)
+                )
+            }
+
+            if (!isTrailerShowing) {
+                val playButtonSize by animateDpAsState(
+                    targetValue = if (applyHeroStageFrame) 64.dp else 56.dp,
+                    animationSpec = AppMotion.DefaultDpSpec,
+                    label = "scene_details_play_size"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(playButtonSize)
                         .zIndex(2f)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.55f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                        .background(
+                            if (applyHeroStageFrame) accent.copy(alpha = 0.94f) else Color.Black.copy(alpha = 0.55f)
+                        )
+                        .border(
+                            width = if (applyHeroStageFrame) 2.dp else 1.5.dp,
+                            color = Color.White.copy(alpha = if (applyHeroStageFrame) 0.32f else 0.35f),
+                            shape = CircleShape
+                        )
                         .align(Alignment.Center)
                         .clickable(
                             enabled = !isAnyVideoActive
@@ -555,11 +620,11 @@ internal fun SceneDetailsHeroSection(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = appIcon(AppIconRole.PLAY),
+                        imageVector = appIcon(AppIconRole.PLAY, isActive = applyHeroStageFrame),
                         contentDescription = "Play Scene",
                         tint = Color.White,
                         modifier = Modifier
-                            .size(26.dp)
+                            .size(if (applyHeroStageFrame) 30.dp else 26.dp)
                             .padding(start = 2.dp)
                     )
                 }
@@ -895,7 +960,9 @@ internal fun SceneDetailsPhotosetSection(
     highQualityJavPhotoset: Boolean,
     isBetaTest: Boolean,
     onOpenFullGallery: () -> Unit,
-    onOpenPhotoIndex: (Int) -> Unit
+    onOpenPhotoIndex: (Int) -> Unit,
+    useStageCardsStyle: Boolean = false,
+    stageIsLight: Boolean = false
 ) {
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
@@ -941,12 +1008,29 @@ internal fun SceneDetailsPhotosetSection(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f))
+                            .background(
+                                if (useStageCardsStyle) {
+                                    SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+                                } else {
+                                    accent.copy(alpha = 0.14f)
+                                }
+                            )
+                            .then(
+                                if (useStageCardsStyle) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+                                        shape = CircleShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = "${photosetItems.size}",
-                            color = accent,
+                            color = if (useStageCardsStyle && !stageIsLight) Color.White else accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1009,6 +1093,8 @@ internal fun SceneDetailsPhotosetSection(
                         isLoaded = isThumbLoaded,
                         highQuality = useDirectOriginal,
                         fallbackImageUrl = if (useDirectOriginal) fallbackThumbUrl else null,
+                        useStageStyle = useStageCardsStyle,
+                        stageIsLight = stageIsLight,
                         onImageSuccess = { state ->
                             val drawable = state.result.drawable
                             val w = drawable.intrinsicWidth
@@ -1036,6 +1122,8 @@ internal fun SceneDetailsPhotosetSection(
                         PhotosetMoreGalleryCard(
                             remainingCount = remainingCount,
                             onClick = onOpenFullGallery,
+                            useStageStyle = useStageCardsStyle,
+                            stageIsLight = stageIsLight,
                             modifier = Modifier
                                 .width(124.dp)
                                 .height(168.dp)
@@ -1065,12 +1153,15 @@ internal fun SceneDetailsPerformersSection(
     javstashApiKey: String,
     stashDbApiKey: String,
     onRequestUnfollowPerformer: (StashPerformer) -> Unit,
-    onSelectSexMexPerformer: (StashPerformer, String, String) -> Unit
+    onSelectSexMexPerformer: (StashPerformer, String, String) -> Unit,
+    headingColor: Color? = null,
+    nameColor: Color? = null
 ) {
     if (allPerformers.isEmpty()) return
 
     val context = LocalContext.current
     val palette = LocalVaultPalette.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val transitionSettledState = com.example.ui.components.LocalScreenTransitionSettledState.current
 
     val allActors by viewModel.allActors.collectAsStateWithLifecycle()
@@ -1079,7 +1170,7 @@ internal fun SceneDetailsPerformersSection(
     Spacer(modifier = Modifier.height(24.dp))
     Text(
         text = "Performers",
-        color = palette.textPrimary,
+        color = headingColor ?: palette.textPrimary,
         fontSize = 18.sp,
         fontWeight = FontWeight.Bold
     )
@@ -1094,13 +1185,53 @@ internal fun SceneDetailsPerformersSection(
         viewModel = viewModel,
         itemCount = allPerformers.size
     )
+    val canScrollStart by remember(performersRowState) {
+        derivedStateOf { performersRowState.canScrollBackward }
+    }
+    val canScrollEnd by remember(performersRowState) {
+        derivedStateOf { performersRowState.canScrollForward }
+    }
+    val startFadeAlpha by animateFloatAsState(
+        targetValue = if (canScrollStart) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = AppMotion.SmoothEaseOut),
+        label = "performers_start_fade_alpha"
+    )
+    val endFadeAlpha by animateFloatAsState(
+        targetValue = if (canScrollEnd) 1f else 0f,
+        animationSpec = tween(durationMillis = 220, easing = AppMotion.SmoothEaseOut),
+        label = "performers_end_fade_alpha"
+    )
+    val fadeWidthPx = with(LocalDensity.current) { 28.dp.toPx() }
+
     LazyRow(
         state = performersRowState,
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                val leftAlpha = if (isRtl) endFadeAlpha else startFadeAlpha
+                val rightAlpha = if (isRtl) startFadeAlpha else endFadeAlpha
+                if (size.width > 0f && (leftAlpha > 0.01f || rightAlpha > 0.01f)) {
+                    val fadeFrac = (fadeWidthPx / size.width).coerceIn(0f, 0.25f)
+                    val leftEdgeColor = Color.Black.copy(alpha = 1f - leftAlpha)
+                    val rightEdgeColor = Color.Black.copy(alpha = 1f - rightAlpha)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.0f to leftEdgeColor,
+                            fadeFrac to Color.Black,
+                            (1f - fadeFrac) to Color.Black,
+                            1.0f to rightEdgeColor,
+                            startX = 0f,
+                            endX = size.width
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
+            }
             .testTag("scene_details_performers_row"),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp)
+        contentPadding = PaddingValues(horizontal = 4.dp)
     ) {
         items(allPerformers, key = { it.id }) { perf ->
             val cleanedName = remember(perf.name) {
@@ -1321,10 +1452,11 @@ internal fun SceneDetailsPerformersSection(
 
                 Text(
                     text = savedActorMatch?.name?.trim()?.takeIf { it.isNotEmpty() } ?: cleanedName,
-                    color = palette.textPrimary,
+                    color = nameColor ?: palette.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     lineHeight = 16.sp,
@@ -1560,7 +1692,13 @@ internal fun SceneDetailsStudioSectionContainer(
 internal fun SceneDetailsTagsSection(
     tags: List<String>,
     onTagClick: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useStageCardsStyle: Boolean = false,
+    stageIsLight: Boolean = false,
+    headingColor: Color? = null,
+    dominantCardColor: Color? = null,
+    dominantChipColor: Color? = null,
+    dominantContentColor: Color? = null
 ) {
     val cleanTags = remember(tags) {
         tags.map { it.trim() }
@@ -1573,29 +1711,91 @@ internal fun SceneDetailsTagsSection(
     val settingsColors = rememberSettingsColors()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("scene_details_tags_section")
-    ) {
-        Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            text = stringResource(R.string.scene_details_tags_heading),
-            color = palette.textPrimary,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        GroupedCard(
-            colors = settingsColors,
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            modifier = Modifier.testTag("scene_details_tags_card")
+    var isExpanded by remember(cleanTags) { mutableStateOf(false) }
+    var fullFlowHeightPx by remember(cleanTags) { mutableIntStateOf(0) }
+
+    val collapsedHeight = 132.dp
+    val expandedFooterRoom = 44.dp
+    val collapsedHeightPx = with(density) { collapsedHeight.roundToPx() }
+    val expandedFooterRoomPx = with(density) { expandedFooterRoom.roundToPx() }
+    val overflowThresholdPx = with(density) { 8.dp.roundToPx() }
+    val canExpand = fullFlowHeightPx > collapsedHeightPx + overflowThresholdPx
+
+    val targetHeightPx = if (canExpand) {
+        if (isExpanded) fullFlowHeightPx + expandedFooterRoomPx else collapsedHeightPx
+    } else {
+        collapsedHeightPx
+    }
+    val animatedHeightPx by animateIntAsState(
+        targetValue = targetHeightPx,
+        animationSpec = spring(
+            dampingRatio = 0.86f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "scene_tags_card_height_px"
+    )
+    val fadeScrimAlpha by animateFloatAsState(
+        targetValue = if (canExpand && !isExpanded) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = AppMotion.SmoothEaseOut),
+        label = "scene_tags_bottom_fade_alpha"
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.82f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "scene_tags_chevron_rotation"
+    )
+
+    val chipBgColor = when {
+        useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
+        dominantChipColor != null -> dominantChipColor
+        else -> settingsColors.buttonContainer
+    }
+    val chipTextColor = when {
+        useStageCardsStyle && !stageIsLight -> Color.White
+        dominantContentColor != null -> dominantContentColor
+        else -> settingsColors.textPrimary
+    }
+    val cardShape = if (useStageCardsStyle) {
+        RoundedCornerShape(SceneStageCardTokens.CornerRadius)
+    } else {
+        RoundedCornerShape(com.example.ui.components.SettingsTokens.CardRadius)
+    }
+    val fadeColor = when {
+        useStageCardsStyle -> SceneStageCardTokens.bottomFadeColor(stageIsLight)
+        dominantCardColor != null -> dominantCardColor
+        else -> settingsColors.cardContainer
+    }
+
+    val cardContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (canExpand) {
+                        Modifier.height(with(density) { animatedHeightPx.toDp() })
+                    } else {
+                        Modifier.heightIn(max = collapsedHeight)
+                    }
+                )
+                .clipToBounds()
         ) {
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight(align = Alignment.Top, unbounded = true)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .onSizeChanged { size ->
+                        if (size.height > 0 && size.height != fullFlowHeightPx) {
+                            fullFlowHeightPx = size.height
+                        }
+                    },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy((-12).dp)
             ) {
@@ -1628,7 +1828,18 @@ internal fun SceneDetailsTagsSection(
                                     pressedScale = 0.94f
                                 )
                                 .clip(CircleShape)
-                                .background(settingsColors.buttonContainer)
+                                .background(chipBgColor)
+                                .then(
+                                    if (useStageCardsStyle) {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+                                            shape = CircleShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .indication(
                                     interactionSource = tagInteraction,
                                     indication = LocalIndication.current
@@ -1638,7 +1849,7 @@ internal fun SceneDetailsTagsSection(
                         ) {
                             Text(
                                 text = tagName,
-                                color = settingsColors.textPrimary,
+                                color = chipTextColor,
                                 fontSize = 12.5.sp,
                                 lineHeight = 16.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1648,6 +1859,144 @@ internal fun SceneDetailsTagsSection(
                         }
                     }
                 }
+            }
+
+            if (fadeScrimAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .graphicsLayer { alpha = fadeScrimAlpha }
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    fadeColor.copy(alpha = 0.88f),
+                                    fadeColor
+                                )
+                            )
+                        )
+                )
+            }
+
+            if (canExpand) {
+                val toggleInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = 2.dp)
+                        .minimumInteractiveComponentSize()
+                        .clickable(
+                            interactionSource = toggleInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isExpanded = !isExpanded
+                            }
+                        )
+                        .testTag("scene_details_tags_expand_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .manhwaPressSpring(
+                                interactionSource = toggleInteraction,
+                                pressedScale = 0.92f
+                            )
+                            .clip(CircleShape)
+                            .background(chipBgColor)
+                            .then(
+                                if (useStageCardsStyle) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+                                        shape = CircleShape
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .indication(
+                                interactionSource = toggleInteraction,
+                                indication = LocalIndication.current
+                            )
+                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isExpanded) R.string.scene_details_tags_collapse else R.string.scene_details_tags_expand
+                            ),
+                            color = chipTextColor,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = appIcon(AppIconRole.CHEVRON_DOWN),
+                            contentDescription = stringResource(
+                                if (isExpanded) R.string.scene_details_tags_toggle_cd_collapse
+                                else R.string.scene_details_tags_toggle_cd_expand
+                            ),
+                            tint = chipTextColor,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer { rotationZ = chevronRotation }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("scene_details_tags_section")
+    ) {
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = stringResource(R.string.scene_details_tags_heading),
+            color = headingColor ?: palette.textPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        if (useStageCardsStyle) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(SceneStageCardTokens.cardBrush(stageIsLight))
+                    .border(
+                        width = SceneStageCardTokens.BorderWidth,
+                        color = SceneStageCardTokens.borderColor(stageIsLight),
+                        shape = cardShape
+                    )
+                    .testTag("scene_details_tags_card")
+            ) {
+                cardContent()
+            }
+        } else if (dominantCardColor != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(dominantCardColor)
+                    .testTag("scene_details_tags_card")
+            ) {
+                cardContent()
+            }
+        } else {
+            GroupedCard(
+                colors = settingsColors,
+                contentPadding = PaddingValues(0.dp),
+                modifier = Modifier.testTag("scene_details_tags_card")
+            ) {
+                cardContent()
             }
         }
     }

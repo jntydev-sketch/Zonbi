@@ -177,6 +177,12 @@
     <string name="nav_bar_style_mochy_fixed_note">Uses the exact Mochy-Music frosted pill bar layout, grain tint, hairline border, and stretch-pill physics.</string>
     <string name="settings_scene_details_dominant_color_title">Dominant Color Background</string>
     <string name="settings_scene_details_dominant_color_subtitle">Use a color extracted from the scene cover for Scene Details and its top header</string>
+    <string name="settings_scene_details_stage_cards_title">Stage-Style Cards</string>
+    <string name="settings_scene_details_stage_cards_subtitle">Style Scene Details cards like the Kentai Tap to Play card over the dominant background</string>
+    <string name="scene_details_tags_expand">More</string>
+    <string name="scene_details_tags_collapse">Less</string>
+    <string name="scene_details_tags_toggle_cd_expand">Expand tags</string>
+    <string name="scene_details_tags_toggle_cd_collapse">Collapse tags</string>
     <string name="theme_mode_section">Mode</string>
     <string name="theme_mode_system">System</string>
     <string name="theme_mode_light">Light</string>
