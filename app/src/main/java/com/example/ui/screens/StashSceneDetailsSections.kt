@@ -174,7 +174,8 @@ internal fun SceneDetailsHeroSection(
     stageIsLight: Boolean = false,
     keepStageCardWhilePlaying: Boolean = false,
     dominantPlayButtonColor: Color? = null,
-    onDominantPlayButtonColor: Color? = null
+    onDominantPlayButtonColor: Color? = null,
+    hidePlayButton: Boolean = false
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -271,6 +272,17 @@ internal fun SceneDetailsHeroSection(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
 
                         if (!change.pressed) {
+                            if (
+                                hidePlayButton &&
+                                !isHorizontalGesture &&
+                                !isVerticalGesture &&
+                                kotlin.math.abs(totalDragX) < 12f &&
+                                kotlin.math.abs(totalDragY) < 12f
+                            ) {
+                                isTrailerActivated = false
+                                isTrailerShowing = false
+                                viewModel.playHomeCatalogScene(currentScene, cardId = detailsCardId)
+                            }
                             break
                         }
 
@@ -582,7 +594,7 @@ internal fun SceneDetailsHeroSection(
                 }
             }
 
-            if (!isTrailerShowing) {
+            if (!isTrailerShowing && !hidePlayButton) {
                 val playButtonSize by animateDpAsState(
                     targetValue = if (applyHeroStageFrame) 64.dp else 56.dp,
                     animationSpec = AppMotion.DefaultDpSpec,
@@ -1713,40 +1725,20 @@ internal fun SceneDetailsTagsSection(
 
     val palette = LocalVaultPalette.current
     val settingsColors = rememberSettingsColors()
+    val colorScheme = androidx.compose.material3.MaterialTheme.colorScheme
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
+    val collapsedTagLimit = 8
+    val canExpand = cleanTags.size > collapsedTagLimit
+    val remainingCount = (cleanTags.size - collapsedTagLimit).coerceAtLeast(0)
     var isExpanded by remember(cleanTags) { mutableStateOf(false) }
-    var fullFlowHeightPx by remember(cleanTags) { mutableIntStateOf(0) }
-
-    val collapsedHeight = 132.dp
-    val expandedFooterRoom = 44.dp
-    val collapsedHeightPx = with(density) { collapsedHeight.roundToPx() }
-    val expandedFooterRoomPx = with(density) { expandedFooterRoom.roundToPx() }
-    val overflowThresholdPx = with(density) { 8.dp.roundToPx() }
-    val canExpand = fullFlowHeightPx > collapsedHeightPx + overflowThresholdPx
-
-    val targetHeightPx = if (canExpand) {
-        if (isExpanded) fullFlowHeightPx + expandedFooterRoomPx else collapsedHeightPx
-    } else {
-        collapsedHeightPx
+    val visibleTags = remember(cleanTags, isExpanded, canExpand) {
+        if (isExpanded || !canExpand) cleanTags else cleanTags.take(collapsedTagLimit)
     }
-    val animatedHeightPx by animateIntAsState(
-        targetValue = targetHeightPx,
-        animationSpec = spring(
-            dampingRatio = 0.86f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "scene_tags_card_height_px"
-    )
-    val fadeScrimAlpha by animateFloatAsState(
-        targetValue = if (canExpand && !isExpanded) 1f else 0f,
-        animationSpec = tween(durationMillis = 260, easing = AppMotion.SmoothEaseOut),
-        label = "scene_tags_bottom_fade_alpha"
-    )
+
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
         animationSpec = spring(
@@ -1756,54 +1748,92 @@ internal fun SceneDetailsTagsSection(
         label = "scene_tags_chevron_rotation"
     )
 
-    val chipBgColor = when {
+    val targetChipBg = when {
         useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
         dominantChipColor != null -> dominantChipColor
         else -> settingsColors.buttonContainer
     }
-    val chipTextColor = when {
+    val targetChipText = when {
         useStageCardsStyle && !stageIsLight -> Color.White
         dominantContentColor != null -> dominantContentColor
         else -> settingsColors.textPrimary
     }
-    val cardShape = if (useStageCardsStyle) {
-        RoundedCornerShape(SceneStageCardTokens.CornerRadius)
-    } else {
-        RoundedCornerShape(com.example.ui.components.SettingsTokens.CardRadius)
+    val targetToggleBg = when {
+        useStageCardsStyle -> androidx.compose.ui.graphics.lerp(
+            SceneStageCardTokens.pillBackgroundColor(stageIsLight),
+            if (stageIsLight) Color.Black else Color.White,
+            0.12f
+        )
+        dominantChipColor != null && dominantContentColor != null ->
+            androidx.compose.ui.graphics.lerp(dominantChipColor, dominantContentColor, 0.14f)
+        else -> colorScheme.primaryContainer
     }
-    val fadeColor = when {
-        useStageCardsStyle -> SceneStageCardTokens.bottomFadeColor(stageIsLight)
+    val targetToggleText = when {
+        useStageCardsStyle && !stageIsLight -> Color.White
+        dominantContentColor != null -> dominantContentColor
+        else -> colorScheme.onPrimaryContainer
+    }
+    val targetCardBg = when {
         dominantCardColor != null -> dominantCardColor
         else -> settingsColors.cardContainer
     }
+    val chipBgColor by animateColorAsState(
+        targetValue = targetChipBg,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "scene_tags_chip_bg"
+    )
+    val chipTextColor by animateColorAsState(
+        targetValue = targetChipText,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "scene_tags_chip_fg"
+    )
+    val toggleBgColor by animateColorAsState(
+        targetValue = targetToggleBg,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "scene_tags_toggle_bg"
+    )
+    val toggleTextColor by animateColorAsState(
+        targetValue = targetToggleText,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "scene_tags_toggle_fg"
+    )
+    val cardBgColor by animateColorAsState(
+        targetValue = targetCardBg,
+        animationSpec = AppMotion.DefaultColorSpec,
+        label = "scene_tags_card_bg"
+    )
+    val subtleDividerColor = chipTextColor.copy(alpha = if (useStageCardsStyle && !stageIsLight) 0.12f else 0.08f)
+
+    val cardShape = if (useStageCardsStyle) {
+        RoundedCornerShape(SceneStageCardTokens.CornerRadius)
+    } else {
+        RoundedCornerShape(22.dp)
+    }
 
     val cardContent: @Composable () -> Unit = {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (canExpand) {
-                        Modifier.height(with(density) { animatedHeightPx.toDp() })
-                    } else {
-                        Modifier.heightIn(max = collapsedHeight)
-                    }
+                .animateContentSize(
+                    animationSpec = spring(
+                        dampingRatio = 0.86f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
                 )
-                .clipToBounds()
         ) {
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .wrapContentHeight(align = Alignment.Top, unbounded = true)
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .onSizeChanged { size ->
-                        if (size.height > 0 && size.height != fullFlowHeightPx) {
-                            fullFlowHeightPx = size.height
-                        }
-                    },
+                    .padding(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 10.dp,
+                        bottom = if (canExpand) 4.dp else 10.dp
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy((-12).dp)
+                verticalArrangement = Arrangement.spacedBy((-6).dp)
             ) {
-                cleanTags.forEachIndexed { index, tagName ->
+                visibleTags.forEachIndexed { index, tagName ->
                     val tagInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier = Modifier
@@ -1848,7 +1878,7 @@ internal fun SceneDetailsTagsSection(
                                     interactionSource = tagInteraction,
                                     indication = LocalIndication.current
                                 )
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 13.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -1865,91 +1895,87 @@ internal fun SceneDetailsTagsSection(
                 }
             }
 
-            if (fadeScrimAlpha > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .graphicsLayer { alpha = fadeScrimAlpha }
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    fadeColor.copy(alpha = 0.88f),
-                                    fadeColor
-                                )
-                            )
-                        )
-                )
-            }
-
             if (canExpand) {
-                val toggleInteraction = remember { MutableInteractionSource() }
-                Box(
+                Spacer(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 6.dp, bottom = 2.dp)
-                        .minimumInteractiveComponentSize()
-                        .clickable(
-                            interactionSource = toggleInteraction,
-                            indication = null,
-                            role = Role.Button,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                isExpanded = !isExpanded
-                            }
-                        )
-                        .testTag("scene_details_tags_expand_button"),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(1.dp)
+                        .background(subtleDividerColor)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    Row(
+                    val toggleInteraction = remember { MutableInteractionSource() }
+                    Box(
                         modifier = Modifier
-                            .manhwaPressSpring(
+                            .minimumInteractiveComponentSize()
+                            .clickable(
                                 interactionSource = toggleInteraction,
-                                pressedScale = 0.92f
-                            )
-                            .clip(CircleShape)
-                            .background(chipBgColor)
-                            .then(
-                                if (useStageCardsStyle) {
-                                    Modifier.border(
-                                        width = 1.dp,
-                                        color = SceneStageCardTokens.pillBorderColor(stageIsLight),
-                                        shape = CircleShape
-                                    )
-                                } else {
-                                    Modifier
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    isExpanded = !isExpanded
                                 }
                             )
-                            .indication(
-                                interactionSource = toggleInteraction,
-                                indication = LocalIndication.current
-                            )
-                            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            .testTag("scene_details_tags_expand_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = stringResource(
-                                if (isExpanded) R.string.scene_details_tags_collapse else R.string.scene_details_tags_expand
-                            ),
-                            color = chipTextColor,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = appIcon(AppIconRole.CHEVRON_DOWN),
-                            contentDescription = stringResource(
-                                if (isExpanded) R.string.scene_details_tags_toggle_cd_collapse
-                                else R.string.scene_details_tags_toggle_cd_expand
-                            ),
-                            tint = chipTextColor,
+                        Row(
                             modifier = Modifier
-                                .size(16.dp)
-                                .graphicsLayer { rotationZ = chevronRotation }
-                        )
+                                .manhwaPressSpring(
+                                    interactionSource = toggleInteraction,
+                                    pressedScale = 0.93f
+                                )
+                                .clip(CircleShape)
+                                .background(toggleBgColor)
+                                .then(
+                                    if (useStageCardsStyle) {
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            color = SceneStageCardTokens.pillBorderColor(stageIsLight),
+                                            shape = CircleShape
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .indication(
+                                    interactionSource = toggleInteraction,
+                                    indication = LocalIndication.current
+                                )
+                                .padding(start = 13.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (isExpanded) {
+                                    stringResource(R.string.scene_details_tags_show_less)
+                                } else {
+                                    stringResource(R.string.scene_details_tags_more_count, remainingCount)
+                                },
+                                color = toggleTextColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = appIcon(AppIconRole.CHEVRON_DOWN),
+                                contentDescription = stringResource(
+                                    if (isExpanded) R.string.scene_details_tags_toggle_cd_collapse
+                                    else R.string.scene_details_tags_toggle_cd_expand
+                                ),
+                                tint = toggleTextColor,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = chevronRotation }
+                            )
+                        }
                     }
                 }
             }
@@ -1962,12 +1988,32 @@ internal fun SceneDetailsTagsSection(
             .testTag("scene_details_tags_section")
     ) {
         Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            text = stringResource(R.string.scene_details_tags_heading),
-            color = headingColor ?: palette.textPrimary,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.scene_details_tags_heading),
+                color = headingColor ?: palette.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(chipBgColor.copy(alpha = if (useStageCardsStyle) 0.72f else 0.85f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = cleanTags.size.toString(),
+                    color = chipTextColor.copy(alpha = 0.82f),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(10.dp))
         if (useStageCardsStyle) {
             Box(
@@ -1984,21 +2030,13 @@ internal fun SceneDetailsTagsSection(
             ) {
                 cardContent()
             }
-        } else if (dominantCardColor != null) {
+        } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
-                    .background(dominantCardColor)
+                    .background(cardBgColor)
                     .testTag("scene_details_tags_card")
-            ) {
-                cardContent()
-            }
-        } else {
-            GroupedCard(
-                colors = settingsColors,
-                contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.testTag("scene_details_tags_card")
             ) {
                 cardContent()
             }

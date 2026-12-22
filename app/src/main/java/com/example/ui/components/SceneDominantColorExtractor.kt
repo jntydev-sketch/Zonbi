@@ -81,6 +81,7 @@ object SceneDetailsCardStylePreferences {
     private const val KEY_DOMINANT_COLOR_SOURCE = "scene_details_dominant_color_source"
     private const val KEY_KEEP_STAGE_CARD_PLAYING = "scene_details_keep_stage_card_playing"
     private const val KEY_DOMINANT_PLAY_BUTTON = "scene_details_dominant_play_button"
+    private const val KEY_HIDE_PLAY_BUTTON = "scene_details_hide_play_button"
 
     private val _stageCardsEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
     val stageCardsEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _stageCardsEnabled
@@ -93,6 +94,9 @@ object SceneDetailsCardStylePreferences {
 
     private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
     val dominantPlayButtonEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _dominantPlayButtonEnabled
+
+    private val _hidePlayButton = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val hidePlayButton: kotlinx.coroutines.flow.StateFlow<Boolean> = _hidePlayButton
 
     @Volatile
     private var hydrated = false
@@ -108,6 +112,7 @@ object SceneDetailsCardStylePreferences {
             )
             _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
             _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, false)
+            _hidePlayButton.value = prefs.getBoolean(KEY_HIDE_PLAY_BUTTON, false)
         }
     }
 
@@ -151,6 +156,17 @@ object SceneDetailsCardStylePreferences {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_DOMINANT_PLAY_BUTTON, enabled)
+                .apply()
+        }
+    }
+
+    fun setHidePlayButton(context: Context, hidden: Boolean) {
+        _hidePlayButton.value = hidden
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_HIDE_PLAY_BUTTON, hidden)
                 .apply()
         }
     }

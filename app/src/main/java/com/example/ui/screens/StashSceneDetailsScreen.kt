@@ -675,8 +675,9 @@ fun StashSceneDetailsScreen(
         hdOverride?.takeIf { it.isNotBlank() }
             ?: currentScene.coverUrl?.trim().orEmpty()
     }
-    LaunchedEffect(context) {
+    remember(context) {
         com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+        true
     }
     val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
         .collectAsStateWithLifecycle()
@@ -685,6 +686,8 @@ fun StashSceneDetailsScreen(
     val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
         .collectAsStateWithLifecycle()
     val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
+        .collectAsStateWithLifecycle()
+    val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
         .collectAsStateWithLifecycle()
 
     val resolvedDominantStudioLogoUrl = remember(
@@ -768,7 +771,9 @@ fun StashSceneDetailsScreen(
     val useDominantTheme = useExtractedDominant || isGlobalDominantAccent
     val applyDominantBackdrop = currentSettings.sceneDetailsDominantColor || isGlobalDominantAccent
     val stageIsLight = palette.name.equals("light", ignoreCase = true)
-    val useStageCardsStyle = useDominantTheme && stageCardsEnabled
+    // Activate Stage-Style card geometry from Frame 0 whenever Dominant Color + Stage-Style
+    // are enabled so cards never shrink/jump from full-bleed after async color extraction completes.
+    val useStageCardsStyle = applyDominantBackdrop && stageCardsEnabled
     val effectiveHeaderTint = if (useDominantTheme) dominantPalette.onContainerColor else palette.textPrimary
     val effectiveTextPrimary = if (useDominantTheme) dominantPalette.onContainerColor else palette.textPrimary
     val effectiveTextSecondary = if (useDominantTheme) dominantPalette.onContainerSecondaryColor else palette.textSecondary
@@ -895,7 +900,8 @@ fun StashSceneDetailsScreen(
                     ) dominantPalette.playButtonColor else null,
                     onDominantPlayButtonColor = if (
                         useDominantTheme && (dominantPlayButtonEnabled || (!currentSettings.sceneDetailsDominantColor && isGlobalDominantAccent))
-                    ) dominantPalette.onPlayButtonColor else null
+                    ) dominantPalette.onPlayButtonColor else null,
+                    hidePlayButton = hidePlayButton
                 )
 
                 Column(

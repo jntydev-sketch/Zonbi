@@ -606,6 +606,43 @@ fun SettingsDisplaySceneDetailsPage(
                     modifier = Modifier.testTag("settings_saved_performer_heart_badge_row")
                 )
 
+                val context = LocalContext.current
+                androidx.compose.runtime.LaunchedEffect(context) {
+                    com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+                }
+                val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
+                    .collectAsStateWithLifecycle()
+                val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
+                    .collectAsStateWithLifecycle()
+                val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
+                    .collectAsStateWithLifecycle()
+                val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
+                    .collectAsStateWithLifecycle()
+                val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
+                    .collectAsStateWithLifecycle()
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title = stringResource(id = R.string.settings_scene_details_hide_play_button_title),
+                    subtitle = stringResource(id = R.string.settings_scene_details_hide_play_button_subtitle),
+                    trailing = {
+                        AppSwitch(
+                            checked = hidePlayButton,
+                            onCheckedChange = { next ->
+                                com.example.ui.components.SceneDetailsCardStylePreferences
+                                    .setHidePlayButton(context, next)
+                            },
+                            modifier = Modifier.testTag("scene_details_hide_play_button_switch")
+                        )
+                    },
+                    onClick = {
+                        com.example.ui.components.SceneDetailsCardStylePreferences
+                            .setHidePlayButton(context, !hidePlayButton)
+                    },
+                    modifier = Modifier.testTag("settings_scene_details_hide_play_button_row")
+                )
+
                 SettingsDivider()
 
                 SettingsRow(
@@ -621,19 +658,6 @@ fun SettingsDisplaySceneDetailsPage(
                     onClick = { onSceneDetailsDominantColorChange(!sceneDetailsDominantColor) },
                     modifier = Modifier.testTag("settings_scene_details_dominant_color_row")
                 )
-
-                val context = LocalContext.current
-                androidx.compose.runtime.LaunchedEffect(context) {
-                    com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
-                }
-                val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
-                    .collectAsStateWithLifecycle()
-                val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
-                    .collectAsStateWithLifecycle()
-                val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
-                    .collectAsStateWithLifecycle()
-                val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
-                    .collectAsStateWithLifecycle()
 
                 SettingsExpandableVisibility(
                     visible = sceneDetailsDominantColor,
