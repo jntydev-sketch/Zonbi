@@ -827,31 +827,21 @@ fun SettingsRow(
                 }
                 Spacer(modifier = Modifier.width(SettingsTokens.IconTextGap))
             } else if (icon != null || resolvedVector != null) {
-                val florid = LocalFloridColors.current
-                val containerColor = if (danger) florid.danger.soft else MaterialTheme.colorScheme.primaryContainer
-                val glyphColor = if (danger) florid.danger.base else MaterialTheme.colorScheme.primary
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(containerColor),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (resolvedVector != null) {
-                        Icon(
-                            imageVector = resolvedVector,
-                            contentDescription = null,
-                            tint = glyphColor,
-                            modifier = Modifier.size(SettingsTokens.IconSize)
-                        )
-                    } else if (icon != null) {
-                        Icon(
-                            painter = icon,
-                            contentDescription = null,
-                            tint = glyphColor,
-                            modifier = Modifier.size(SettingsTokens.IconSize)
-                        )
-                    }
+                val iconTint = if (danger) colors.danger else colors.textPrimary
+                if (resolvedVector != null) {
+                    Icon(
+                        imageVector = resolvedVector,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(SettingsTokens.IconSize)
+                    )
+                } else if (icon != null) {
+                    Icon(
+                        painter = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(SettingsTokens.IconSize)
+                    )
                 }
                 Spacer(modifier = Modifier.width(SettingsTokens.IconTextGap))
             }

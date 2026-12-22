@@ -775,20 +775,12 @@ private fun ThemeSurfacePreviewCard(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f).padding(end = 10.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                                .background(colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
-                                contentDescription = null,
-                                tint = colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
+                            contentDescription = null,
+                            tint = settingsColors.textPrimary,
+                            modifier = Modifier.size(SettingsTokens.IconSize)
+                        )
                         Column {
                             Text(
                                 text = stringResource(id = R.string.theme_preview_title),
