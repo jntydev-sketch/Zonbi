@@ -102,6 +102,8 @@ import com.example.ui.components.rememberTopEdgeBlurHazeState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.topEdgeBlurSource
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -272,8 +274,9 @@ fun KanimeScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(palette.bg)
             .testTag("kanime_screen"),
-        containerColor = palette.bg,
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

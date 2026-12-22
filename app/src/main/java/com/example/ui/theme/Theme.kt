@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -379,3 +381,61 @@ object GoonyScrims {
 }
 
 val VaultScrims = GoonyScrims
+
+/**
+ * Exact Scene Details-style vertical Dominant Color gradient brush derived from the
+ * active Colour accent palette.
+ */
+fun FloridColors.dominantBackdropBrush(): Brush =
+    Brush.verticalGradient(
+        0.0f to dominantTopBackdrop,
+        0.42f to dominantMidBackdrop,
+        1.0f to dominantBottomBackdrop
+    )
+
+/**
+ * Applies the active screen backdrop: the full-screen Dominant Color Accent
+ * vertical gradient when enabled, or the flat [fallback] color otherwise.
+ */
+@Composable
+fun Modifier.appScreenBackground(fallback: Color): Modifier {
+    val florid = LocalFloridColors.current
+    return if (florid.isDominantAccent) {
+        val brush = remember(
+            florid.dominantTopBackdrop,
+            florid.dominantMidBackdrop,
+            florid.dominantBottomBackdrop
+        ) {
+            florid.dominantBackdropBrush()
+        }
+        this.background(brush)
+    } else {
+        this.background(fallback)
+    }
+}
+
+/**
+ * Applies the active top bar header color: [FloridColors.headerColor] when
+ * Dominant Color Accent is enabled, or [fallback] otherwise.
+ */
+@Composable
+fun Modifier.appHeaderBackground(fallback: Color): Modifier {
+    val florid = LocalFloridColors.current
+    return this.background(if (florid.isDominantAccent) florid.headerColor else fallback)
+}
+
+/**
+ * Returns [Color.Transparent] when Dominant Color Accent is enabled so a
+ * [androidx.compose.material3.Scaffold] lets [appScreenBackground] shine through.
+ */
+@Composable
+fun appScaffoldContainerColor(fallback: Color): Color =
+    if (LocalFloridColors.current.isDominantAccent) Color.Transparent else fallback
+
+/**
+ * Leaves inner wrappers transparent while Dominant Color Accent is enabled so
+ * the full-screen gradient drawn on the parent screen flows seamlessly top-to-bottom.
+ */
+@Composable
+fun Modifier.appInnerSurfaceBackground(fallback: Color): Modifier =
+    if (LocalFloridColors.current.isDominantAccent) this else this.background(fallback)

@@ -51,6 +51,9 @@ import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.rememberSyncedTabPagerState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appInnerSurfaceBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -213,9 +216,9 @@ fun PawchiveSavedScreen(
     val gridSpacing = 5.dp
     val cardCornerRadius = 7.dp
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().appScreenBackground(settingsColors.background)) {
         Scaffold(
-            containerColor = settingsColors.background,
+            containerColor = appScaffoldContainerColor(settingsColors.background),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 PawchiveTopBar(
@@ -261,7 +264,7 @@ fun PawchiveSavedScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(settingsColors.background)
+                    .appInnerSurfaceBackground(settingsColors.background)
                     .padding(padding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

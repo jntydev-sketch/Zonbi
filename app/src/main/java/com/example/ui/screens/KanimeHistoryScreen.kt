@@ -90,6 +90,8 @@ import com.example.ui.components.rememberRestorableLazyListState
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.delay
@@ -235,8 +237,9 @@ fun KanimeHistoryScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(settingsColors.background)
             .testTag("kanime_history_screen"),
-        containerColor = settingsColors.background,
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             KanimeSettingsTopBar(

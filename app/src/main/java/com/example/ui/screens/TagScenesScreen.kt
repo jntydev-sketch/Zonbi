@@ -73,6 +73,8 @@ import com.example.ui.components.SettingsModalBottomSheet
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.rememberSharedShimmerPhaseProvider
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -607,8 +609,8 @@ fun TagScenesScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = palette.bg,
+        modifier = modifier.fillMaxSize().appScreenBackground(palette.bg),
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

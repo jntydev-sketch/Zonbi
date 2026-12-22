@@ -28,6 +28,8 @@ import com.example.ui.components.AppTophead
 import com.example.ui.components.NavIconType
 import com.example.ui.components.rememberSharedShimmerPhaseProvider
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 
 /**
@@ -134,8 +136,8 @@ fun HomeSearchScenesScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = palette.bg,
+        modifier = modifier.fillMaxSize().appScreenBackground(palette.bg),
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

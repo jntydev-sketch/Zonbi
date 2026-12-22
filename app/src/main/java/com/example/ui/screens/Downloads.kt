@@ -125,6 +125,9 @@ import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.topheadInlineSearchTransitionSpec
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalBetaTestPrivacy
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
@@ -614,8 +617,9 @@ fun DownloadsScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(settingsColors.background)
             .testTag("downloads_screen"),
-        containerColor = settingsColors.background,
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             DownloadsSettingsTopBar(
@@ -1137,7 +1141,7 @@ private fun DownloadsSettingsTopBar(
         modifier = modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(colors.background)
+            .appHeaderBackground(colors.background)
             .clipToBounds()
     ) {
         Box(

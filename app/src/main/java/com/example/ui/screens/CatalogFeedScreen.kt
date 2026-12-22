@@ -40,6 +40,8 @@ import com.example.ui.components.NavIconType
 import com.example.ui.components.ShimmerBrush
 import com.example.ui.components.horizontalFadeEdge
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -223,8 +225,8 @@ fun CatalogFeedScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = palette.bg,
+        modifier = modifier.fillMaxSize().appScreenBackground(palette.bg),
+        containerColor = appScaffoldContainerColor(palette.bg),
         topBar = {
             AppTophead(
                 title = catalogType.title,
@@ -405,7 +407,7 @@ fun CatalogFeedScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(palette.bg)
+                            .appScreenBackground(palette.bg)
                             .testTag("sexmex_search_results_container")
                     ) {
                         AnimatedContent(

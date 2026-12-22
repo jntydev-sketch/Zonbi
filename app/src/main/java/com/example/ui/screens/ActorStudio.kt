@@ -70,6 +70,10 @@ import com.example.ui.components.rememberSyncedTabPagerState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.topheadInlineSearchTransitionSpec
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appInnerSurfaceBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.AppIconStyle
 import com.example.ui.theme.icons.LocalAppIconStyle
@@ -225,15 +229,15 @@ fun ActorStudioScreen(
 
     CompositionLocalProvider(LocalAppIconStyle provides settingsSafeIconStyle) {
         Scaffold(
-            modifier = modifier.fillMaxSize(),
-            containerColor = settingsColors.background,
+            modifier = modifier.fillMaxSize().appScreenBackground(settingsColors.background),
+            containerColor = appScaffoldContainerColor(settingsColors.background),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(settingsColors.background)
+                        .appInnerSurfaceBackground(settingsColors.background)
                 ) {
                     DirectorySettingsTopBar(
                         title = "Directory",
@@ -331,7 +335,7 @@ fun ActorStudioScreen(
                 pageCount = ActorStudioTab.entries.size,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(settingsColors.background)
+                    .appInnerSurfaceBackground(settingsColors.background)
                     .padding(top = padding.calculateTopPadding())
                     .testTag("actor_studio_pager")
             ) { page ->
@@ -448,7 +452,7 @@ internal fun DirectorySettingsTopBar(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.background)
+            .appHeaderBackground(colors.background)
             .padding(top = statusBarTopPadding)
     ) {
         Box(

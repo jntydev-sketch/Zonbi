@@ -98,6 +98,8 @@ import com.example.ui.components.SettingsTokens
 import com.example.ui.components.awaitScreenTransitionSettled
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.CancellationException
@@ -452,8 +454,9 @@ fun KanimeEpisodesScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(settingsColors.background)
             .testTag("kanime_episodes_screen"),
-        containerColor = settingsColors.background,
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

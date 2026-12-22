@@ -94,6 +94,8 @@ import com.example.ui.components.rememberTopEdgeBlurHazeState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.topEdgeBlurSource
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -300,8 +302,9 @@ fun EKentaiSavedScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(settingsColors.background)
             .testTag("ekentai_saved_screen"),
-        containerColor = settingsColors.background,
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             KanimeSettingsTopBar(

@@ -56,6 +56,9 @@ import com.example.ui.components.rememberRestorableLazyListState
 import com.example.ui.components.rememberSceneCoverRevealState
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalBetaTestPrivacy
+import com.example.ui.theme.appInnerSurfaceBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
@@ -196,8 +199,8 @@ fun SubStudiosScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = settingsColors.background,
+        modifier = modifier.fillMaxSize().appScreenBackground(settingsColors.background),
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(
@@ -245,7 +248,7 @@ fun SubStudiosScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .background(settingsColors.background)
+                .appInnerSurfaceBackground(settingsColors.background)
         ) {
             when {
                 isLoading && visibleSubStudios.isEmpty() -> {

@@ -102,6 +102,9 @@ import com.example.ui.components.applyActorZoomAndPan
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalBetaTestPrivacy
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.parseHexColor
@@ -488,8 +491,8 @@ fun NotificationsScreen(
     }
 
     Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = colors.background,
+        modifier = modifier.fillMaxSize().appScreenBackground(colors.background),
+        containerColor = appScaffoldContainerColor(colors.background),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             NotificationsSettingsTopBar(
@@ -965,7 +968,7 @@ private fun NotificationsSettingsTopBar(
         modifier = modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(colors.background)
+            .appHeaderBackground(colors.background)
     ) {
         Row(
             modifier = Modifier

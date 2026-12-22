@@ -57,6 +57,7 @@ import com.example.ui.components.rememberResolvedStudioCircleBackground
 import com.example.ui.components.rememberSceneCoverRevealState
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appInnerSurfaceBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -84,7 +85,7 @@ internal fun StudiosManagementPageContent(
     val circleBorderColor = if (isLight) Color.Black.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.90f)
 
     Box(
-        modifier = modifier.background(settingsColors.background)
+        modifier = modifier.appInnerSurfaceBackground(settingsColors.background)
     ) {
         if (studios.isEmpty()) {
             DirectoryEmptyStateCard(

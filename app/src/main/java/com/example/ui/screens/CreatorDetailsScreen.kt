@@ -59,6 +59,9 @@ import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -379,7 +382,8 @@ fun CreatorDetailsScreen(
         val settingsColors = com.example.ui.components.rememberSettingsColors()
         val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Scaffold(
-            containerColor = palette.bg,
+            modifier = Modifier.fillMaxSize().appScreenBackground(palette.bg),
+            containerColor = appScaffoldContainerColor(palette.bg),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 val totalTopBarHeight = statusBarTopPadding + com.example.ui.components.SettingsTokens.TopBarHeight
@@ -387,7 +391,7 @@ fun CreatorDetailsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(totalTopBarHeight)
-                        .background(palette.bg)
+                        .appHeaderBackground(palette.bg)
                         .testTag("tophead_bar")
                 ) {
                     Box(

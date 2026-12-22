@@ -122,6 +122,7 @@ import com.example.ui.components.SmoothFluidSlider
 import com.example.ui.components.AppSwitch
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appInnerSurfaceBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
@@ -816,7 +817,7 @@ fun CataloguesManagementSection(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(settingsColors.background)
+            .appInnerSurfaceBackground(settingsColors.background)
             .then(
                 if (editingRankItemId != null) {
                     Modifier.pointerInput(editingRankItemId) {

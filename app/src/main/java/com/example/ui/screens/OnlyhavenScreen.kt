@@ -64,6 +64,10 @@ import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.topheadInlineSearchTransitionSpec
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalVaultPalette
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appInnerSurfaceBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.launch
@@ -393,9 +397,9 @@ fun OnlyhavenScreen(
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().appScreenBackground(settingsColors.background)) {
         Scaffold(
-            containerColor = settingsColors.background,
+            containerColor = appScaffoldContainerColor(settingsColors.background),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 OnlyhavenSettingsTopBar(
@@ -434,7 +438,7 @@ fun OnlyhavenScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(settingsColors.background)
+                    .appInnerSurfaceBackground(settingsColors.background)
                     .padding(padding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1066,7 +1070,7 @@ internal fun OnlyhavenSettingsTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(colors.background)
+            .appHeaderBackground(colors.background)
             .clipToBounds()
     ) {
         Box(

@@ -81,6 +81,8 @@ import com.example.ui.components.triggerVibrate
 import com.example.ui.components.vaultTopGlow
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalVaultPalette
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.launch
@@ -479,8 +481,8 @@ fun AddEditLinkScreen(
     val chipShape = RoundedCornerShape(24.dp)
 
     Scaffold(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = modifier.fillMaxSize().appScreenBackground(MaterialTheme.colorScheme.background),
+        containerColor = appScaffoldContainerColor(MaterialTheme.colorScheme.background),
         contentWindowInsets = WindowInsets.statusBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {

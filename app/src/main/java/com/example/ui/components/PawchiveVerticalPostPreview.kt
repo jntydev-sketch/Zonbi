@@ -40,6 +40,9 @@ import com.example.network.PawchiveScraper
 import com.example.ui.MainViewModel
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalBetaTestPrivacy
+import com.example.ui.theme.appHeaderBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
@@ -288,11 +291,11 @@ fun PawchiveVerticalPostPreview(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(settingsColors.background)
+                    .appScreenBackground(settingsColors.background)
                     .testTag("pawchive_vertical_preview_root")
             ) {
                 Scaffold(
-                    containerColor = settingsColors.background,
+                    containerColor = appScaffoldContainerColor(settingsColors.background),
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     topBar = {
                         PawchivePreviewTopBar(
@@ -509,7 +512,7 @@ private fun PawchivePreviewTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(colors.background)
+            .appHeaderBackground(colors.background)
     ) {
         Row(
             modifier = Modifier

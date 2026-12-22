@@ -68,6 +68,8 @@ import com.example.ui.components.rememberRestorableLazyGridState
 import com.example.ui.components.rememberSharedShimmerPhaseProvider
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -180,8 +182,9 @@ fun ManhwaCatalogScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(palette.bg)
             .testTag("manhwa_catalog_screen"),
-        containerColor = palette.bg,
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

@@ -63,6 +63,7 @@ import com.example.ui.components.isAppLightTheme
 import com.example.ui.components.rememberRestorableLazyListState
 import com.example.ui.components.rememberSharedShimmerPhaseProvider
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -266,7 +267,7 @@ fun HomeSearchOverlay(
             state = searchVerticalListState,
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.bg)
+                .appScreenBackground(palette.bg)
                 .testTag("home_search_results_container"),
             contentPadding = PaddingValues(top = 8.dp, bottom = navBottomInset),
             verticalArrangement = Arrangement.spacedBy(16.dp)

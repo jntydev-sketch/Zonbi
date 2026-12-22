@@ -47,6 +47,9 @@ import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.rememberSyncedTabPagerState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appInnerSurfaceBackground
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -249,9 +252,9 @@ fun SavedCreatorsScreen(
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().appScreenBackground(settingsColors.background)) {
         Scaffold(
-            containerColor = settingsColors.background,
+            containerColor = appScaffoldContainerColor(settingsColors.background),
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 val searchPlaceholder = when (displayTab) {
@@ -297,7 +300,7 @@ fun SavedCreatorsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(settingsColors.background)
+                    .appInnerSurfaceBackground(settingsColors.background)
                     .padding(padding),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

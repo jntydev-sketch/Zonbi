@@ -120,6 +120,8 @@ import com.example.ui.components.rememberTopEdgeBlurHazeState
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.topEdgeBlurSource
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
@@ -349,8 +351,9 @@ fun ManhwaScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(palette.bg)
             .testTag("manhwa_screen"),
-        containerColor = palette.bg,
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

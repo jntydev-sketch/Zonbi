@@ -59,6 +59,8 @@ import com.example.ui.components.ZoomableImage
 import com.example.ui.components.applyActorZoomAndPan
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
@@ -112,12 +114,12 @@ fun PhotosetScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.bg)
+            .appScreenBackground(palette.bg)
             .testTag("photoset_screen_root")
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            containerColor = palette.bg,
+            containerColor = appScaffoldContainerColor(palette.bg),
             topBar = {
                 val pillLayerColor = remember(palette.bg, palette.cardBg) {
                     lerp(palette.bg, palette.cardBg, 0.35f)

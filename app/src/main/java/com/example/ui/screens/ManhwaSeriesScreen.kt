@@ -114,6 +114,8 @@ import com.example.ui.components.rememberSettingsColors
 import com.example.ui.components.scrollToTopAndReset
 import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
@@ -299,8 +301,9 @@ fun ManhwaSeriesScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(settingsColors.background)
             .testTag("manhwa_series_screen"),
-        containerColor = settingsColors.background,
+        containerColor = appScaffoldContainerColor(settingsColors.background),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

@@ -48,6 +48,8 @@ import com.example.ui.components.AppCircularLoadingIndicator
 import com.example.ui.components.LocalScreenTransitionSettledState
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalVaultPalette
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import dev.chrisbanes.haze.HazeState
@@ -366,7 +368,8 @@ fun MainAppShell(viewModel: MainViewModel) {
         }
     ) {
                 Scaffold(
-                    containerColor = palette.bg,
+                    modifier = Modifier.fillMaxSize().appScreenBackground(palette.bg),
+                    containerColor = appScaffoldContainerColor(palette.bg),
                     contentWindowInsets = WindowInsets(0, 0, 0, 0)
                 ) { _ ->
                     Box(
@@ -516,7 +519,7 @@ fun MainAppShell(viewModel: MainViewModel) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(palette.bg)
+                                .appScreenBackground(palette.bg)
                                 .clipToBounds()
                                 .then(
                                     if (keepHazeCapture) {
@@ -783,7 +786,7 @@ fun MainAppShell(viewModel: MainViewModel) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .background(palette.bg)
+                                                    .appScreenBackground(palette.bg)
                                                     .graphicsLayer()
                                             ) {
                                                 when (screen) {

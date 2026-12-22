@@ -376,11 +376,16 @@ fun SettingsTopBar(
     val latestOnAddCatalogue = androidx.compose.runtime.rememberUpdatedState(onAddCatalogue)
     val latestOnRestoreHistory = androidx.compose.runtime.rememberUpdatedState(onRestoreHistory)
 
+    val topBarBg = if (LocalFloridColors.current.isDominantAccent) {
+        LocalFloridColors.current.headerColor
+    } else {
+        colors.background
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(colors.background)
+            .background(topBarBg)
     ) {
         Box(
             modifier = Modifier

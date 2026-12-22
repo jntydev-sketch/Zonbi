@@ -20,6 +20,7 @@ import com.example.R
 import com.example.data.local.entity.SettingsEntity
 import com.example.ui.SettingsSection
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.AppIconStyle
 import com.example.ui.theme.icons.appIcon
@@ -959,88 +960,113 @@ private fun ThemeSurfacePreviewCard(
     val outerShape = androidx.compose.foundation.shape.RoundedCornerShape(SettingsTokens.CardRadius)
     val innerShape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp)
 
+    val florid = com.example.ui.theme.LocalFloridColors.current
+
     Column(modifier = modifier.fillMaxWidth()) {
         SettingsSectionHeader(text = stringResource(id = R.string.theme_preview_section))
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(outerShape)
-                .background(settingsColors.background)
-                .padding(14.dp)
+                .appScreenBackground(settingsColors.background)
                 .testTag("theme_live_preview_card")
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(innerShape)
-                    .background(settingsColors.cardContainer)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            if (florid.isDominantAccent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(florid.headerColor)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f).padding(end = 10.dp)
-                    ) {
-                        Icon(
-                            imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
-                            contentDescription = null,
-                            tint = settingsColors.textPrimary,
-                            modifier = Modifier.size(SettingsTokens.IconSize)
-                        )
-                        Column {
-                            Text(
-                                text = stringResource(id = R.string.theme_preview_title),
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = settingsColors.textPrimary
-                            )
-                            Text(
-                                text = "${stringResource(id = R.string.theme_preview_subtitle)} · ${tintStrength.label}",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.5.sp
-                                ),
-                                color = settingsColors.textSecondary
-                            )
-                        }
-                    }
-
-                    AppSwitch(
-                        checked = true,
-                        onCheckedChange = null,
-                        enabled = true
+                    Text(
+                        text = stringResource(id = R.string.dominant_color_accent_title),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        ),
+                        color = florid.foreground.copy(alpha = 0.90f),
+                        maxLines = 1
                     )
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            }
+            Box(modifier = Modifier.padding(14.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(innerShape)
+                        .background(settingsColors.cardContainer)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    PreviewToneChip(
-                        label = stringResource(id = R.string.theme_preview_chip_bg),
-                        swatchColor = settingsColors.background,
-                        textColor = settingsColors.textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PreviewToneChip(
-                        label = stringResource(id = R.string.theme_preview_chip_card),
-                        swatchColor = settingsColors.buttonContainer,
-                        textColor = settingsColors.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    PreviewToneChip(
-                        label = stringResource(id = R.string.theme_preview_chip_accent),
-                        swatchColor = colorScheme.primary,
-                        textColor = colorScheme.onPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f).padding(end = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.BRUSH_ADJUST),
+                                contentDescription = null,
+                                tint = settingsColors.textPrimary,
+                                modifier = Modifier.size(SettingsTokens.IconSize)
+                            )
+                            Column {
+                                Text(
+                                    text = stringResource(id = R.string.theme_preview_title),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = settingsColors.textPrimary
+                                )
+                                Text(
+                                    text = if (florid.isDominantAccent) {
+                                        "Dominant Accent"
+                                    } else {
+                                        "${stringResource(id = R.string.theme_preview_subtitle)} · ${tintStrength.label}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = settingsColors.textSecondary
+                                )
+                            }
+                        }
+
+                        AppSwitch(
+                            checked = true,
+                            onCheckedChange = null,
+                            enabled = true
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PreviewToneChip(
+                            label = stringResource(id = R.string.theme_preview_chip_bg),
+                            swatchColor = if (florid.isDominantAccent) florid.headerColor else settingsColors.background,
+                            textColor = if (florid.isDominantAccent) florid.foreground else settingsColors.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PreviewToneChip(
+                            label = stringResource(id = R.string.theme_preview_chip_card),
+                            swatchColor = settingsColors.buttonContainer,
+                            textColor = settingsColors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        PreviewToneChip(
+                            label = stringResource(id = R.string.theme_preview_chip_accent),
+                            swatchColor = colorScheme.primary,
+                            textColor = colorScheme.onPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }

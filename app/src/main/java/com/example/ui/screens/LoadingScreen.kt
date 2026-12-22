@@ -71,6 +71,7 @@ import com.example.data.local.entity.SettingsEntity
 import com.example.ui.components.AppMotion
 import com.example.ui.components.UiEngineWarmupSandbox
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
 
 private val BrandCobaltGlow = Color(0xFF4F6BFF)
@@ -160,7 +161,7 @@ fun LoadingScreen(
                     .graphicsLayer {
                         alpha = (1f - exitProgressProvider()).coerceIn(0f, 1f)
                     }
-                    .background(palette.bg)
+                    .appScreenBackground(palette.bg)
             )
             return@Box
         }

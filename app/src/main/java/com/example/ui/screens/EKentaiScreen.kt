@@ -120,6 +120,8 @@ import com.example.ui.components.rememberTopEdgeBlurHazeState
 import com.example.ui.components.topEdgeBlurSource
 import com.example.ui.components.rememberSharedShimmerPhaseProvider
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScaffoldContainerColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
@@ -291,8 +293,9 @@ fun EKentaiScreen(
     Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .appScreenBackground(palette.bg)
             .testTag("ekentai_screen"),
-        containerColor = palette.bg,
+        containerColor = appScaffoldContainerColor(palette.bg),
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(

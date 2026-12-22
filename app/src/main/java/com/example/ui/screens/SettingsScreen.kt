@@ -29,6 +29,7 @@ import com.example.ui.ScreenState
 import com.example.ui.SettingsSection
 import com.example.ui.components.*
 import com.example.ui.theme.LocalAccentColor
+import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.AppIconStyle
 import com.example.ui.theme.icons.LocalAppIconStyle
@@ -332,7 +333,7 @@ fun SettingsScreen(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(settingsColors.background)
+                .appScreenBackground(settingsColors.background)
         ) {
             AnimatedContent(
                 targetState = currentSection,
@@ -350,7 +351,7 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(settingsColors.background)
+                        .appScreenBackground(settingsColors.background)
                         .graphicsLayer {
                             compositingStrategy = CompositingStrategy.Auto
                         }
