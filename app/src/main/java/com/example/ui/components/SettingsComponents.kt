@@ -1465,4 +1465,98 @@ fun SlidingCapsuleTabBar(
     }
 }
 
+/**
+ * Text-only elastic sliding capsule switcher matching [SlidingCapsuleTabBar]
+ * (`Creator | Image | Video` in SavedCreatorsScreen) with flush outer width
+ * so it drops cleanly inside Settings pages and grouped sections.
+ */
+@Composable
+fun SlidingCapsuleTextBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    colors: SettingsColors,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    if (labels.isEmpty()) return
+    val lastIndex = labels.lastIndex.coerceAtLeast(0)
+    val clampedSelected = selectedIndex.coerceIn(0, lastIndex)
+    val haptic = LocalHapticFeedback.current
+    val pillProgress = remember { Animatable(clampedSelected.toFloat()) }
+
+    LaunchedEffect(clampedSelected) {
+        pillProgress.animateTo(
+            targetValue = clampedSelected.toFloat(),
+            animationSpec = ElasticTabPagerDefaults.PillSpringSpec
+        )
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(CircleShape)
+            .background(colors.cardContainer)
+            .padding(4.dp)
+    ) {
+        val segmentCount = labels.size.coerceAtLeast(1)
+        val segmentWidth = maxWidth / segmentCount
+
+        Box(
+            modifier = Modifier
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    val liveProgress = pillProgress.value.coerceIn(-0.028f, lastIndex.toFloat() + 0.028f)
+                    translationX = liveProgress * size.width
+                    val travelFrac = (abs(liveProgress - liveProgress.roundToInt()) * 2f).coerceIn(0f, 1f)
+                    scaleX = 1f + (0.045f * travelFrac)
+                    scaleY = 1f - (0.015f * travelFrac)
+                }
+                .clip(CircleShape)
+                .background(colors.buttonContainer)
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            labels.forEachIndexed { index, label ->
+                val isSelected = clampedSelected == index
+                val contentColor by animateColorAsState(
+                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+                    animationSpec = AppMotion.DefaultColorSpec,
+                    label = "${testTagPrefix}_color_$index"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.RadioButton,
+                            onClick = {
+                                if (clampedSelected != index) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectIndex(index)
+                                }
+                            }
+                        )
+                        .testTag("${testTagPrefix}_${label.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = contentColor,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                        fontSize = 13.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 

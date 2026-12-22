@@ -493,7 +493,8 @@ fun rememberSceneDominantPalette(
     coverUrl: String?,
     fallbackCoverUrl: String? = null,
     enabled: Boolean,
-    themePalette: VaultPalette
+    themePalette: VaultPalette,
+    fallbackPalette: SceneDominantPalette? = null
 ): SceneDominantPalette {
     val context = LocalContext.current
     val cleanPrimary = coverUrl?.trim().orEmpty()
@@ -531,12 +532,12 @@ fun rememberSceneDominantPalette(
         }
     }
 
-    val target = remember(enabled, rawColor, themePalette) {
+    val target = remember(enabled, rawColor, themePalette, fallbackPalette) {
         val extracted = if (enabled) rawColor else null
-        if (extracted != null) {
-            SceneDominantColorExtractor.buildPalette(extracted, themePalette)
-        } else {
-            SceneDominantPalette(
+        when {
+            extracted != null -> SceneDominantColorExtractor.buildPalette(extracted, themePalette)
+            fallbackPalette != null -> fallbackPalette
+            else -> SceneDominantPalette(
                 headerColor = themePalette.surface,
                 topBackdropColor = themePalette.bg,
                 midBackdropColor = themePalette.bg,

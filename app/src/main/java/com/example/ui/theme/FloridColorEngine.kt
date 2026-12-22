@@ -70,9 +70,13 @@ enum class SurfaceTintStrength(
 object ThemeTintPreferences {
     private const val PREFS_NAME = "startup_prefs_v1"
     private const val KEY_TINT_STRENGTH = "surface_tint_strength"
+    private const val KEY_DOMINANT_COLOR_ACCENT = "dominant_color_accent_enabled"
 
     private val _tintStrength = MutableStateFlow(SurfaceTintStrength.DEFAULT)
     val tintStrength: StateFlow<SurfaceTintStrength> = _tintStrength.asStateFlow()
+
+    private val _dominantColorAccentEnabled = MutableStateFlow(false)
+    val dominantColorAccentEnabled: StateFlow<Boolean> = _dominantColorAccentEnabled.asStateFlow()
 
     @Volatile
     private var hydrated = false
@@ -83,6 +87,7 @@ object ThemeTintPreferences {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _tintStrength.value = SurfaceTintStrength.fromId(prefs.getString(KEY_TINT_STRENGTH, null))
+            _dominantColorAccentEnabled.value = prefs.getBoolean(KEY_DOMINANT_COLOR_ACCENT, false)
         }
     }
 
@@ -97,8 +102,24 @@ object ThemeTintPreferences {
         }
     }
 
+    fun setDominantColorAccentEnabled(context: Context, enabled: Boolean) {
+        _dominantColorAccentEnabled.value = enabled
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_DOMINANT_COLOR_ACCENT, enabled)
+                .apply()
+        }
+    }
+
     internal fun setForTesting(strength: SurfaceTintStrength) {
         _tintStrength.value = strength
+        hydrated = true
+    }
+
+    internal fun setDominantColorAccentForTesting(enabled: Boolean) {
+        _dominantColorAccentEnabled.value = enabled
         hydrated = true
     }
 }
@@ -307,7 +328,14 @@ data class FloridColors(
     val success: FloridColorRole,
     val warning: FloridColorRole,
     val danger: FloridColorRole,
-    val tintStrength: SurfaceTintStrength = SurfaceTintStrength.DEFAULT
+    val tintStrength: SurfaceTintStrength = SurfaceTintStrength.DEFAULT,
+    val isDominantAccent: Boolean = false,
+    val headerColor: Color = background,
+    val dominantTopBackdrop: Color = background,
+    val dominantMidBackdrop: Color = background,
+    val dominantBottomBackdrop: Color = background,
+    val dominantPlayButton: Color = primary.base,
+    val onDominantPlayButton: Color = primary.onBase
 ) {
     /** [background] nudged toward [foreground] by [amount] (0f..1f). */
     fun backgroundAt(amount: Float): Color =
@@ -582,7 +610,230 @@ object FloridColorEngine {
             success = role(SuccessColor, muted = false),
             warning = role(WarningColor, muted = false),
             danger = role(DangerColor, muted = false),
-            tintStrength = tintStrength
+            tintStrength = tintStrength,
+            isDominantAccent = false,
+            headerColor = background,
+            dominantTopBackdrop = background,
+            dominantMidBackdrop = background,
+            dominantBottomBackdrop = background,
+            dominantPlayButton = role(primaryColor, muted = false).base,
+            onDominantPlayButton = role(primaryColor, muted = false).onBase
         )
+    }
+
+    /** Pure-Kotlin RGB → HSV returning `(hue 0..360, sat 0..1, val 0..1)`. */
+    private fun rgbToHsv(color: Color): Triple<Float, Float, Float> {
+        val r = color.red.coerceIn(0f, 1f)
+        val g = color.green.coerceIn(0f, 1f)
+        val b = color.blue.coerceIn(0f, 1f)
+        val cMax = max(r, max(g, b))
+        val cMin = min(r, min(g, b))
+        val delta = cMax - cMin
+        val hue = if (delta == 0f) {
+            0f
+        } else {
+            val hRaw = when (cMax) {
+                r -> ((g - b) / delta) % 6f
+                g -> ((b - r) / delta) + 2f
+                else -> ((r - g) / delta) + 4f
+            }
+            ((hRaw * 60f) + 360f) % 360f
+        }
+        val sat = if (cMax == 0f) 0f else (delta / cMax).coerceIn(0f, 1f)
+        return Triple(hue, sat, cMax)
+    }
+
+    /** Pure-Kotlin HSV → [Color]. */
+    private fun hsvToColor(hue: Float, sat: Float, value: Float): Color {
+        val s = sat.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+        val c = v * s
+        val hPrime = (((hue % 360f) + 360f) % 360f) / 60f
+        val x = c * (1f - abs(hPrime % 2f - 1f))
+        val (r1, g1, b1) = when {
+            hPrime < 1f -> Triple(c, x, 0f)
+            hPrime < 2f -> Triple(x, c, 0f)
+            hPrime < 3f -> Triple(0f, c, x)
+            hPrime < 4f -> Triple(0f, x, c)
+            hPrime < 5f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val m = v - c
+        return Color(
+            red = (r1 + m).coerceIn(0f, 1f),
+            green = (g1 + m).coerceIn(0f, 1f),
+            blue = (b1 + m).coerceIn(0f, 1f),
+            alpha = 1f
+        )
+    }
+
+    /**
+     * Generates a full app-wide [FloridColors] token set using the exact Dominant Color
+     * palette balance driven by the user's selected Colour accent [seedColor].
+     */
+    fun fromDominantAccent(
+        seedColor: Color,
+        isDark: Boolean
+    ): FloridColors {
+        val seedHsl = FloridHsl.fromColor(seedColor)
+        val (hue, rawSat, _) = rgbToHsv(seedColor)
+        val containerSatScale = hueContainerSatFactor(hue)
+
+        val playSat = rawSat.coerceIn(0.32f, 0.85f)
+        val playVal = if (isDark) 0.62f else 0.56f
+        val playButtonColor = hsvToColor(hue, playSat, playVal)
+        val onPlayButtonColor = if (playButtonColor.luminance() > 0.42f) Color(0xFF141418) else Color.White
+
+        val primaryColor = if (isDark) {
+            FloridHsl(
+                h = seedHsl.h,
+                s = huePrimaryDarkSat(seedHsl.h, seedHsl.s),
+                l = if (seedHsl.l < 0.82f) 0.82f else seedHsl.l.coerceAtMost(0.86f)
+            ).toColor()
+        } else {
+            seedHsl.copy(l = seedHsl.l.coerceIn(0.32f, 0.46f)).toColor()
+        }
+        val secondaryColor = if (isDark) {
+            FloridHsl(h = seedHsl.h, s = (seedHsl.s * 0.42f).coerceIn(0f, 0.45f), l = 0.78f).toColor()
+        } else {
+            FloridHsl(h = seedHsl.h, s = (seedHsl.s * 0.42f).coerceIn(0f, 0.45f), l = 0.44f).toColor()
+        }
+        val tertiaryColor = if (isDark) {
+            FloridHsl(h = (seedHsl.h + 60f) % 360f, s = (seedHsl.s * 0.72f).coerceIn(0f, 0.75f), l = 0.80f).toColor()
+        } else {
+            FloridHsl(h = (seedHsl.h + 60f) % 360f, s = (seedHsl.s * 0.72f).coerceIn(0f, 0.75f), l = 0.42f).toColor()
+        }
+
+        fun role(color: Color, muted: Boolean = false): FloridColorRole =
+            FloridColorRole.fromColor(
+                base = color,
+                isDark = isDark,
+                containerSatScale = containerSatScale,
+                useMutedContainer = muted
+            )
+
+        return if (isDark) {
+            val richSat = rawSat.coerceIn(0.24f, 0.68f)
+            val headerTone = hsvToColor(hue, richSat * 0.92f, 0.30f)
+            val topTone = hsvToColor(hue, richSat, 0.35f)
+            val midTone = hsvToColor(hue, richSat * 0.85f, 0.20f)
+            val bottomTone = hsvToColor(hue, richSat * 0.65f, 0.11f)
+            val cardTone = hsvToColor(hue, richSat * 0.62f, 0.19f)
+            val chipTone = hsvToColor(hue, richSat * 0.56f, 0.27f)
+            val content3Tone = hsvToColor(hue, richSat * 0.50f, 0.34f)
+            val content4Tone = hsvToColor(hue, richSat * 0.44f, 0.42f)
+            val borderTone = hsvToColor(hue, richSat * 0.48f, 0.30f)
+            val borderStrongTone = hsvToColor(hue, richSat * 0.45f, 0.40f)
+            val fg = Color(0xFFF6F7FA)
+            val mutedFg = lerp(fg, midTone, 0.28f)
+            val iconMuted = lerp(fg, midTone, 0.40f)
+
+            val neutral = linkedMapOf(
+                50 to cardTone,
+                100 to chipTone,
+                200 to borderTone,
+                300 to borderStrongTone,
+                400 to iconMuted,
+                500 to mutedFg,
+                600 to lerp(fg, midTone, 0.16f),
+                700 to lerp(fg, midTone, 0.10f),
+                800 to lerp(fg, midTone, 0.05f),
+                900 to fg
+            )
+
+            FloridColors(
+                isDark = true,
+                background = bottomTone,
+                backgroundSubtle = lerp(bottomTone, midTone, 0.40f),
+                backgroundMuted = midTone,
+                backgroundStrong = headerTone,
+                foreground = fg,
+                content1 = cardTone,
+                content2 = chipTone,
+                content3 = content3Tone,
+                content4 = content4Tone,
+                border = borderTone,
+                borderStrong = borderStrongTone,
+                mutedForeground = mutedFg,
+                overlay = Color(0x80000000),
+                shadow = Color(0xFF000000),
+                neutral = neutral,
+                primary = role(primaryColor, muted = false),
+                secondary = role(secondaryColor, muted = true),
+                tertiary = role(tertiaryColor, muted = true),
+                success = role(SuccessColor, muted = false),
+                warning = role(WarningColor, muted = false),
+                danger = role(DangerColor, muted = false),
+                tintStrength = SurfaceTintStrength.RICH,
+                isDominantAccent = true,
+                headerColor = headerTone,
+                dominantTopBackdrop = topTone,
+                dominantMidBackdrop = midTone,
+                dominantBottomBackdrop = bottomTone,
+                dominantPlayButton = playButtonColor,
+                onDominantPlayButton = onPlayButtonColor
+            )
+        } else {
+            val softSat = rawSat.coerceIn(0.10f, 0.36f)
+            val headerTone = lerp(LightBackground, hsvToColor(hue, softSat * 0.92f, 0.90f), 0.72f)
+            val topTone = lerp(LightBackground, hsvToColor(hue, softSat, 0.87f), 0.78f)
+            val midTone = lerp(LightBackground, hsvToColor(hue, softSat * 0.65f, 0.94f), 0.48f)
+            val bgTone = lerp(LightBackground, hsvToColor(hue, softSat * 0.65f, 0.94f), 0.52f)
+            val cardTone = lerp(Color.White, hsvToColor(hue, softSat * 0.45f, 0.99f), 0.62f)
+            val chipTone = lerp(LightBackground, hsvToColor(hue, softSat * 0.72f, 0.93f), 0.72f)
+            val content3Tone = hsvToColor(hue, softSat * 0.65f, 0.87f)
+            val content4Tone = hsvToColor(hue, softSat * 0.58f, 0.80f)
+            val borderTone = hsvToColor(hue, softSat * 0.48f, 0.84f)
+            val borderStrongTone = hsvToColor(hue, softSat * 0.45f, 0.72f)
+            val fg = LightForeground
+            val mutedFg = hsvToColor(hue, softSat * 0.36f, 0.38f)
+            val iconMuted = hsvToColor(hue, softSat * 0.30f, 0.50f)
+
+            val neutral = linkedMapOf(
+                50 to cardTone,
+                100 to chipTone,
+                200 to borderTone,
+                300 to borderStrongTone,
+                400 to iconMuted,
+                500 to mutedFg,
+                600 to hsvToColor(hue, softSat * 0.32f, 0.28f),
+                700 to hsvToColor(hue, softSat * 0.28f, 0.20f),
+                800 to hsvToColor(hue, softSat * 0.24f, 0.14f),
+                900 to fg
+            )
+
+            FloridColors(
+                isDark = false,
+                background = bgTone,
+                backgroundSubtle = lerp(bgTone, cardTone, 0.45f),
+                backgroundMuted = chipTone,
+                backgroundStrong = headerTone,
+                foreground = fg,
+                content1 = cardTone,
+                content2 = chipTone,
+                content3 = content3Tone,
+                content4 = content4Tone,
+                border = borderTone,
+                borderStrong = borderStrongTone,
+                mutedForeground = mutedFg,
+                overlay = Color(0x80000000),
+                shadow = Color(0xFF000000),
+                neutral = neutral,
+                primary = role(primaryColor, muted = false),
+                secondary = role(secondaryColor, muted = true),
+                tertiary = role(tertiaryColor, muted = true),
+                success = role(SuccessColor, muted = false),
+                warning = role(WarningColor, muted = false),
+                danger = role(DangerColor, muted = false),
+                tintStrength = SurfaceTintStrength.RICH,
+                isDominantAccent = true,
+                headerColor = headerTone,
+                dominantTopBackdrop = topTone,
+                dominantMidBackdrop = midTone,
+                dominantBottomBackdrop = LightBackground,
+                dominantPlayButton = playButtonColor,
+                onDominantPlayButton = onPlayButtonColor
+            )
+        }
     }
 }

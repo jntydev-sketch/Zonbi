@@ -157,7 +157,8 @@ class MainActivity : ComponentActivity() {
                 true
             }
             val surfaceTintStrength by com.example.ui.theme.ThemeTintPreferences.tintStrength.collectAsStateWithLifecycle()
-            LaunchedEffect(settings.currentTheme, settings.accentColorHex, isLightTheme, surfaceTintStrength) {
+            val dominantColorAccentEnabled by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled.collectAsStateWithLifecycle()
+            LaunchedEffect(settings.currentTheme, settings.accentColorHex, isLightTheme, surfaceTintStrength, dominantColorAccentEnabled) {
                 val isSystemDynamic = settings.accentColorHex.equals(
                     com.example.ui.theme.MaterialYouColorPresets.SYSTEM_DYNAMIC_ID,
                     ignoreCase = true
@@ -172,11 +173,18 @@ class MainActivity : ComponentActivity() {
                 } else {
                     com.example.ui.theme.MaterialYouColorPresets.getAccentPreset(settings.accentColorHex).seedColor
                 }
-                val resolvedBg = com.example.ui.theme.FloridColorEngine.fromSeed(
-                    seedColor = seedColor,
-                    isDark = !isLightTheme,
-                    tintStrength = surfaceTintStrength
-                ).background
+                val resolvedBg = if (dominantColorAccentEnabled) {
+                    com.example.ui.theme.FloridColorEngine.fromDominantAccent(
+                        seedColor = seedColor,
+                        isDark = !isLightTheme
+                    ).background
+                } else {
+                    com.example.ui.theme.FloridColorEngine.fromSeed(
+                        seedColor = seedColor,
+                        isDark = !isLightTheme,
+                        tintStrength = surfaceTintStrength
+                    ).background
+                }
                 val bgInt = androidx.compose.ui.graphics.Color(
                     resolvedBg.red,
                     resolvedBg.green,

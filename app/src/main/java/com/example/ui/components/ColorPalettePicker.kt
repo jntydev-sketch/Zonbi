@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -42,8 +43,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.MaterialYouColorPresets
+import com.example.ui.theme.ThemeTintPreferences
 
 /**
  * Colour accent picker combining:
@@ -60,6 +63,12 @@ fun ColorPalettePicker(
 ) {
     val settingsColors = rememberSettingsColors()
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    remember(context) {
+        ThemeTintPreferences.hydrate(context)
+        true
+    }
+    val dominantColorAccentEnabled by ThemeTintPreferences.dominantColorAccentEnabled.collectAsStateWithLifecycle()
     val dynamicColorSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val isDynamicSelected = dynamicColorSupported &&
         selectedId.equals(MaterialYouColorPresets.SYSTEM_DYNAMIC_ID, ignoreCase = true)
@@ -180,6 +189,29 @@ fun ColorPalettePicker(
                     }
                 }
             }
+        }
+
+        // 3. Dominant Color Accent toggle (applies Dominant Color palette across the entire app using the active accent)
+        GroupedCard(colors = settingsColors) {
+            SettingsRow(
+                title = stringResource(id = R.string.dominant_color_accent_title),
+                subtitle = stringResource(id = R.string.dominant_color_accent_subtitle),
+                trailing = {
+                    AppSwitch(
+                        checked = dominantColorAccentEnabled,
+                        onCheckedChange = { enabled ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            ThemeTintPreferences.setDominantColorAccentEnabled(context, enabled)
+                        },
+                        modifier = Modifier.testTag("dominant_color_accent_switch")
+                    )
+                },
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    ThemeTintPreferences.setDominantColorAccentEnabled(context, !dominantColorAccentEnabled)
+                },
+                modifier = Modifier.testTag("dominant_color_accent_row")
+            )
         }
     }
 }

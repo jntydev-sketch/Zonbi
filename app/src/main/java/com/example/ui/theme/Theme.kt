@@ -70,6 +70,7 @@ fun GoonyTheme(
     iconStyle: String = "OUTLINE",
     showHeaderIconCircles: Boolean = false,
     tintStrengthOverride: SurfaceTintStrength? = null,
+    dominantColorAccentOverride: Boolean? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -78,7 +79,9 @@ fun GoonyTheme(
         true
     }
     val persistedTintStrength by ThemeTintPreferences.tintStrength.collectAsState()
+    val persistedDominantAccent by ThemeTintPreferences.dominantColorAccentEnabled.collectAsState()
     val effectiveTintStrength = tintStrengthOverride ?: persistedTintStrength
+    val effectiveDominantAccent = dominantColorAccentOverride ?: persistedDominantAccent
 
     val systemIsDark = isSystemInDarkTheme()
     val targetPalette = GoonyThemePalette.fromName(paletteName, systemIsDark = systemIsDark)
@@ -98,12 +101,19 @@ fun GoonyTheme(
         }
     }
 
-    val floridColors = remember(resolvedSeed, isDark, effectiveTintStrength) {
-        FloridColorEngine.fromSeed(
-            seedColor = resolvedSeed,
-            isDark = isDark,
-            tintStrength = effectiveTintStrength
-        )
+    val floridColors = remember(resolvedSeed, isDark, effectiveTintStrength, effectiveDominantAccent) {
+        if (effectiveDominantAccent) {
+            FloridColorEngine.fromDominantAccent(
+                seedColor = resolvedSeed,
+                isDark = isDark
+            )
+        } else {
+            FloridColorEngine.fromSeed(
+                seedColor = resolvedSeed,
+                isDark = isDark,
+                tintStrength = effectiveTintStrength
+            )
+        }
     }
 
     // Unified SmoothEaseOut theme color animation spec
@@ -124,6 +134,12 @@ fun GoonyTheme(
     val animatedTextMuted by animateColorAsState(floridColors.neutral.getValue(400), animSpec, label = "theme_textMuted")
     val animatedBorder by animateColorAsState(floridColors.border, animSpec, label = "theme_border")
     val animatedBorderStrong by animateColorAsState(floridColors.borderStrong, animSpec, label = "theme_borderStrong")
+    val animatedHeaderColor by animateColorAsState(floridColors.headerColor, animSpec, label = "theme_headerColor")
+    val animatedDominantTop by animateColorAsState(floridColors.dominantTopBackdrop, animSpec, label = "theme_domTop")
+    val animatedDominantMid by animateColorAsState(floridColors.dominantMidBackdrop, animSpec, label = "theme_domMid")
+    val animatedDominantBottom by animateColorAsState(floridColors.dominantBottomBackdrop, animSpec, label = "theme_domBottom")
+    val animatedDominantPlay by animateColorAsState(floridColors.dominantPlayButton, animSpec, label = "theme_domPlay")
+    val animatedOnDominantPlay by animateColorAsState(floridColors.onDominantPlayButton, animSpec, label = "theme_onDomPlay")
 
     val animatedPalette = remember(
         targetPalette.name,
@@ -240,7 +256,43 @@ fun GoonyTheme(
     val activeAccent = colorScheme.primary
     val resolvedIconStyle = com.example.ui.theme.icons.AppIconStyle.fromName(iconStyle)
 
-    val animatedFloridColors = remember(floridColors, animatedBg, animatedBgSubtle, animatedBgMuted, animatedBgStrong, animatedCardBg, animatedContent2, animatedContent3, animatedContent4, animatedTextPrimary, animatedTextSecondary, animatedBorder, animatedBorderStrong, animatedPrimary, animatedOnPrimary, animatedPrimaryContainer, animatedOnPrimaryContainer, animatedSecondary, animatedOnSecondary, animatedSecondaryContainer, animatedOnSecondaryContainer, animatedTertiary, animatedOnTertiary, animatedTertiaryContainer, animatedOnTertiaryContainer, animatedError, animatedOnError, animatedErrorContainer, animatedOnErrorContainer) {
+    val animatedFloridColors = remember(
+        floridColors,
+        animatedBg,
+        animatedBgSubtle,
+        animatedBgMuted,
+        animatedBgStrong,
+        animatedCardBg,
+        animatedContent2,
+        animatedContent3,
+        animatedContent4,
+        animatedTextPrimary,
+        animatedTextSecondary,
+        animatedBorder,
+        animatedBorderStrong,
+        animatedHeaderColor,
+        animatedDominantTop,
+        animatedDominantMid,
+        animatedDominantBottom,
+        animatedDominantPlay,
+        animatedOnDominantPlay,
+        animatedPrimary,
+        animatedOnPrimary,
+        animatedPrimaryContainer,
+        animatedOnPrimaryContainer,
+        animatedSecondary,
+        animatedOnSecondary,
+        animatedSecondaryContainer,
+        animatedOnSecondaryContainer,
+        animatedTertiary,
+        animatedOnTertiary,
+        animatedTertiaryContainer,
+        animatedOnTertiaryContainer,
+        animatedError,
+        animatedOnError,
+        animatedErrorContainer,
+        animatedOnErrorContainer
+    ) {
         floridColors.copy(
             background = animatedBg,
             backgroundSubtle = animatedBgSubtle,
@@ -254,6 +306,12 @@ fun GoonyTheme(
             border = animatedBorder,
             borderStrong = animatedBorderStrong,
             mutedForeground = animatedTextSecondary,
+            headerColor = animatedHeaderColor,
+            dominantTopBackdrop = animatedDominantTop,
+            dominantMidBackdrop = animatedDominantMid,
+            dominantBottomBackdrop = animatedDominantBottom,
+            dominantPlayButton = animatedDominantPlay,
+            onDominantPlayButton = animatedOnDominantPlay,
             primary = floridColors.primary.copy(
                 base = animatedPrimary,
                 onBase = animatedOnPrimary,

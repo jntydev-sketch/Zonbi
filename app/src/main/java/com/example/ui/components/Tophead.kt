@@ -310,7 +310,10 @@ fun Modifier.topheadBackground(
     showBorder: Boolean = false,
     containerColor: Color? = null
 ): Modifier {
-    val resolvedContainer = containerColor ?: androidx.compose.material3.MaterialTheme.colorScheme.surface
+    val florid = com.example.ui.theme.LocalFloridColors.current
+    val resolvedContainer = containerColor
+        ?: if (florid.isDominantAccent) florid.headerColor
+        else androidx.compose.material3.MaterialTheme.colorScheme.surface
     val borderColor = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant
     val borderMod = if (showBorder) {
         Modifier.drawBehind {

@@ -139,6 +139,7 @@ fun SettingsDisplayThemeColorsPage(
         true
     }
     val tintStrength by com.example.ui.theme.ThemeTintPreferences.tintStrength.collectAsState()
+    val dominantColorAccentEnabled by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled.collectAsState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     Column(
@@ -160,16 +161,28 @@ fun SettingsDisplayThemeColorsPage(
             onSelectPalette = onAccentChange
         )
 
-        SurfaceTintStrengthSelector(
-            selectedStrength = tintStrength,
-            settingsColors = settingsColors,
-            onSelectStrength = { strength ->
-                if (tintStrength != strength) {
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                    com.example.ui.theme.ThemeTintPreferences.setTintStrength(context, strength)
+        SettingsExpandableVisibility(
+            visible = !dominantColorAccentEnabled,
+            label = "surface_tint_expand"
+        ) {
+            SurfaceTintStrengthSelector(
+                selectedStrength = tintStrength,
+                settingsColors = settingsColors,
+                onSelectStrength = { strength ->
+                    if (tintStrength != strength) {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        com.example.ui.theme.ThemeTintPreferences.setTintStrength(context, strength)
+                    }
                 }
-            }
-        )
+            )
+        }
+
+        if (dominantColorAccentEnabled) {
+            SettingsFooterCaption(
+                text = stringResource(id = R.string.dominant_color_accent_tint_note),
+                modifier = Modifier.padding(top = 0.dp)
+            )
+        }
 
         Column {
             SettingsSectionHeader(text = "Iconography")
@@ -770,6 +783,18 @@ fun SettingsDisplaySceneDetailsPage(
                     }
                 }
             }
+            val globalAccentCtx = LocalContext.current
+            remember(globalAccentCtx) {
+                com.example.ui.theme.ThemeTintPreferences.hydrate(globalAccentCtx)
+                true
+            }
+            val globalDominantAccent by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled
+                .collectAsStateWithLifecycle()
+            if (globalDominantAccent) {
+                SettingsFooterCaption(
+                    text = stringResource(id = R.string.dominant_color_accent_scene_note)
+                )
+            }
         }
 
         Column {
@@ -1031,58 +1056,20 @@ private fun SurfaceTintStrengthSelector(
     onSelectStrength: (com.example.ui.theme.SurfaceTintStrength) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colorScheme = MaterialTheme.colorScheme
     val options = com.example.ui.theme.SurfaceTintStrength.entries
+    val selectedIndex = options.indexOf(selectedStrength).coerceAtLeast(0)
 
     Column(modifier = modifier.fillMaxWidth()) {
         SettingsSectionHeader(text = stringResource(id = R.string.surface_tint_section))
-        GroupedCard(
-            contentPadding = PaddingValues(6.dp),
-            colors = settingsColors
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                options.forEach { option ->
-                    val isSelected = selectedStrength == option
-                    val pillColor by androidx.compose.animation.animateColorAsState(
-                        targetValue = if (isSelected) colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
-                        animationSpec = AppMotion.DefaultColorSpec,
-                        label = "surface_tint_pill_bg_${option.id}"
-                    )
-                    val labelColor by androidx.compose.animation.animateColorAsState(
-                        targetValue = if (isSelected) colorScheme.onPrimary else settingsColors.textSecondary,
-                        animationSpec = AppMotion.DefaultColorSpec,
-                        label = "surface_tint_pill_fg_${option.id}"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
-                            .background(pillColor)
-                            .clickable(
-                                role = androidx.compose.ui.semantics.Role.RadioButton,
-                                onClick = { onSelectStrength(option) }
-                            )
-                            .testTag("surface_tint_${option.id}"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 13.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = labelColor,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
+        SlidingCapsuleTextBar(
+            labels = remember(options) { options.map { it.label } },
+            selectedIndex = selectedIndex,
+            onSelectIndex = { index ->
+                options.getOrNull(index)?.let(onSelectStrength)
+            },
+            colors = settingsColors,
+            testTagPrefix = "surface_tint"
+        )
         SettingsFooterCaption(text = stringResource(id = R.string.surface_tint_caption))
     }
 }
