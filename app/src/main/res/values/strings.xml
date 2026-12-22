@@ -179,6 +179,14 @@
     <string name="settings_scene_details_dominant_color_subtitle">Use a color extracted from the scene cover for Scene Details and its top header</string>
     <string name="settings_scene_details_stage_cards_title">Stage-Style Cards</string>
     <string name="settings_scene_details_stage_cards_subtitle">Style Scene Details cards like the Kentai Tap to Play card over the dominant background</string>
+    <string name="settings_scene_details_dominant_source_title">Color Source</string>
+    <string name="settings_scene_details_dominant_source_subtitle">Choose where to extract the dominant color from</string>
+    <string name="settings_scene_details_dominant_source_poster">Poster</string>
+    <string name="settings_scene_details_dominant_source_studio_logo">Studio Logo</string>
+    <string name="settings_scene_details_keep_card_playing_title">Keep Card Frame While Playing</string>
+    <string name="settings_scene_details_keep_card_playing_subtitle">Keep the rounded hero card frame fixed even during inline video playback</string>
+    <string name="settings_scene_details_dominant_play_button_title">Dominant Color Play Button</string>
+    <string name="settings_scene_details_dominant_play_button_subtitle">Tint the Scene Details play button with the extracted dominant color</string>
     <string name="scene_details_tags_expand">More</string>
     <string name="scene_details_tags_collapse">Less</string>
     <string name="scene_details_tags_toggle_cd_expand">Expand tags</string>

@@ -171,7 +171,10 @@ internal fun SceneDetailsHeroSection(
     sharedResolvedPrimaryLogoUrl: String?,
     onPrimaryLogoResolved: (String?) -> Unit,
     useStageCardsStyle: Boolean = false,
-    stageIsLight: Boolean = false
+    stageIsLight: Boolean = false,
+    keepStageCardWhilePlaying: Boolean = false,
+    dominantPlayButtonColor: Color? = null,
+    onDominantPlayButtonColor: Color? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -217,7 +220,7 @@ internal fun SceneDetailsHeroSection(
         label = "scene_details_hero_aspect_ratio"
     )
 
-    val applyHeroStageFrame = useStageCardsStyle && !isAnyVideoActive
+    val applyHeroStageFrame = useStageCardsStyle && (keepStageCardWhilePlaying || !isAnyVideoActive)
     val heroHorizontalInset by animateDpAsState(
         targetValue = if (applyHeroStageFrame) 16.dp else 0.dp,
         animationSpec = AppMotion.DefaultDpSpec,
@@ -234,7 +237,6 @@ internal fun SceneDetailsHeroSection(
         label = "scene_details_hero_corner"
     )
     val heroShape = RoundedCornerShape(heroCornerRadius)
-    val heroStageScrimBrush = remember { SceneStageCardTokens.heroScrimBrush() }
 
     Box(
         modifier = Modifier
@@ -580,32 +582,34 @@ internal fun SceneDetailsHeroSection(
                 }
             }
 
-            if (applyHeroStageFrame && !isTrailerShowing) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(0.5f)
-                        .background(heroStageScrimBrush)
-                )
-            }
-
             if (!isTrailerShowing) {
                 val playButtonSize by animateDpAsState(
                     targetValue = if (applyHeroStageFrame) 64.dp else 56.dp,
                     animationSpec = AppMotion.DefaultDpSpec,
                     label = "scene_details_play_size"
                 )
+                val useDominantPlay = dominantPlayButtonColor != null
+                val playButtonBg = when {
+                    useDominantPlay -> dominantPlayButtonColor!!
+                    applyHeroStageFrame -> accent.copy(alpha = 0.94f)
+                    else -> Color.Black.copy(alpha = 0.55f)
+                }
+                val playIconTint = if (useDominantPlay) {
+                    onDominantPlayButtonColor ?: Color.White
+                } else {
+                    Color.White
+                }
                 Box(
                     modifier = Modifier
                         .size(playButtonSize)
                         .zIndex(2f)
                         .clip(CircleShape)
-                        .background(
-                            if (applyHeroStageFrame) accent.copy(alpha = 0.94f) else Color.Black.copy(alpha = 0.55f)
-                        )
+                        .background(playButtonBg)
                         .border(
-                            width = if (applyHeroStageFrame) 2.dp else 1.5.dp,
-                            color = Color.White.copy(alpha = if (applyHeroStageFrame) 0.32f else 0.35f),
+                            width = if (applyHeroStageFrame || useDominantPlay) 2.dp else 1.5.dp,
+                            color = Color.White.copy(
+                                alpha = if (applyHeroStageFrame || useDominantPlay) 0.34f else 0.35f
+                            ),
                             shape = CircleShape
                         )
                         .align(Alignment.Center)
@@ -620,9 +624,9 @@ internal fun SceneDetailsHeroSection(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = appIcon(AppIconRole.PLAY, isActive = applyHeroStageFrame),
+                        imageVector = appIcon(AppIconRole.PLAY, isActive = applyHeroStageFrame || useDominantPlay),
                         contentDescription = "Play Scene",
-                        tint = Color.White,
+                        tint = playIconTint,
                         modifier = Modifier
                             .size(if (applyHeroStageFrame) 30.dp else 26.dp)
                             .padding(start = 2.dp)

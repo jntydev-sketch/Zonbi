@@ -615,12 +615,96 @@ fun SettingsDisplaySceneDetailsPage(
                 }
                 val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
                     .collectAsStateWithLifecycle()
+                val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
+                    .collectAsStateWithLifecycle()
+                val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
+                    .collectAsStateWithLifecycle()
+                val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
+                    .collectAsStateWithLifecycle()
 
                 SettingsExpandableVisibility(
                     visible = sceneDetailsDominantColor,
                     label = "scene_details_stage_cards_expand"
                 ) {
                     Column {
+                        SettingsDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SettingsTokens.RowHorizontalPadding, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = stringResource(id = R.string.settings_scene_details_dominant_source_title),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = rememberSettingsColors().textPrimary
+                                )
+                                Text(
+                                    text = stringResource(id = R.string.settings_scene_details_dominant_source_subtitle),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                    color = rememberSettingsColors().textSecondary
+                                )
+                            }
+                            val settingsColors = rememberSettingsColors()
+                            val colorScheme = MaterialTheme.colorScheme
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(CircleShape)
+                                    .background(settingsColors.buttonContainer)
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                com.example.ui.components.DominantColorSource.entries.forEach { source ->
+                                    val isSelected = dominantColorSource == source
+                                    val pillBg by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (isSelected) colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+                                        animationSpec = AppMotion.DefaultColorSpec,
+                                        label = "dominant_source_pill_bg_${source.id}"
+                                    )
+                                    val pillText by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (isSelected) colorScheme.onPrimary else settingsColors.textSecondary,
+                                        animationSpec = AppMotion.DefaultColorSpec,
+                                        label = "dominant_source_pill_text_${source.id}"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .clip(CircleShape)
+                                            .background(pillBg)
+                                            .clickable {
+                                                com.example.ui.components.SceneDetailsCardStylePreferences
+                                                    .setDominantColorSource(context, source)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            .testTag("dominant_source_option_${source.id}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                id = when (source) {
+                                                    com.example.ui.components.DominantColorSource.POSTER ->
+                                                        R.string.settings_scene_details_dominant_source_poster
+                                                    com.example.ui.components.DominantColorSource.STUDIO_LOGO ->
+                                                        R.string.settings_scene_details_dominant_source_studio_logo
+                                                }
+                                            ),
+                                            color = pillText,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         SettingsDivider()
                         SettingsRow(
                             title = stringResource(id = R.string.settings_scene_details_stage_cards_title),
@@ -640,6 +724,48 @@ fun SettingsDisplaySceneDetailsPage(
                                     .setStageCardsEnabled(context, !stageCardsEnabled)
                             },
                             modifier = Modifier.testTag("settings_scene_details_stage_cards_row")
+                        )
+
+                        SettingsDivider()
+                        SettingsRow(
+                            title = stringResource(id = R.string.settings_scene_details_keep_card_playing_title),
+                            subtitle = stringResource(id = R.string.settings_scene_details_keep_card_playing_subtitle),
+                            trailing = {
+                                AppSwitch(
+                                    checked = keepStageCardWhilePlaying,
+                                    onCheckedChange = { next ->
+                                        com.example.ui.components.SceneDetailsCardStylePreferences
+                                            .setKeepStageCardWhilePlaying(context, next)
+                                    },
+                                    modifier = Modifier.testTag("scene_details_keep_card_playing_switch")
+                                )
+                            },
+                            onClick = {
+                                com.example.ui.components.SceneDetailsCardStylePreferences
+                                    .setKeepStageCardWhilePlaying(context, !keepStageCardWhilePlaying)
+                            },
+                            modifier = Modifier.testTag("settings_scene_details_keep_card_playing_row")
+                        )
+
+                        SettingsDivider()
+                        SettingsRow(
+                            title = stringResource(id = R.string.settings_scene_details_dominant_play_button_title),
+                            subtitle = stringResource(id = R.string.settings_scene_details_dominant_play_button_subtitle),
+                            trailing = {
+                                AppSwitch(
+                                    checked = dominantPlayButtonEnabled,
+                                    onCheckedChange = { next ->
+                                        com.example.ui.components.SceneDetailsCardStylePreferences
+                                            .setDominantPlayButtonEnabled(context, next)
+                                    },
+                                    modifier = Modifier.testTag("scene_details_dominant_play_button_switch")
+                                )
+                            },
+                            onClick = {
+                                com.example.ui.components.SceneDetailsCardStylePreferences
+                                    .setDominantPlayButtonEnabled(context, !dominantPlayButtonEnabled)
+                            },
+                            modifier = Modifier.testTag("settings_scene_details_dominant_play_button_row")
                         )
                     }
                 }

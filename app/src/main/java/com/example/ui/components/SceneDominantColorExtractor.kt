@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.drawable.toBitmap
@@ -48,20 +49,50 @@ data class SceneDominantPalette(
     val onContainerSecondaryColor: Color,
     val isExtracted: Boolean,
     val cardColor: Color = surfacePillColor,
-    val chipColor: Color = surfacePillColor
+    val chipColor: Color = surfacePillColor,
+    val playButtonColor: Color = Color.Black.copy(alpha = 0.55f),
+    val onPlayButtonColor: Color = Color.White
 )
 
 /**
+ * Source image used to extract the dominant color in Scene Details.
+ */
+enum class DominantColorSource(val id: String, val label: String) {
+    POSTER("poster", "Poster"),
+    STUDIO_LOGO("studio_logo", "Studio Logo");
+
+    companion object {
+        val DEFAULT: DominantColorSource = POSTER
+
+        fun fromId(raw: String?): DominantColorSource {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.id.equals(clean, ignoreCase = true) } ?: DEFAULT
+        }
+    }
+}
+
+/**
  * Lightweight, zero-migration preference holder synced with `startup_prefs_v1`
- * for the Scene Details sub-option that renders cards in the Kentai "Tap to play"
- * stage card style when Dominant Color Background is active.
+ * for the Scene Details sub-options under Dominant Color Background.
  */
 object SceneDetailsCardStylePreferences {
     private const val PREFS_NAME = "startup_prefs_v1"
     private const val KEY_STAGE_CARDS_ENABLED = "scene_details_stage_cards_style"
+    private const val KEY_DOMINANT_COLOR_SOURCE = "scene_details_dominant_color_source"
+    private const val KEY_KEEP_STAGE_CARD_PLAYING = "scene_details_keep_stage_card_playing"
+    private const val KEY_DOMINANT_PLAY_BUTTON = "scene_details_dominant_play_button"
 
     private val _stageCardsEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
     val stageCardsEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _stageCardsEnabled
+
+    private val _dominantColorSource = kotlinx.coroutines.flow.MutableStateFlow(DominantColorSource.DEFAULT)
+    val dominantColorSource: kotlinx.coroutines.flow.StateFlow<DominantColorSource> = _dominantColorSource
+
+    private val _keepStageCardWhilePlaying = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val keepStageCardWhilePlaying: kotlinx.coroutines.flow.StateFlow<Boolean> = _keepStageCardWhilePlaying
+
+    private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val dominantPlayButtonEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _dominantPlayButtonEnabled
 
     @Volatile
     private var hydrated = false
@@ -72,6 +103,11 @@ object SceneDetailsCardStylePreferences {
         runCatching {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _stageCardsEnabled.value = prefs.getBoolean(KEY_STAGE_CARDS_ENABLED, false)
+            _dominantColorSource.value = DominantColorSource.fromId(
+                prefs.getString(KEY_DOMINANT_COLOR_SOURCE, null)
+            )
+            _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
+            _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, false)
         }
     }
 
@@ -82,6 +118,39 @@ object SceneDetailsCardStylePreferences {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_STAGE_CARDS_ENABLED, enabled)
+                .apply()
+        }
+    }
+
+    fun setDominantColorSource(context: Context, source: DominantColorSource) {
+        _dominantColorSource.value = source
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DOMINANT_COLOR_SOURCE, source.id)
+                .apply()
+        }
+    }
+
+    fun setKeepStageCardWhilePlaying(context: Context, enabled: Boolean) {
+        _keepStageCardWhilePlaying.value = enabled
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_KEEP_STAGE_CARD_PLAYING, enabled)
+                .apply()
+        }
+    }
+
+    fun setDominantPlayButtonEnabled(context: Context, enabled: Boolean) {
+        _dominantPlayButtonEnabled.value = enabled
+        hydrated = true
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_DOMINANT_PLAY_BUTTON, enabled)
                 .apply()
         }
     }
@@ -362,6 +431,11 @@ object SceneDominantColorExtractor {
         val hue = hsv[0]
         val rawSat = hsv[1]
 
+        val playSat = rawSat.coerceIn(0.32f, 0.85f)
+        val playVal = if (isLight) 0.56f else 0.62f
+        val playBtn = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, playSat, playVal)))
+        val onPlayBtn = if (playBtn.luminance() > 0.42f) Color(0xFF141418) else Color.White
+
         return if (isLight) {
             val softSat = rawSat.coerceIn(0.10f, 0.36f)
             val headerTint = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, softSat * 0.92f, 0.90f)))
@@ -379,7 +453,9 @@ object SceneDominantColorExtractor {
                 onContainerSecondaryColor = themePalette.textSecondary,
                 isExtracted = true,
                 cardColor = lerp(Color.White, cardTint, 0.62f),
-                chipColor = lerp(themePalette.surface, chipTint, 0.72f)
+                chipColor = lerp(themePalette.surface, chipTint, 0.72f),
+                playButtonColor = playBtn,
+                onPlayButtonColor = onPlayBtn
             )
         } else {
             // Preserve the cover's mood while clamping value & saturation so white text stays crisp.
@@ -400,7 +476,9 @@ object SceneDominantColorExtractor {
                 onContainerSecondaryColor = Color.White.copy(alpha = 0.72f),
                 isExtracted = true,
                 cardColor = cardTone,
-                chipColor = chipTone
+                chipColor = chipTone,
+                playButtonColor = playBtn,
+                onPlayButtonColor = onPlayBtn
             )
         }
     }
@@ -468,7 +546,9 @@ fun rememberSceneDominantPalette(
                 onContainerSecondaryColor = themePalette.textSecondary,
                 isExtracted = false,
                 cardColor = themePalette.cardBg,
-                chipColor = themePalette.surface
+                chipColor = themePalette.surface,
+                playButtonColor = Color.Black.copy(alpha = 0.55f),
+                onPlayButtonColor = Color.White
             )
         }
     }
@@ -485,6 +565,8 @@ fun rememberSceneDominantPalette(
     val onSecondaryColor by animateColorAsState(target.onContainerSecondaryColor, colorSpec, label = "dominant_on_secondary")
     val cardColor by animateColorAsState(target.cardColor, colorSpec, label = "dominant_card_color")
     val chipColor by animateColorAsState(target.chipColor, colorSpec, label = "dominant_chip_color")
+    val playButtonColor by animateColorAsState(target.playButtonColor, colorSpec, label = "dominant_play_button_color")
+    val onPlayButtonColor by animateColorAsState(target.onPlayButtonColor, colorSpec, label = "dominant_on_play_button_color")
 
     return SceneDominantPalette(
         headerColor = headerColor,
@@ -496,6 +578,8 @@ fun rememberSceneDominantPalette(
         onContainerSecondaryColor = onSecondaryColor,
         isExtracted = target.isExtracted,
         cardColor = cardColor,
-        chipColor = chipColor
+        chipColor = chipColor,
+        playButtonColor = playButtonColor,
+        onPlayButtonColor = onPlayButtonColor
     )
 }

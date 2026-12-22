@@ -177,7 +177,6 @@ fun PhotosetEditorialCard(
     } else {
         PhotosetCardShape
     }
-    val stageRimBrush = remember(stageIsLight) { SceneStageCardTokens.photosetScrimBrush() }
 
     Box(
         modifier = modifier
@@ -236,14 +235,6 @@ fun PhotosetEditorialCard(
                 }
                 .privacyImageBlur(isBetaTest)
         )
-
-        if (useStageStyle) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(stageRimBrush)
-            )
-        }
     }
 }
 

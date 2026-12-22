@@ -675,17 +675,72 @@ fun StashSceneDetailsScreen(
         hdOverride?.takeIf { it.isNotBlank() }
             ?: currentScene.coverUrl?.trim().orEmpty()
     }
-    val dominantPalette = com.example.ui.components.rememberSceneDominantPalette(
-        coverUrl = resolvedDominantCoverUrl,
-        fallbackCoverUrl = currentScene.fallbackCoverUrl,
-        enabled = currentSettings.sceneDetailsDominantColor,
-        themePalette = palette
-    )
     LaunchedEffect(context) {
         com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
     }
     val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
         .collectAsStateWithLifecycle()
+    val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
+        .collectAsStateWithLifecycle()
+    val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
+        .collectAsStateWithLifecycle()
+    val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
+        .collectAsStateWithLifecycle()
+
+    val resolvedDominantStudioLogoUrl = remember(
+        currentScene.studioLogo,
+        currentScene.studioName,
+        currentScene.parentStudioName,
+        currentScene.studioId,
+        currentScene.id,
+        sharedResolvedPrimaryLogoUrl,
+        isPornhubScene,
+        isXhamsterScene
+    ) {
+        val rawStudioName = currentScene.studioName?.trim().orEmpty()
+            .ifEmpty { currentScene.parentStudioName?.trim().orEmpty() }
+        val fallbackPlatformLogo = when {
+            isPornhubScene ||
+                rawStudioName.equals("PornHub", ignoreCase = true) ||
+                currentScene.studioId.equals("pornhub", ignoreCase = true) ->
+                com.example.network.PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
+            isXhamsterScene ||
+                rawStudioName.equals("xHamster", ignoreCase = true) ||
+                currentScene.studioId.equals("xhamster", ignoreCase = true) ->
+                com.example.network.XhamsterCatalogScraper.XHAMSTER_LOGO_URL
+            rawStudioName.equals("SexMex", ignoreCase = true) ||
+                currentScene.studioId.equals("sexmex", ignoreCase = true) ||
+                currentScene.id.contains("sexmex", ignoreCase = true) ->
+                com.example.network.SexMexScraper.SEXMEX_LOGO_URL
+            else -> null
+        }
+        currentScene.studioLogo?.trim()?.takeIf { it.isNotEmpty() }
+            ?: sharedResolvedPrimaryLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: com.example.network.StashDbApiService.getCachedStudioLogo(rawStudioName)?.takeIf { it.isNotBlank() }
+            ?: fallbackPlatformLogo
+            ?: ""
+    }
+    val dominantPrimaryUrl = if (
+        dominantColorSource == com.example.ui.components.DominantColorSource.STUDIO_LOGO &&
+        resolvedDominantStudioLogoUrl.isNotBlank()
+    ) {
+        resolvedDominantStudioLogoUrl
+    } else {
+        resolvedDominantCoverUrl
+    }
+    val dominantFallbackUrl = if (
+        dominantColorSource == com.example.ui.components.DominantColorSource.STUDIO_LOGO
+    ) {
+        resolvedDominantCoverUrl.ifBlank { currentScene.fallbackCoverUrl }
+    } else {
+        currentScene.fallbackCoverUrl
+    }
+    val dominantPalette = com.example.ui.components.rememberSceneDominantPalette(
+        coverUrl = dominantPrimaryUrl,
+        fallbackCoverUrl = dominantFallbackUrl,
+        enabled = currentSettings.sceneDetailsDominantColor,
+        themePalette = palette
+    )
     val useDominantTheme = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
     val stageIsLight = palette.name.equals("light", ignoreCase = true)
     val useStageCardsStyle = useDominantTheme && stageCardsEnabled
@@ -808,7 +863,10 @@ fun StashSceneDetailsScreen(
                         }
                     },
                     useStageCardsStyle = useStageCardsStyle,
-                    stageIsLight = stageIsLight
+                    stageIsLight = stageIsLight,
+                    keepStageCardWhilePlaying = keepStageCardWhilePlaying,
+                    dominantPlayButtonColor = if (useDominantTheme && dominantPlayButtonEnabled) dominantPalette.playButtonColor else null,
+                    onDominantPlayButtonColor = if (useDominantTheme && dominantPlayButtonEnabled) dominantPalette.onPlayButtonColor else null
                 )
 
                 Column(
