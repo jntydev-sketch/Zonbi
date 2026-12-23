@@ -81,6 +81,12 @@ fun IntegrationsDropdownDebridSection(
     var keyVerifyStatus by remember(selectedService, realDebridKey, torboxKey) {
         mutableStateOf<Pair<Boolean, String>?>(null)
     }
+    var lastVerifyStatus by remember(selectedService) {
+        mutableStateOf<Pair<Boolean, String>?>(null)
+    }
+    if (keyVerifyStatus != null) {
+        lastVerifyStatus = keyVerifyStatus
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -218,8 +224,7 @@ fun IntegrationsDropdownDebridSection(
                     },
                     trailingIcon = {
                         IconButton(
-                            onClick = { showApiKey = !showApiKey },
-                            modifier = Modifier.size(36.dp)
+                            onClick = { showApiKey = !showApiKey }
                         ) {
                             Icon(
                                 imageVector = appIcon(
@@ -237,126 +242,136 @@ fun IntegrationsDropdownDebridSection(
                         .testTag("debrid_api_key_input")
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(settingsColors.buttonContainer)
-                            .clickable(enabled = !isVerifyingKey) {
-                                val requestService = selectedService
-                                val cleanKey = RealDebridProvider.sanitizeApiKey(activeKey)
-                                if (cleanKey.isEmpty()) {
-                                    keyVerifyStatus = false to "Enter an API key first."
-                                    return@clickable
-                                }
-                                verifyJob?.cancel()
-                                isVerifyingKey = true
-                                keyVerifyStatus = null
-                                verifyJob = coroutineScope.launch {
-                                    val result: Pair<Boolean, String> = if (requestService == DebridServiceOption.REAL_DEBRID) {
-                                        val st = RealDebridProvider.inspectAccountStatus(cleanKey)
-                                        when {
-                                            !st.isReachable -> false to "Connection error: ${st.errorMessage}"
-                                            !st.isAuthorized -> false to "Invalid token (${st.errorMessage})"
-                                            st.isPremium -> {
-                                                val userPart = st.username.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
-                                                true to "Premium active (${userPart}${st.premiumDaysLeft}d left)"
-                                            }
-                                            else -> {
-                                                val userPart = st.username.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                                                false to "Premium expired$userPart"
-                                            }
-                                        }
-                                    } else {
-                                        withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val req = Request.Builder()
-                                                    .url("https://api.torbox.app/v1/api/user/me")
-                                                    .header("Authorization", "Bearer $cleanKey")
-                                                    .build()
-                                                val resp = NetworkClient.apiClient.newCall(req).await()
-                                                resp.use {
-                                                    val body = it.body?.string().orEmpty()
-                                                    val code = it.code
-                                                    val json = runCatching { JSONObject(body) }.getOrNull()
-                                                    val ok = code in 200..299 && json?.optBoolean("success", false) == true
-                                                    if (ok) {
-                                                        val email = json?.optJSONObject("data")?.optString("email", "").orEmpty()
-                                                        true to if (email.isNotBlank()) "Connected ($email)" else "TorBox key verified"
-                                                    } else {
-                                                        val detail = json?.optString("detail", "HTTP $code").orEmpty()
-                                                        false to "TorBox error: $detail"
-                                                    }
-                                                }
-                                            }.getOrElse {
-                                                if (it is kotlinx.coroutines.CancellationException) throw it
-                                                false to "Network error: ${it.message}"
-                                            }
-                                        }
-                                    }
-                                    val currentCleanKey = RealDebridProvider.sanitizeApiKey(
-                                        when (selectedService) {
-                                            DebridServiceOption.REAL_DEBRID -> realDebridKey
-                                            DebridServiceOption.TORBOX -> torboxKey
-                                        }
-                                    )
-                                    if (selectedService == requestService && currentCleanKey == cleanKey) {
-                                        isVerifyingKey = false
-                                        keyVerifyStatus = result
-                                    }
-                                    verifyJob = null
-                                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(settingsColors.buttonContainer)
+                        .clickable(enabled = !isVerifyingKey) {
+                            val requestService = selectedService
+                            val cleanKey = RealDebridProvider.sanitizeApiKey(activeKey)
+                            if (cleanKey.isEmpty()) {
+                                keyVerifyStatus = false to "Enter an API key first."
+                                return@clickable
                             }
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
-                            .testTag("debrid_verify_key_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isVerifyingKey) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    color = settingsColors.textPrimary,
-                                    strokeWidth = 2.dp
+                            verifyJob?.cancel()
+                            isVerifyingKey = true
+                            keyVerifyStatus = null
+                            verifyJob = coroutineScope.launch {
+                                val result: Pair<Boolean, String> = if (requestService == DebridServiceOption.REAL_DEBRID) {
+                                    val st = RealDebridProvider.inspectAccountStatus(cleanKey)
+                                    when {
+                                        !st.isReachable -> false to "Connection error: ${st.errorMessage}"
+                                        !st.isAuthorized -> false to "Invalid token (${st.errorMessage})"
+                                        st.isPremium -> {
+                                            val userPart = st.username.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
+                                            true to "Premium active (${userPart}${st.premiumDaysLeft}d left)"
+                                        }
+                                        else -> {
+                                            val userPart = st.username.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                            false to "Premium expired$userPart"
+                                        }
+                                    }
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val req = Request.Builder()
+                                                .url("https://api.torbox.app/v1/api/user/me")
+                                                .header("Authorization", "Bearer $cleanKey")
+                                                .build()
+                                            val resp = NetworkClient.apiClient.newCall(req).await()
+                                            resp.use {
+                                                val body = it.body?.string().orEmpty()
+                                                val code = it.code
+                                                val json = runCatching { JSONObject(body) }.getOrNull()
+                                                val ok = code in 200..299 && json?.optBoolean("success", false) == true
+                                                if (ok) {
+                                                    val email = json?.optJSONObject("data")?.optString("email", "").orEmpty()
+                                                    true to if (email.isNotBlank()) "Connected ($email)" else "TorBox key verified"
+                                                } else {
+                                                    val detail = json?.optString("detail", "HTTP $code").orEmpty()
+                                                    false to "TorBox error: $detail"
+                                                }
+                                            }
+                                        }.getOrElse {
+                                            if (it is kotlinx.coroutines.CancellationException) throw it
+                                            false to "Network error: ${it.message}"
+                                        }
+                                    }
+                                }
+                                val currentCleanKey = RealDebridProvider.sanitizeApiKey(
+                                    when (selectedService) {
+                                        DebridServiceOption.REAL_DEBRID -> realDebridKey
+                                        DebridServiceOption.TORBOX -> torboxKey
+                                    }
                                 )
-                                Text(
-                                    text = "Checking...",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = settingsColors.textPrimary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.VERIFIED),
-                                    contentDescription = null,
-                                    tint = settingsColors.textPrimary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Verify Account",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = settingsColors.textPrimary
-                                )
+                                if (selectedService == requestService && currentCleanKey == cleanKey) {
+                                    isVerifyingKey = false
+                                    keyVerifyStatus = result
+                                }
+                                verifyJob = null
                             }
                         }
-                    }
-
-                    SettingsExpandableVisibility(
-                        visible = keyVerifyStatus != null,
-                        modifier = Modifier.weight(1f)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("debrid_verify_key_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        keyVerifyStatus?.let { (isOk, msg) ->
+                        if (isVerifyingKey) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = settingsColors.textPrimary,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Checking...",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = settingsColors.textPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.VERIFIED),
+                                contentDescription = null,
+                                tint = settingsColors.textPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Verify Account",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = settingsColors.textPrimary
+                            )
+                        }
+                    }
+                }
+
+                SettingsExpandableVisibility(
+                    visible = keyVerifyStatus != null,
+                    label = "debrid_verify_status_expand"
+                ) {
+                    lastVerifyStatus?.let { (isOk, msg) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = appIcon(
+                                    if (isOk) AppIconRole.CHECK_CIRCLE else AppIconRole.ERROR
+                                ),
+                                contentDescription = null,
+                                tint = if (isOk) Color(0xFF22C55E) else settingsColors.danger,
+                                modifier = Modifier.size(15.dp)
+                            )
                             Text(
                                 text = msg,
                                 color = if (isOk) Color(0xFF22C55E) else settingsColors.danger,
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 lineHeight = 16.sp,
                                 fontWeight = FontWeight.Medium
                             )

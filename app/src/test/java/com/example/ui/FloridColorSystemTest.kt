@@ -147,32 +147,4 @@ class FloridColorSystemTest {
         assertEquals(GoonyThemePalette.Light, GoonyThemePalette.fromName("System", systemIsDark = false))
         assertEquals(GoonyThemePalette.Amoled, GoonyThemePalette.fromName("Amoled", systemIsDark = true))
     }
-
-    @Test
-    fun dominantColorAccentMaintainsReadableContrastAndMatchesMode() {
-        MaterialYouColorPresets.FloridColorsList.forEach { preset ->
-            listOf(true, false).forEach { isDark ->
-                val dom = FloridColorEngine.fromDominantAccent(preset.seedColor, isDark = isDark)
-                assertTrue("${preset.name} isDark=$isDark should set isDominantAccent=true", dom.isDominantAccent)
-
-                val fgOnCard = contrastRatio(dom.foreground, dom.content1)
-                val mutedOnCard = contrastRatio(dom.mutedForeground, dom.content1)
-                val onPrimary = contrastRatio(dom.primary.onBase, dom.primary.base)
-                assertTrue("${preset.name} (isDark=$isDark) fg/card contrast too low: $fgOnCard", fgOnCard >= 7.0f)
-                assertTrue("${preset.name} (isDark=$isDark) muted/card contrast too low: $mutedOnCard", mutedOnCard >= 4.0f)
-                assertTrue("${preset.name} (isDark=$isDark) onPrimary contrast too low: $onPrimary", onPrimary >= 4.5f)
-                if (isDark) {
-                    assertTrue(
-                        "${preset.name} dark elevation climbs bg < content1 < content2",
-                        dom.background.luminance() < dom.content1.luminance() &&
-                            dom.content1.luminance() < dom.content2.luminance()
-                    )
-                    assertTrue(
-                        "${preset.name} dark dominant top backdrop should be brighter than bottom",
-                        dom.dominantTopBackdrop.luminance() > dom.dominantBottomBackdrop.luminance()
-                    )
-                }
-            }
-        }
-    }
 }

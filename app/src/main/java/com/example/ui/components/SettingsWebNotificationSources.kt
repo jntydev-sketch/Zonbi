@@ -304,7 +304,10 @@ private fun ExpandableWebCatalogueNotificationRow(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
                     )
                 } else {
-                    if (!masterEnabled) {
+                    SettingsExpandableVisibility(
+                        visible = !masterEnabled,
+                        label = "${testTagPrefix}_paused_banner"
+                    ) {
                         Text(
                             text = "Paused — turn on $title above to receive alerts for selected catalogues.",
                             style = MaterialTheme.typography.bodySmall.copy(

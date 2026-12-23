@@ -1,14 +1,8 @@
 package com.example.ui.components
 
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +12,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -34,7 +30,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -43,10 +38,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.MaterialYouColorPresets
-import com.example.ui.theme.ThemeTintPreferences
 
 /**
  * Colour accent picker combining:
@@ -63,12 +56,6 @@ fun ColorPalettePicker(
 ) {
     val settingsColors = rememberSettingsColors()
     val haptic = LocalHapticFeedback.current
-    val context = LocalContext.current
-    remember(context) {
-        ThemeTintPreferences.hydrate(context)
-        true
-    }
-    val dominantColorAccentEnabled by ThemeTintPreferences.dominantColorAccentEnabled.collectAsStateWithLifecycle()
     val dynamicColorSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val isDynamicSelected = dynamicColorSupported &&
         selectedId.equals(MaterialYouColorPresets.SYSTEM_DYNAMIC_ID, ignoreCase = true)
@@ -102,8 +89,7 @@ fun ColorPalettePicker(
     val scrollState = rememberScrollState()
 
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
+        modifier = modifier.fillMaxWidth()
     ) {
         // 1. Dynamic Color (Material You) toggle matching Florid
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -145,12 +131,13 @@ fun ColorPalettePicker(
         }
 
         // 2. Original horizontal circular swatch bar populated with Florid's 8 exact colours
-        AnimatedVisibility(
+        // Top spacing lives INSIDE the animated container so toggling Material You never snaps by 16dp.
+        SettingsExpandableVisibility(
             visible = !isDynamicSelected,
-            enter = fadeIn(tween(260)) + expandVertically(tween(260)),
-            exit = fadeOut(tween(200)) + shrinkVertically(tween(200))
+            label = "colour_accent_swatches_expand"
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(SettingsTokens.GroupSpacing))
                 SettingsSectionHeader(text = stringResource(id = R.string.colour_accent_section))
 
                 GroupedCard(animateSize = false) {
@@ -188,28 +175,6 @@ fun ColorPalettePicker(
                     }
                 }
             }
-        }
-
-        // 3. Dominant Color Accent toggle (applies Dominant Color palette across the entire app using the active accent)
-        GroupedCard(colors = settingsColors) {
-            SettingsRow(
-                title = stringResource(id = R.string.dominant_color_accent_title),
-                trailing = {
-                    AppSwitch(
-                        checked = dominantColorAccentEnabled,
-                        onCheckedChange = { enabled ->
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            ThemeTintPreferences.setDominantColorAccentEnabled(context, enabled)
-                        },
-                        modifier = Modifier.testTag("dominant_color_accent_switch")
-                    )
-                },
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    ThemeTintPreferences.setDominantColorAccentEnabled(context, !dominantColorAccentEnabled)
-                },
-                modifier = Modifier.testTag("dominant_color_accent_row")
-            )
         }
     }
 }

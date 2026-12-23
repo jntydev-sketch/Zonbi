@@ -866,8 +866,6 @@ class HideCompilationFilterTest {
                         onNavigateTo = {}
                     )
                     SettingsDisplayHomePage(
-                        hideHomeCatalogSortLabels = true,
-                        onHideHomeCatalogSortLabelsChange = {},
                         adaptiveCoverAspectRatio = true,
                         onAdaptiveCoverAspectRatioChange = {},
                         edgeEffectEnabled = false,

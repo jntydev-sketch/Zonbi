@@ -469,10 +469,6 @@ fun SettingsScreen(
                                 contentBottomPadding = subSectionBottomPadding
                             ) { contentModifier ->
                                 SettingsDisplayHomePage(
-                                    hideHomeCatalogSortLabels = currentSettings.hideHomeCatalogSortLabels,
-                                    onHideHomeCatalogSortLabelsChange = { next ->
-                                        viewModel.setHideHomeCatalogSortLabels(next)
-                                    },
                                     heroModeEnabled = currentSettings.heroModeEnabled,
                                     heroCatalogCount = currentSettings.heroCatalogIds
                                         .asSequence()
@@ -481,10 +477,6 @@ fun SettingsScreen(
                                         .distinctBy { it.lowercase(java.util.Locale.US) }
                                         .count(),
                                     onOpenHeroMode = { navigateToSection(SettingsSection.HERO_MODE) },
-                                    showKanimeCatalogIcons = currentSettings.showKanimeCatalogIcons,
-                                    onShowKanimeCatalogIconsChange = { next ->
-                                        viewModel.updateSettings { it.copy(showKanimeCatalogIcons = next) }
-                                    },
                                     modifier = contentModifier
                                 )
                             }
@@ -513,14 +505,6 @@ fun SettingsScreen(
                                 contentBottomPadding = subSectionBottomPadding
                             ) { contentModifier ->
                                 SettingsDisplaySceneDetailsPage(
-                                    logoOnDetails = currentSettings.logoOnDetails,
-                                    onLogoOnDetailsChange = { next ->
-                                        viewModel.updateSettings { it.copy(logoOnDetails = next) }
-                                    },
-                                    showSavedPerformerHeartBadge = currentSettings.showSavedPerformerHeartBadge,
-                                    onShowSavedPerformerHeartBadgeChange = { next ->
-                                        viewModel.updateSettings { it.copy(showSavedPerformerHeartBadge = next) }
-                                    },
                                     sceneDetailsDominantColor = currentSettings.sceneDetailsDominantColor,
                                     onSceneDetailsDominantColorChange = { next ->
                                         viewModel.updateSettings { it.copy(sceneDetailsDominantColor = next) }
@@ -534,27 +518,11 @@ fun SettingsScreen(
                             }
                         }
                         SettingsSection.DISPLAY_VIDEO_PLAYER,
-                        SettingsSection.DISPLAY_DIRECTORY -> {
+                        SettingsSection.DISPLAY_DIRECTORY,
+                        SettingsSection.DISPLAY_KANIME -> {
                             LaunchedEffect(section) {
                                 sectionBackStack.clear()
                                 currentSection = SettingsSection.MAIN_MENU
-                            }
-                        }
-                        SettingsSection.DISPLAY_KANIME -> {
-                            SettingsScrollableContainer(
-                                scrollKey = "settings_scroll_${section.name}",
-                                viewModel = viewModel,
-                                isReady = isPageSettled,
-                                contentTopPadding = contentTopPadding,
-                                contentBottomPadding = subSectionBottomPadding
-                            ) { contentModifier ->
-                                SettingsDisplayKanimePage(
-                                    showKanimeCatalogIcons = currentSettings.showKanimeCatalogIcons,
-                                    onShowKanimeCatalogIconsChange = { next ->
-                                        viewModel.updateSettings { it.copy(showKanimeCatalogIcons = next) }
-                                    },
-                                    modifier = contentModifier
-                                )
                             }
                         }
 
@@ -1534,8 +1502,7 @@ private fun SettingsApiKeyField(
             },
             trailingIcon = {
                 IconButton(
-                    onClick = onToggleVisibility,
-                    modifier = Modifier.size(36.dp)
+                    onClick = onToggleVisibility
                 ) {
                     Icon(
                         imageVector = appIcon(if (isVisible) AppIconRole.VISIBILITY_OFF else AppIconRole.VISIBILITY),

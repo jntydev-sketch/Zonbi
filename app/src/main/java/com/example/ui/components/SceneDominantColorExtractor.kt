@@ -92,7 +92,7 @@ object SceneDetailsCardStylePreferences {
     private val _keepStageCardWhilePlaying = kotlinx.coroutines.flow.MutableStateFlow(false)
     val keepStageCardWhilePlaying: kotlinx.coroutines.flow.StateFlow<Boolean> = _keepStageCardWhilePlaying
 
-    private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
+    private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(true)
     val dominantPlayButtonEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _dominantPlayButtonEnabled
 
     private val _hidePlayButton = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -111,7 +111,7 @@ object SceneDetailsCardStylePreferences {
                 prefs.getString(KEY_DOMINANT_COLOR_SOURCE, null)
             )
             _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
-            _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, false)
+            _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, true)
             _hidePlayButton.value = prefs.getBoolean(KEY_HIDE_PLAY_BUTTON, false)
         }
     }

@@ -207,10 +207,6 @@
     <string name="dynamic_color_unsupported_subtitle">Use the theme color palette below instead.</string>
     <string name="colour_accent_section">Colour accent</string>
     <string name="colour_accent_subtitle">Pick a custom accent color when dynamic color is disabled</string>
-    <string name="dominant_color_accent_title">Dominant Color Accent</string>
-    <string name="dominant_color_accent_subtitle">Apply the Dominant Color palette across the whole app using your selected accent color</string>
-    <string name="dominant_color_accent_scene_note">Dominant Color Accent is active across the app. Scene Details gives priority to each scene\'s extracted color and falls back to your accent color.</string>
-    <string name="dominant_color_accent_tint_note">Surface tint is controlled automatically while Dominant Color Accent is enabled.</string>
     <string name="surface_tint_section">Surface tint</string>
     <string name="surface_tint_caption">Blends your accent color across backgrounds, cards, sheets, and borders. Choose Pure for true black or white surfaces.</string>
     <string name="theme_preview_section">Preview</string>

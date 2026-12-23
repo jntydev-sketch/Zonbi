@@ -1358,48 +1358,6 @@ fun CataloguesManagementSection(
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 56.dp)
                             .clickable {
-                                viewModel.setHideHomeCatalogSortLabels(!currentSettingsUpdated.hideHomeCatalogSortLabels)
-                            }
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
-                            .testTag("hide_home_sort_labels_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 16.dp)
-                        ) {
-                            Text(
-                                text = "Hide Sort Labels on Home",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Hide \"Latest\", \"Trending\", and sort labels from catalogue titles on Home",
-                                color = palette.textSecondary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp
-                            )
-                        }
-                        AppSwitch(
-                            checked = currentSettingsUpdated.hideHomeCatalogSortLabels,
-                            onCheckedChange = { enabled ->
-                                viewModel.setHideHomeCatalogSortLabels(enabled)
-                            },
-                            modifier = Modifier.testTag("hide_home_sort_labels_switch")
-                        )
-                    }
-
-                    SettingsDivider()
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
-                            .clickable {
                                 viewModel.setHideUpcomingJavScenes(!currentSettingsUpdated.hideUpcomingJavScenes)
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp)

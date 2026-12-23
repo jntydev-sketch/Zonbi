@@ -685,8 +685,6 @@ fun StashSceneDetailsScreen(
         .collectAsStateWithLifecycle()
     val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
         .collectAsStateWithLifecycle()
-    val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
-        .collectAsStateWithLifecycle()
     val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
         .collectAsStateWithLifecycle()
 
@@ -738,38 +736,15 @@ fun StashSceneDetailsScreen(
     } else {
         currentScene.fallbackCoverUrl
     }
-    val floridColors = com.example.ui.theme.LocalFloridColors.current
-    val isGlobalDominantAccent = floridColors.isDominantAccent
-    val accentDominantFallbackPalette = remember(floridColors) {
-        if (floridColors.isDominantAccent) {
-            com.example.ui.components.SceneDominantPalette(
-                headerColor = floridColors.headerColor,
-                topBackdropColor = floridColors.dominantTopBackdrop,
-                midBackdropColor = floridColors.dominantMidBackdrop,
-                bottomBackdropColor = floridColors.dominantBottomBackdrop,
-                surfacePillColor = if (floridColors.isDark) Color.White.copy(alpha = 0.085f) else Color.Black.copy(alpha = 0.055f),
-                onContainerColor = floridColors.foreground,
-                onContainerSecondaryColor = floridColors.mutedForeground,
-                isExtracted = false,
-                cardColor = floridColors.content1,
-                chipColor = floridColors.content2,
-                playButtonColor = floridColors.dominantPlayButton,
-                onPlayButtonColor = floridColors.onDominantPlayButton
-            )
-        } else {
-            null
-        }
-    }
     val dominantPalette = com.example.ui.components.rememberSceneDominantPalette(
         coverUrl = dominantPrimaryUrl,
         fallbackCoverUrl = dominantFallbackUrl,
         enabled = currentSettings.sceneDetailsDominantColor,
         themePalette = palette,
-        fallbackPalette = accentDominantFallbackPalette
+        fallbackPalette = null
     )
-    val useExtractedDominant = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
-    val useDominantTheme = useExtractedDominant || isGlobalDominantAccent
-    val applyDominantBackdrop = currentSettings.sceneDetailsDominantColor || isGlobalDominantAccent
+    val useDominantTheme = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
+    val applyDominantBackdrop = currentSettings.sceneDetailsDominantColor
     val stageIsLight = palette.name.equals("light", ignoreCase = true)
     // Activate Stage-Style card geometry from Frame 0 whenever Dominant Color + Stage-Style
     // are enabled so cards never shrink/jump from full-bleed after async color extraction completes.
@@ -882,7 +857,7 @@ fun StashSceneDetailsScreen(
                     isPornhubScene = isPornhubScene,
                     isXhamsterScene = isXhamsterScene,
                     isCatalogueNativeAvatarScene = isCatalogueNativeAvatarScene,
-                    logoOnDetails = currentSettings.logoOnDetails,
+                    logoOnDetails = true,
                     javstashApiKey = currentSettings.javstashApiKey,
                     enableVideoPlayerGestures = true,
                     lockInlinePlayerPortrait = true,
@@ -895,12 +870,8 @@ fun StashSceneDetailsScreen(
                     useStageCardsStyle = useStageCardsStyle,
                     stageIsLight = stageIsLight,
                     keepStageCardWhilePlaying = keepStageCardWhilePlaying,
-                    dominantPlayButtonColor = if (
-                        useDominantTheme && (dominantPlayButtonEnabled || (!currentSettings.sceneDetailsDominantColor && isGlobalDominantAccent))
-                    ) dominantPalette.playButtonColor else null,
-                    onDominantPlayButtonColor = if (
-                        useDominantTheme && (dominantPlayButtonEnabled || (!currentSettings.sceneDetailsDominantColor && isGlobalDominantAccent))
-                    ) dominantPalette.onPlayButtonColor else null,
+                    dominantPlayButtonColor = if (useDominantTheme) dominantPalette.playButtonColor else null,
+                    onDominantPlayButtonColor = if (useDominantTheme) dominantPalette.onPlayButtonColor else null,
                     hidePlayButton = hidePlayButton
                 )
 

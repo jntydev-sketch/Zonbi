@@ -1,7 +1,11 @@
 package com.example.ui.components
 
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -162,13 +166,17 @@ fun SettingsHeroModePage(
         // 2. Catalogue Picker (Minimum 3) — Card Style is always the default and sole layout
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SettingsSectionHeader(
                     text = stringResource(R.string.hero_mode_section_catalogues),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(bottom = 0.dp)
                 )
                 val badgeBg by animateColorAsState(
                     targetValue = if (meetsMinimum) {
@@ -199,7 +207,7 @@ fun SettingsHeroModePage(
                 }
                 Box(
                     modifier = Modifier
-                        .padding(end = 8.dp, bottom = 6.dp)
+                        .padding(end = 8.dp)
                         .clip(CircleShape)
                         .background(badgeBg)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -215,7 +223,10 @@ fun SettingsHeroModePage(
                 }
             }
 
-            if (availableCatalogs.size > HERO_SEARCH_FILTER_THRESHOLD) {
+            SettingsExpandableVisibility(
+                visible = availableCatalogs.size > HERO_SEARCH_FILTER_THRESHOLD,
+                label = "hero_mode_search_expand"
+            ) {
                 SettingsCapsuleTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -229,8 +240,13 @@ fun SettingsHeroModePage(
                             modifier = Modifier.size(18.dp)
                         )
                     },
-                    trailingIcon = if (searchQuery.isNotEmpty()) {
-                        {
+                    trailingIcon = {
+                        AnimatedVisibility(
+                            visible = searchQuery.isNotEmpty(),
+                            enter = AppMotion.defaultScaleFadeIn(0.8f),
+                            exit = AppMotion.defaultScaleFadeOut(0.8f),
+                            label = "hero_mode_search_clear_visibility"
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -247,8 +263,6 @@ fun SettingsHeroModePage(
                                 )
                             }
                         }
-                    } else {
-                        null
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -257,7 +271,10 @@ fun SettingsHeroModePage(
                 )
             }
 
-            if (availableCatalogs.size < HeroModePolicy.MIN_CATALOGUES) {
+            SettingsExpandableVisibility(
+                visible = availableCatalogs.size < HeroModePolicy.MIN_CATALOGUES,
+                label = "hero_mode_min_warning_expand"
+            ) {
                 GroupedCard(
                     modifier = Modifier.padding(bottom = 12.dp)
                 ) {
@@ -292,61 +309,76 @@ fun SettingsHeroModePage(
                 }
             }
 
-            if (filteredCatalogs.isNotEmpty()) {
-                GroupedCard {
-                    filteredCatalogs.forEachIndexed { index, option ->
-                        val isSelected = option.id in selectedSet
-                        SettingsRow(
-                            title = option.displayTitle,
-                            subtitle = option.subtitle,
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(settingsColors.buttonContainer)
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+            val showFilteredEmpty = filteredCatalogs.isEmpty() && searchQuery.isNotBlank()
+            AnimatedContent(
+                targetState = when {
+                    filteredCatalogs.isNotEmpty() -> 1
+                    showFilteredEmpty -> 2
+                    else -> 0
+                },
+                transitionSpec = {
+                    (AppMotion.DefaultFadeIn togetherWith AppMotion.DefaultFadeOut) using SizeTransform(
+                        clip = true,
+                        sizeAnimationSpec = { _, _ -> AppMotion.DefaultIntSizeSpec }
+                    )
+                },
+                label = "hero_catalogs_content_swap"
+            ) { state ->
+                when (state) {
+                    1 -> GroupedCard {
+                        filteredCatalogs.forEachIndexed { index, option ->
+                            val isSelected = option.id in selectedSet
+                            SettingsRow(
+                                title = option.displayTitle,
+                                subtitle = option.subtitle,
+                                trailing = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Text(
-                                            text = option.badge,
-                                            color = settingsColors.textSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(settingsColors.buttonContainer)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                text = option.badge,
+                                                color = settingsColors.textSecondary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        SettingsRadioIndicator(
+                                            selected = isSelected,
+                                            colors = settingsColors
                                         )
                                     }
-                                    SettingsRadioIndicator(
-                                        selected = isSelected,
-                                        colors = settingsColors
-                                    )
-                                }
-                            },
-                            onClick = { handleToggleCatalog(option.id) },
-                            modifier = Modifier.testTag("hero_catalog_row_${option.id}")
-                        )
-                        if (index < filteredCatalogs.lastIndex) {
-                            SettingsDivider()
+                                },
+                                onClick = { handleToggleCatalog(option.id) },
+                                modifier = Modifier.testTag("hero_catalog_row_${option.id}")
+                            )
+                            if (index < filteredCatalogs.lastIndex) {
+                                SettingsDivider()
+                            }
                         }
                     }
-                }
-            } else if (searchQuery.isNotBlank()) {
-                GroupedCard {
-                    Text(
-                        text = stringResource(R.string.hero_mode_empty_filtered, searchQuery.trim()),
-                        color = settingsColors.textSecondary,
-                        fontSize = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = SettingsTokens.RowHorizontalPadding,
-                                vertical = 20.dp
-                            )
-                    )
+                    2 -> GroupedCard {
+                        Text(
+                            text = stringResource(R.string.hero_mode_empty_filtered, searchQuery.trim()),
+                            color = settingsColors.textSecondary,
+                            fontSize = 14.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = SettingsTokens.RowHorizontalPadding,
+                                    vertical = 20.dp
+                                )
+                        )
+                    }
                 }
             }
         }

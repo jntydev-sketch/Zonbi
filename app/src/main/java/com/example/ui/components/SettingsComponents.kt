@@ -55,6 +55,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -376,16 +377,11 @@ fun SettingsTopBar(
     val latestOnAddCatalogue = androidx.compose.runtime.rememberUpdatedState(onAddCatalogue)
     val latestOnRestoreHistory = androidx.compose.runtime.rememberUpdatedState(onRestoreHistory)
 
-    val topBarBg = if (LocalFloridColors.current.isDominantAccent) {
-        LocalFloridColors.current.headerColor
-    } else {
-        colors.background
-    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(totalHeight)
-            .background(topBarBg)
+            .background(colors.background)
     ) {
         Box(
             modifier = Modifier
@@ -1040,7 +1036,7 @@ fun SettingsCapsuleTextField(
                     .fillMaxSize()
                     .padding(
                         start = if (leadingIcon != null) 18.dp else 20.dp,
-                        end = if (trailingIcon != null) 8.dp else 20.dp
+                        end = if (trailingIcon != null) 2.dp else 20.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1073,9 +1069,9 @@ fun SettingsCapsuleTextField(
                 }
 
                 if (trailingIcon != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
                     Box(
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(48.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         trailingIcon()
@@ -1317,7 +1313,16 @@ fun SlidingCapsuleTabBar(
     colors: SettingsColors,
     testTagPrefix: String,
     modifier: Modifier = Modifier,
-    pagerState: PagerState? = null
+    pagerState: PagerState? = null,
+    containerColor: Color = colors.cardContainer,
+    pillColor: Color = colors.buttonContainer,
+    contentPadding: PaddingValues = PaddingValues(
+        start = SettingsTokens.PageGutter,
+        end = SettingsTokens.PageGutter,
+        top = 4.dp,
+        bottom = 12.dp
+    ),
+    testTagForIndex: ((Int, String) -> String)? = null
 ) {
     if (tabs.isEmpty()) return
     val lastIndex = tabs.lastIndex.coerceAtLeast(0)
@@ -1385,19 +1390,15 @@ fun SlidingCapsuleTabBar(
         modifier = modifier
             .fillMaxWidth()
             .widthIn(max = 600.dp)
-            .padding(
-                start = SettingsTokens.PageGutter,
-                end = SettingsTokens.PageGutter,
-                top = 4.dp,
-                bottom = 12.dp
-            )
+            .padding(contentPadding)
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .height(44.dp)
                 .clip(CircleShape)
-                .background(colors.cardContainer)
+                .background(containerColor)
                 .padding(4.dp)
         ) {
             val segmentCount = tabs.size.coerceAtLeast(1)
@@ -1420,7 +1421,7 @@ fun SlidingCapsuleTabBar(
                         scaleY = 1f - (0.015f * travelFrac)
                     }
                     .clip(CircleShape)
-                    .background(colors.buttonContainer)
+                    .background(pillColor)
             )
 
             Row(modifier = Modifier.fillMaxSize()) {
@@ -1447,7 +1448,7 @@ fun SlidingCapsuleTabBar(
                                     onSelectTab(index)
                                 }
                             )
-                            .testTag("${testTagPrefix}_${label.lowercase()}"),
+                            .testTag(testTagForIndex?.invoke(index, label) ?: "${testTagPrefix}_${label.lowercase()}"),
                         contentAlignment = Alignment.Center
                     ) {
                         Row(
@@ -1488,7 +1489,11 @@ fun SlidingCapsuleTextBar(
     onSelectIndex: (Int) -> Unit,
     colors: SettingsColors,
     testTagPrefix: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    containerColor: Color = colors.cardContainer,
+    pillColor: Color = colors.buttonContainer,
+    selectedTextColor: Color = colors.textPrimary,
+    testTagForIndex: ((Int, String) -> String)? = null
 ) {
     if (labels.isEmpty()) return
     val lastIndex = labels.lastIndex.coerceAtLeast(0)
@@ -1506,9 +1511,10 @@ fun SlidingCapsuleTextBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .height(44.dp)
             .clip(CircleShape)
-            .background(colors.cardContainer)
+            .background(containerColor)
             .padding(4.dp)
     ) {
         val segmentCount = labels.size.coerceAtLeast(1)
@@ -1526,14 +1532,14 @@ fun SlidingCapsuleTextBar(
                     scaleY = 1f - (0.015f * travelFrac)
                 }
                 .clip(CircleShape)
-                .background(colors.buttonContainer)
+                .background(pillColor)
         )
 
         Row(modifier = Modifier.fillMaxSize()) {
             labels.forEachIndexed { index, label ->
                 val isSelected = clampedSelected == index
                 val contentColor by animateColorAsState(
-                    targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+                    targetValue = if (isSelected) selectedTextColor else colors.textSecondary,
                     animationSpec = AppMotion.DefaultColorSpec,
                     label = "${testTagPrefix}_color_$index"
                 )
@@ -1553,7 +1559,7 @@ fun SlidingCapsuleTextBar(
                                 }
                             }
                         )
-                        .testTag("${testTagPrefix}_${label.lowercase()}"),
+                        .testTag(testTagForIndex?.invoke(index, label) ?: "${testTagPrefix}_${label.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

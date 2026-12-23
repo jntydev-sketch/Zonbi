@@ -18,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -72,7 +71,6 @@ fun GoonyTheme(
     iconStyle: String = "OUTLINE",
     showHeaderIconCircles: Boolean = false,
     tintStrengthOverride: SurfaceTintStrength? = null,
-    dominantColorAccentOverride: Boolean? = null,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -81,9 +79,7 @@ fun GoonyTheme(
         true
     }
     val persistedTintStrength by ThemeTintPreferences.tintStrength.collectAsState()
-    val persistedDominantAccent by ThemeTintPreferences.dominantColorAccentEnabled.collectAsState()
     val effectiveTintStrength = tintStrengthOverride ?: persistedTintStrength
-    val effectiveDominantAccent = dominantColorAccentOverride ?: persistedDominantAccent
 
     val systemIsDark = isSystemInDarkTheme()
     val targetPalette = GoonyThemePalette.fromName(paletteName, systemIsDark = systemIsDark)
@@ -105,19 +101,12 @@ fun GoonyTheme(
     }
 
     val resolvedTintStrength = if (isAmoled) SurfaceTintStrength.PURE else effectiveTintStrength
-    val floridColors = remember(resolvedSeed, isDark, resolvedTintStrength, effectiveDominantAccent) {
-        if (effectiveDominantAccent) {
-            FloridColorEngine.fromDominantAccent(
-                seedColor = resolvedSeed,
-                isDark = isDark
-            )
-        } else {
-            FloridColorEngine.fromSeed(
-                seedColor = resolvedSeed,
-                isDark = isDark,
-                tintStrength = resolvedTintStrength
-            )
-        }
+    val floridColors = remember(resolvedSeed, isDark, resolvedTintStrength) {
+        FloridColorEngine.fromSeed(
+            seedColor = resolvedSeed,
+            isDark = isDark,
+            tintStrength = resolvedTintStrength
+        )
     }
 
     // Unified SmoothEaseOut theme color animation spec
@@ -138,12 +127,6 @@ fun GoonyTheme(
     val animatedTextMuted by animateColorAsState(floridColors.neutral.getValue(400), animSpec, label = "theme_textMuted")
     val animatedBorder by animateColorAsState(floridColors.border, animSpec, label = "theme_border")
     val animatedBorderStrong by animateColorAsState(floridColors.borderStrong, animSpec, label = "theme_borderStrong")
-    val animatedHeaderColor by animateColorAsState(floridColors.headerColor, animSpec, label = "theme_headerColor")
-    val animatedDominantTop by animateColorAsState(floridColors.dominantTopBackdrop, animSpec, label = "theme_domTop")
-    val animatedDominantMid by animateColorAsState(floridColors.dominantMidBackdrop, animSpec, label = "theme_domMid")
-    val animatedDominantBottom by animateColorAsState(floridColors.dominantBottomBackdrop, animSpec, label = "theme_domBottom")
-    val animatedDominantPlay by animateColorAsState(floridColors.dominantPlayButton, animSpec, label = "theme_domPlay")
-    val animatedOnDominantPlay by animateColorAsState(floridColors.onDominantPlayButton, animSpec, label = "theme_onDomPlay")
 
     val animatedPalette = remember(
         targetPalette.name,
@@ -274,12 +257,6 @@ fun GoonyTheme(
         animatedTextSecondary,
         animatedBorder,
         animatedBorderStrong,
-        animatedHeaderColor,
-        animatedDominantTop,
-        animatedDominantMid,
-        animatedDominantBottom,
-        animatedDominantPlay,
-        animatedOnDominantPlay,
         animatedPrimary,
         animatedOnPrimary,
         animatedPrimaryContainer,
@@ -310,12 +287,6 @@ fun GoonyTheme(
             border = animatedBorder,
             borderStrong = animatedBorderStrong,
             mutedForeground = animatedTextSecondary,
-            headerColor = animatedHeaderColor,
-            dominantTopBackdrop = animatedDominantTop,
-            dominantMidBackdrop = animatedDominantMid,
-            dominantBottomBackdrop = animatedDominantBottom,
-            dominantPlayButton = animatedDominantPlay,
-            onDominantPlayButton = animatedOnDominantPlay,
             primary = floridColors.primary.copy(
                 base = animatedPrimary,
                 onBase = animatedOnPrimary,
@@ -384,60 +355,13 @@ object GoonyScrims {
 
 val VaultScrims = GoonyScrims
 
-/**
- * Exact Scene Details-style vertical Dominant Color gradient brush derived from the
- * active Colour accent palette.
- */
-fun FloridColors.dominantBackdropBrush(): Brush =
-    Brush.verticalGradient(
-        0.0f to dominantTopBackdrop,
-        0.42f to dominantMidBackdrop,
-        1.0f to dominantBottomBackdrop
-    )
+fun Modifier.appScreenBackground(fallback: Color): Modifier =
+    this.background(fallback)
 
-/**
- * Applies the active screen backdrop: the full-screen Dominant Color Accent
- * vertical gradient when enabled, or the flat [fallback] color otherwise.
- */
-@Composable
-fun Modifier.appScreenBackground(fallback: Color): Modifier {
-    val florid = LocalFloridColors.current
-    return if (florid.isDominantAccent) {
-        val brush = remember(
-            florid.dominantTopBackdrop,
-            florid.dominantMidBackdrop,
-            florid.dominantBottomBackdrop
-        ) {
-            florid.dominantBackdropBrush()
-        }
-        this.background(brush)
-    } else {
-        this.background(fallback)
-    }
-}
+fun Modifier.appHeaderBackground(fallback: Color): Modifier =
+    this.background(fallback)
 
-/**
- * Applies the active top bar header color: [FloridColors.headerColor] when
- * Dominant Color Accent is enabled, or [fallback] otherwise.
- */
-@Composable
-fun Modifier.appHeaderBackground(fallback: Color): Modifier {
-    val florid = LocalFloridColors.current
-    return this.background(if (florid.isDominantAccent) florid.headerColor else fallback)
-}
+fun appScaffoldContainerColor(fallback: Color): Color = fallback
 
-/**
- * Returns [Color.Transparent] when Dominant Color Accent is enabled so a
- * [androidx.compose.material3.Scaffold] lets [appScreenBackground] shine through.
- */
-@Composable
-fun appScaffoldContainerColor(fallback: Color): Color =
-    if (LocalFloridColors.current.isDominantAccent) Color.Transparent else fallback
-
-/**
- * Leaves inner wrappers transparent while Dominant Color Accent is enabled so
- * the full-screen gradient drawn on the parent screen flows seamlessly top-to-bottom.
- */
-@Composable
 fun Modifier.appInnerSurfaceBackground(fallback: Color): Modifier =
-    if (LocalFloridColors.current.isDominantAccent) this else this.background(fallback)
+    this.background(fallback)

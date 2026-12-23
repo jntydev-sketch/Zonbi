@@ -263,22 +263,6 @@ fun SettingsDisplaySection(
                 SettingsDivider()
 
                 SettingsRow(
-                    title = stringResource(id = R.string.settings_kanime_catalog_icons_title),
-                    subtitle = stringResource(id = R.string.settings_kanime_catalog_icons_subtitle),
-                    trailing = {
-                        AppSwitch(
-                            checked = showKanimeCatalogIcons,
-                            onCheckedChange = onShowKanimeCatalogIconsChange,
-                            modifier = Modifier.testTag("kanime_catalog_icons_switch")
-                        )
-                    },
-                    onClick = { onShowKanimeCatalogIconsChange(!showKanimeCatalogIcons) },
-                    modifier = Modifier.testTag("settings_kanime_catalog_icons_row")
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
                     title = "Saved Performer Heart Badge",
                     subtitle = "Show a heart badge on performer circles in Scene Details when saved in favorites",
                     trailing = {
@@ -1445,8 +1429,7 @@ internal fun SystemLocalesLanguagePickerDialog(
                 trailingIcon = if (searchQuery.isNotEmpty()) {
                     {
                         IconButton(
-                            onClick = { searchQuery = "" },
-                            modifier = Modifier.size(40.dp)
+                            onClick = { searchQuery = "" }
                         ) {
                             Icon(
                                 imageVector = appIcon(AppIconRole.CANCEL_CLOSE),

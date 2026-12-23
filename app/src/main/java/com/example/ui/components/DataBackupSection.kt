@@ -1472,22 +1472,35 @@ fun DataBackupSection(
                                         .testTag("supabase_username_input")
                                 )
 
-                                if (trimmedU.isNotEmpty()) {
-                                    val hintText = when {
+                                val hintText = if (trimmedU.isNotEmpty()) {
+                                    when {
                                         hasFormatIssue -> "3-24 chars: letters, numbers, '.', '_', '-' (no @)"
                                         isCheckingUsernameAvailability -> "Checking availability..."
                                         isUsernameAvailable == true -> "Username is available"
                                         isTaken -> "Username is already taken"
                                         else -> null
                                     }
-                                    if (hintText != null) {
+                                } else null
+                                var cachedHintText by remember { mutableStateOf("") }
+                                var cachedHintIsDanger by remember { mutableStateOf(false) }
+                                var cachedHintIsPrimary by remember { mutableStateOf(false) }
+                                if (hintText != null) {
+                                    cachedHintText = hintText
+                                    cachedHintIsDanger = hasFormatIssue || isTaken
+                                    cachedHintIsPrimary = isUsernameAvailable == true
+                                }
+                                SettingsExpandableVisibility(
+                                    visible = hintText != null,
+                                    label = "signup_username_hint_expand"
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
                                         Spacer(modifier = Modifier.height(6.dp))
                                         Text(
-                                            text = hintText,
+                                            text = cachedHintText,
                                             fontSize = 12.sp,
                                             color = when {
-                                                hasFormatIssue || isTaken -> colors.danger
-                                                isUsernameAvailable == true -> colors.textPrimary
+                                                cachedHintIsDanger -> colors.danger
+                                                cachedHintIsPrimary -> colors.textPrimary
                                                 else -> colors.textSecondary
                                             },
                                             modifier = Modifier.padding(horizontal = 4.dp)
@@ -1593,7 +1606,7 @@ fun DataBackupSection(
                                 trailingIcon = {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
@@ -1797,8 +1810,7 @@ fun DataBackupSection(
                                             color = colors.textPrimary
                                         )
                                         IconButton(
-                                            onClick = { onSupabaseDismissConfirmation() },
-                                            modifier = Modifier.size(36.dp)
+                                            onClick = { onSupabaseDismissConfirmation() }
                                         ) {
                                             Icon(
                                                 imageVector = appIcon(AppIconRole.CANCEL_CLOSE),
@@ -1820,7 +1832,10 @@ fun DataBackupSection(
                                         color = colors.textSecondary
                                     )
 
-                                    if (passwordInput.isBlank() && !supabaseSyncState.hasPendingConfirmationPassword) {
+                                    SettingsExpandableVisibility(
+                                        visible = passwordInput.isBlank() && !supabaseSyncState.hasPendingConfirmationPassword,
+                                        label = "email_confirm_password_hint"
+                                    ) {
                                         Text(
                                             text = "Enter your password above to use 'I Confirmed My Email'.",
                                             fontSize = 12.sp,
@@ -1937,12 +1952,17 @@ fun DataBackupSection(
                         // Status Message Banner (Monochrome info, danger only on error)
                         val showStatusMsg = !supabaseSyncState.statusMessage.isNullOrBlank() &&
                             (!isConfirmCardVisible || supabaseSyncState.isError || supabaseSyncState.statusMessage.orEmpty().contains("resent", ignoreCase = true))
+                        var cachedAuthStatusText by remember { mutableStateOf("") }
+                        var cachedAuthStatusIsError by remember { mutableStateOf(false) }
+                        if (showStatusMsg) {
+                            cachedAuthStatusText = supabaseSyncState.statusMessage.orEmpty()
+                            cachedAuthStatusIsError = supabaseSyncState.isError
+                        }
 
                         SettingsExpandableVisibility(
                             visible = showStatusMsg,
                             label = "auth_status_banner"
                         ) {
-                            val isErr = supabaseSyncState.isError
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Row(
@@ -1956,17 +1976,17 @@ fun DataBackupSection(
                                 ) {
                                     Icon(
                                         imageVector = appIcon(
-                                            if (isErr) AppIconRole.ERROR else AppIconRole.CHECK_CIRCLE
+                                            if (cachedAuthStatusIsError) AppIconRole.ERROR else AppIconRole.CHECK_CIRCLE
                                         ),
                                         contentDescription = null,
-                                        tint = if (isErr) colors.danger else colors.textPrimary,
+                                        tint = if (cachedAuthStatusIsError) colors.danger else colors.textPrimary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = supabaseSyncState.statusMessage.orEmpty(),
+                                        text = cachedAuthStatusText,
                                         fontSize = 12.5.sp,
                                         lineHeight = 17.sp,
-                                        color = if (isErr) colors.danger else colors.textPrimary
+                                        color = if (cachedAuthStatusIsError) colors.danger else colors.textPrimary
                                     )
                                 }
                             }

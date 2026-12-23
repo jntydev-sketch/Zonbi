@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -110,47 +114,47 @@ fun SettingsDisplayThemeColorsPage(
         true
     }
     val tintStrength by com.example.ui.theme.ThemeTintPreferences.tintStrength.collectAsState()
-    val dominantColorAccentEnabled by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled.collectAsState()
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     val isAmoledMode = themeName.equals("Amoled", ignoreCase = true)
 
     Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
+        modifier = modifier
     ) {
         NativeThemeSelector(
             selectedTheme = themeName,
             onSelectTheme = onThemeChange
         )
 
+        Spacer(modifier = Modifier.height(SettingsTokens.GroupSpacing))
+
         ColorPalettePicker(
             selectedId = accentHex,
             onSelectPalette = onAccentChange
         )
 
+        // Top spacing lives INSIDE the animated block so hiding Surface tint in Amoled mode
+        // never leaves a doubled 32dp gap or snaps by 16dp.
         SettingsExpandableVisibility(
-            visible = !dominantColorAccentEnabled && !isAmoledMode,
+            visible = !isAmoledMode,
             label = "surface_tint_expand"
         ) {
-            SurfaceTintStrengthSelector(
-                selectedStrength = tintStrength,
-                settingsColors = settingsColors,
-                onSelectStrength = { strength ->
-                    if (tintStrength != strength) {
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
-                        com.example.ui.theme.ThemeTintPreferences.setTintStrength(context, strength)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(SettingsTokens.GroupSpacing))
+                SurfaceTintStrengthSelector(
+                    selectedStrength = tintStrength,
+                    settingsColors = settingsColors,
+                    onSelectStrength = { strength ->
+                        if (tintStrength != strength) {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            com.example.ui.theme.ThemeTintPreferences.setTintStrength(context, strength)
+                        }
                     }
-                }
-            )
+                )
+            }
         }
 
-        if (dominantColorAccentEnabled) {
-            SettingsFooterCaption(
-                text = stringResource(id = R.string.dominant_color_accent_tint_note),
-                modifier = Modifier.padding(top = 0.dp)
-            )
-        }
+        Spacer(modifier = Modifier.height(SettingsTokens.GroupSpacing))
 
         Column {
             SettingsSectionHeader(text = "Iconography")
@@ -286,32 +290,49 @@ fun SettingsDisplayNavigationMotionPage(
                         }
 
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!isDefaultAnimationMs) {
+                            AnimatedVisibility(
+                                visible = !isDefaultAnimationMs,
+                                enter = AppMotion.DefaultFadeIn + expandHorizontally(
+                                    animationSpec = AppMotion.DefaultIntSizeSpec,
+                                    expandFrom = Alignment.End
+                                ),
+                                exit = AppMotion.DefaultFadeOut + shrinkHorizontally(
+                                    animationSpec = AppMotion.DefaultIntSizeSpec,
+                                    shrinkTowards = Alignment.End
+                                ),
+                                label = "animation_speed_reset_visibility"
+                            ) {
                                 Box(
                                     modifier = Modifier
+                                        .padding(end = 6.dp)
                                         .minimumInteractiveComponentSize()
                                         .clip(CircleShape)
-                                        .background(settingsColors.buttonContainer)
-                                        .clickable {
+                                        .clickable(role = Role.Button) {
                                             draftAnimationMs = AppMotion.DefaultNormalDurationMs
                                             AppMotion.updateDurationMs(AppMotion.DefaultNormalDurationMs)
                                             onAnimationDurationMsChange(AppMotion.DefaultNormalDurationMs)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                         .testTag("animation_speed_reset_button"),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "Reset",
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 12.sp
-                                        ),
-                                        color = settingsColors.textPrimary
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(settingsColors.buttonContainer)
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "Reset",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp
+                                            ),
+                                            color = settingsColors.textPrimary
+                                        )
+                                    }
                                 }
                             }
 
@@ -391,13 +412,9 @@ fun SettingsDisplayNavigationMotionPage(
 
 @Composable
 fun SettingsDisplayHomePage(
-    hideHomeCatalogSortLabels: Boolean,
-    onHideHomeCatalogSortLabelsChange: (Boolean) -> Unit,
     heroModeEnabled: Boolean = false,
     heroCatalogCount: Int = 0,
     onOpenHeroMode: (() -> Unit)? = null,
-    showKanimeCatalogIcons: Boolean? = null,
-    onShowKanimeCatalogIconsChange: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val settingsColors = rememberSettingsColors()
@@ -427,116 +444,51 @@ fun SettingsDisplayHomePage(
                 }
             }
         }
-
-        Column {
-            SettingsSectionHeader(text = "Catalogue Headers")
-            GroupedCard {
-                SettingsRow(
-                    title = "Hide Sort Labels on Home",
-                    subtitle = "Hide \"Latest\", \"Trending\", and sort labels from catalogue titles on Home",
-                    trailing = {
-                        AppSwitch(
-                            checked = hideHomeCatalogSortLabels,
-                            onCheckedChange = onHideHomeCatalogSortLabelsChange,
-                            modifier = Modifier.testTag("hide_home_sort_labels_switch")
-                        )
-                    },
-                    onClick = { onHideHomeCatalogSortLabelsChange(!hideHomeCatalogSortLabels) },
-                    modifier = Modifier.testTag("hide_home_sort_labels_row")
-                )
-            }
-        }
-
-        if (showKanimeCatalogIcons != null && onShowKanimeCatalogIconsChange != null) {
-            Column {
-                SettingsSectionHeader(text = "Kanime")
-                GroupedCard {
-                    SettingsRow(
-                        title = stringResource(id = R.string.settings_kanime_catalog_icons_title),
-                        subtitle = stringResource(id = R.string.settings_kanime_catalog_icons_subtitle),
-                        iconRole = AppIconRole.PLAY,
-                        trailing = {
-                            AppSwitch(
-                                checked = showKanimeCatalogIcons,
-                                onCheckedChange = onShowKanimeCatalogIconsChange,
-                                modifier = Modifier.testTag("kanime_catalog_icons_switch")
-                            )
-                        },
-                        onClick = { onShowKanimeCatalogIconsChange(!showKanimeCatalogIcons) },
-                        modifier = Modifier.testTag("settings_kanime_catalog_icons_row")
-                    )
-                }
-            }
-        }
     }
 }
 
 @Composable
 fun SettingsDisplaySceneDetailsPage(
-    logoOnDetails: Boolean,
-    onLogoOnDetailsChange: (Boolean) -> Unit,
-    showSavedPerformerHeartBadge: Boolean,
-    onShowSavedPerformerHeartBadgeChange: (Boolean) -> Unit,
     sceneDetailsDominantColor: Boolean,
     onSceneDetailsDominantColorChange: (Boolean) -> Unit,
     highQualityJavPhotoset: Boolean,
     onHighQualityJavPhotosetChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val settingsColors = rememberSettingsColors()
+    LaunchedEffect(context) {
+        com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
+    }
+    val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
+        .collectAsStateWithLifecycle()
+    val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
+        .collectAsStateWithLifecycle()
+    val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
+        .collectAsStateWithLifecycle()
+    val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
+        .collectAsStateWithLifecycle()
+
+    val sourceOptions = com.example.ui.components.DominantColorSource.entries
+    val posterLabel = stringResource(id = R.string.settings_scene_details_dominant_source_poster)
+    val studioLogoLabel = stringResource(id = R.string.settings_scene_details_dominant_source_studio_logo)
+    val sourceTabs = remember(posterLabel, studioLogoLabel) {
+        sourceOptions.map { source ->
+            when (source) {
+                com.example.ui.components.DominantColorSource.POSTER -> posterLabel to AppIconRole.IMAGE
+                com.example.ui.components.DominantColorSource.STUDIO_LOGO -> studioLogoLabel to AppIconRole.STUDIO
+            }
+        }
+    }
+    val selectedSourceIndex = sourceOptions.indexOf(dominantColorSource).coerceAtLeast(0)
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
         Column {
             SettingsSectionHeader(text = "Cover & Badges")
-            GroupedCard {
-                SettingsRow(
-                    title = stringResource(id = R.string.settings_logo_on_details_title),
-                    subtitle = stringResource(id = R.string.settings_logo_on_details_subtitle),
-                    trailing = {
-                        AppSwitch(
-                            checked = logoOnDetails,
-                            onCheckedChange = onLogoOnDetailsChange,
-                            modifier = Modifier.testTag("logo_on_details_switch")
-                        )
-                    },
-                    onClick = { onLogoOnDetailsChange(!logoOnDetails) },
-                    modifier = Modifier.testTag("settings_logo_on_details_row")
-                )
-
-                SettingsDivider()
-
-                SettingsRow(
-                    title = "Saved Performer Heart Badge",
-                    subtitle = "Show a heart badge on performer circles in Scene Details when saved in favorites",
-                    trailing = {
-                        AppSwitch(
-                            checked = showSavedPerformerHeartBadge,
-                            onCheckedChange = onShowSavedPerformerHeartBadgeChange,
-                            modifier = Modifier.testTag("saved_performer_heart_badge_switch")
-                        )
-                    },
-                    onClick = { onShowSavedPerformerHeartBadgeChange(!showSavedPerformerHeartBadge) },
-                    modifier = Modifier.testTag("settings_saved_performer_heart_badge_row")
-                )
-
-                val context = LocalContext.current
-                androidx.compose.runtime.LaunchedEffect(context) {
-                    com.example.ui.components.SceneDetailsCardStylePreferences.hydrate(context)
-                }
-                val stageCardsEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.stageCardsEnabled
-                    .collectAsStateWithLifecycle()
-                val dominantColorSource by com.example.ui.components.SceneDetailsCardStylePreferences.dominantColorSource
-                    .collectAsStateWithLifecycle()
-                val keepStageCardWhilePlaying by com.example.ui.components.SceneDetailsCardStylePreferences.keepStageCardWhilePlaying
-                    .collectAsStateWithLifecycle()
-                val dominantPlayButtonEnabled by com.example.ui.components.SceneDetailsCardStylePreferences.dominantPlayButtonEnabled
-                    .collectAsStateWithLifecycle()
-                val hidePlayButton by com.example.ui.components.SceneDetailsCardStylePreferences.hidePlayButton
-                    .collectAsStateWithLifecycle()
-
-                SettingsDivider()
-
+            GroupedCard(colors = settingsColors) {
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_hide_play_button_title),
                     subtitle = stringResource(id = R.string.settings_scene_details_hide_play_button_subtitle),
@@ -557,7 +509,7 @@ fun SettingsDisplaySceneDetailsPage(
                     modifier = Modifier.testTag("settings_scene_details_hide_play_button_row")
                 )
 
-                SettingsDivider()
+                SettingsDivider(colors = settingsColors)
 
                 SettingsRow(
                     title = stringResource(id = R.string.settings_scene_details_dominant_color_title),
@@ -577,8 +529,8 @@ fun SettingsDisplaySceneDetailsPage(
                     visible = sceneDetailsDominantColor,
                     label = "scene_details_stage_cards_expand"
                 ) {
-                    Column {
-                        SettingsDivider()
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        SettingsDivider(colors = settingsColors)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -589,74 +541,42 @@ fun SettingsDisplaySceneDetailsPage(
                                 Text(
                                     text = stringResource(id = R.string.settings_scene_details_dominant_source_title),
                                     style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = 15.5.sp,
+                                        fontSize = 16.sp,
+                                        lineHeight = 21.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = rememberSettingsColors().textPrimary
+                                    color = settingsColors.textPrimary
                                 )
                                 Text(
                                     text = stringResource(id = R.string.settings_scene_details_dominant_source_subtitle),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                    color = rememberSettingsColors().textSecondary
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    ),
+                                    color = settingsColors.textSecondary
                                 )
                             }
-                            val settingsColors = rememberSettingsColors()
-                            val colorScheme = MaterialTheme.colorScheme
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(CircleShape)
-                                    .background(settingsColors.buttonContainer)
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                com.example.ui.components.DominantColorSource.entries.forEach { source ->
-                                    val isSelected = dominantColorSource == source
-                                    val pillBg by androidx.compose.animation.animateColorAsState(
-                                        targetValue = if (isSelected) colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
-                                        animationSpec = AppMotion.DefaultColorSpec,
-                                        label = "dominant_source_pill_bg_${source.id}"
-                                    )
-                                    val pillText by androidx.compose.animation.animateColorAsState(
-                                        targetValue = if (isSelected) colorScheme.onPrimary else settingsColors.textSecondary,
-                                        animationSpec = AppMotion.DefaultColorSpec,
-                                        label = "dominant_source_pill_text_${source.id}"
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 40.dp)
-                                            .clip(CircleShape)
-                                            .background(pillBg)
-                                            .clickable {
-                                                com.example.ui.components.SceneDetailsCardStylePreferences
-                                                    .setDominantColorSource(context, source)
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            .testTag("dominant_source_option_${source.id}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = stringResource(
-                                                id = when (source) {
-                                                    com.example.ui.components.DominantColorSource.POSTER ->
-                                                        R.string.settings_scene_details_dominant_source_poster
-                                                    com.example.ui.components.DominantColorSource.STUDIO_LOGO ->
-                                                        R.string.settings_scene_details_dominant_source_studio_logo
-                                                }
-                                            ),
-                                            color = pillText,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
+                            SlidingCapsuleTabBar(
+                                tabs = sourceTabs,
+                                selectedIndex = selectedSourceIndex,
+                                onSelectTab = { index ->
+                                    sourceOptions.getOrNull(index)?.let { source ->
+                                        com.example.ui.components.SceneDetailsCardStylePreferences
+                                            .setDominantColorSource(context, source)
                                     }
+                                },
+                                colors = settingsColors,
+                                testTagPrefix = "dominant_source_option",
+                                containerColor = settingsColors.background,
+                                pillColor = if (settingsColors.isLight) settingsColors.cardContainer else settingsColors.buttonContainer,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                                testTagForIndex = { idx, _ ->
+                                    "dominant_source_option_${sourceOptions[idx].id}"
                                 }
-                            }
+                            )
                         }
 
-                        SettingsDivider()
+                        SettingsDivider(colors = settingsColors)
                         SettingsRow(
                             title = stringResource(id = R.string.settings_scene_details_stage_cards_title),
                             subtitle = stringResource(id = R.string.settings_scene_details_stage_cards_subtitle),
@@ -677,7 +597,7 @@ fun SettingsDisplaySceneDetailsPage(
                             modifier = Modifier.testTag("settings_scene_details_stage_cards_row")
                         )
 
-                        SettingsDivider()
+                        SettingsDivider(colors = settingsColors)
                         SettingsRow(
                             title = stringResource(id = R.string.settings_scene_details_keep_card_playing_title),
                             subtitle = stringResource(id = R.string.settings_scene_details_keep_card_playing_subtitle),
@@ -697,41 +617,8 @@ fun SettingsDisplaySceneDetailsPage(
                             },
                             modifier = Modifier.testTag("settings_scene_details_keep_card_playing_row")
                         )
-
-                        SettingsDivider()
-                        SettingsRow(
-                            title = stringResource(id = R.string.settings_scene_details_dominant_play_button_title),
-                            subtitle = stringResource(id = R.string.settings_scene_details_dominant_play_button_subtitle),
-                            trailing = {
-                                AppSwitch(
-                                    checked = dominantPlayButtonEnabled,
-                                    onCheckedChange = { next ->
-                                        com.example.ui.components.SceneDetailsCardStylePreferences
-                                            .setDominantPlayButtonEnabled(context, next)
-                                    },
-                                    modifier = Modifier.testTag("scene_details_dominant_play_button_switch")
-                                )
-                            },
-                            onClick = {
-                                com.example.ui.components.SceneDetailsCardStylePreferences
-                                    .setDominantPlayButtonEnabled(context, !dominantPlayButtonEnabled)
-                            },
-                            modifier = Modifier.testTag("settings_scene_details_dominant_play_button_row")
-                        )
                     }
                 }
-            }
-            val globalAccentCtx = LocalContext.current
-            remember(globalAccentCtx) {
-                com.example.ui.theme.ThemeTintPreferences.hydrate(globalAccentCtx)
-                true
-            }
-            val globalDominantAccent by com.example.ui.theme.ThemeTintPreferences.dominantColorAccentEnabled
-                .collectAsStateWithLifecycle()
-            if (globalDominantAccent) {
-                SettingsFooterCaption(
-                    text = stringResource(id = R.string.dominant_color_accent_scene_note)
-                )
             }
         }
 
@@ -749,37 +636,6 @@ fun SettingsDisplaySceneDetailsPage(
                         )
                     },
                     onClick = { onHighQualityJavPhotosetChange(!highQualityJavPhotoset) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SettingsDisplayKanimePage(
-    showKanimeCatalogIcons: Boolean,
-    onShowKanimeCatalogIconsChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
-    ) {
-        Column {
-            SettingsSectionHeader(text = "Catalogues")
-            GroupedCard {
-                SettingsRow(
-                    title = stringResource(id = R.string.settings_kanime_catalog_icons_title),
-                    subtitle = stringResource(id = R.string.settings_kanime_catalog_icons_subtitle),
-                    trailing = {
-                        AppSwitch(
-                            checked = showKanimeCatalogIcons,
-                            onCheckedChange = onShowKanimeCatalogIconsChange,
-                            modifier = Modifier.testTag("kanime_catalog_icons_switch")
-                        )
-                    },
-                    onClick = { onShowKanimeCatalogIconsChange(!showKanimeCatalogIcons) },
-                    modifier = Modifier.testTag("settings_kanime_catalog_icons_row")
                 )
             }
         }

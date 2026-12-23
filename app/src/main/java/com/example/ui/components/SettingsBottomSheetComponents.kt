@@ -61,13 +61,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -397,8 +393,6 @@ private fun UnifiedAnimatedBottomSheetOverlay(
                 )
 
                 // Sheet surface flush to the bottom edge of the screen with SmoothEaseOut motion
-                val topBorderColor = rememberSettingsColors().sheetTopBorder
-                val topBorderPath = remember { Path() }
                 Surface(
                     color = containerColor,
                     contentColor = contentColor,
@@ -411,39 +405,6 @@ private fun UnifiedAnimatedBottomSheetOverlay(
                             sheetHeightPx = h
                             val p = (transitionProgress.value - (dragOffsetPx / h)).coerceIn(0f, 1f)
                             translationY = if (p >= 0.9995f) 0f else h * (1f - p)
-                        }
-                        .drawWithContent {
-                            drawContent()
-                            val strokePx = 0.75.dp.toPx()
-                            val half = strokePx / 2f
-                            val radiusPx = 28.dp.toPx()
-                                .coerceAtMost(size.width / 2f)
-                                .coerceAtMost(size.height)
-                            topBorderPath.reset()
-                            topBorderPath.moveTo(half, radiusPx)
-                            topBorderPath.arcTo(
-                                rect = Rect(half, half, radiusPx * 2f - half, radiusPx * 2f - half),
-                                startAngleDegrees = 180f,
-                                sweepAngleDegrees = 90f,
-                                forceMoveTo = false
-                            )
-                            topBorderPath.lineTo(size.width - radiusPx, half)
-                            topBorderPath.arcTo(
-                                rect = Rect(
-                                    size.width - radiusPx * 2f + half,
-                                    half,
-                                    size.width - half,
-                                    radiusPx * 2f - half
-                                ),
-                                startAngleDegrees = 270f,
-                                sweepAngleDegrees = 90f,
-                                forceMoveTo = false
-                            )
-                            drawPath(
-                                path = topBorderPath,
-                                color = topBorderColor,
-                                style = Stroke(width = strokePx)
-                            )
                         }
                         .nestedScroll(nestedScrollConnection)
                         .draggable(
