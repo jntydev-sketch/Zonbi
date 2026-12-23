@@ -741,7 +741,7 @@ fun SettingsRow(
     trailing: @Composable (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     minHeight: Dp? = null,
-    verticalPadding: Dp = SettingsTokens.RowVerticalPadding,
+    verticalPadding: Dp? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = rememberSettingsColors()
@@ -754,6 +754,11 @@ fun SettingsRow(
     } else {
         SettingsTokens.RowMinHeightSingle
     }
+    val resolvedVerticalPadding = verticalPadding ?: if (hasSubtitle) {
+        SettingsTokens.RowVerticalPadding
+    } else {
+        6.dp
+    }
 
     val rowModifier = modifier
         .fillMaxWidth()
@@ -761,7 +766,7 @@ fun SettingsRow(
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .padding(
             horizontal = SettingsTokens.RowHorizontalPadding,
-            vertical = verticalPadding
+            vertical = resolvedVerticalPadding
         )
 
     Row(
@@ -944,7 +949,7 @@ fun settingsTransitionSpec(
 fun SettingsSection.title(): String = when (this) {
     SettingsSection.MAIN_MENU -> "Settings"
     SettingsSection.PROFILE -> "Account"
-    SettingsSection.DISPLAY -> "Personalization"
+    SettingsSection.DISPLAY -> "Display"
     SettingsSection.DISPLAY_THEME_COLORS -> "Appearance"
     SettingsSection.DISPLAY_NAVIGATION_MOTION -> "Motion & Chrome"
     SettingsSection.DISPLAY_HOME -> "Home & Cards"
@@ -953,24 +958,24 @@ fun SettingsSection.title(): String = when (this) {
     SettingsSection.DISPLAY_VIDEO_PLAYER -> "Video Player"
     SettingsSection.DISPLAY_DIRECTORY -> "Directory"
     SettingsSection.DISPLAY_KANIME -> "Kanime"
-    SettingsSection.CAPTIONS -> "Subtitles & Translation"
+    SettingsSection.CAPTIONS -> "Captions & Translation"
     SettingsSection.CAPTIONS_SUBTITLES -> "JAV & Video Subtitles"
     SettingsSection.CAPTIONS_DESCRIPTIONS -> "Description Translation"
     SettingsSection.CAPTIONS_MANHWA -> "Manhwa Reader"
-    SettingsSection.PRIVACY -> "Privacy & Security"
+    SettingsSection.PRIVACY -> "Privacy"
     SettingsSection.PRIVACY_APP_LOCK -> "App Passcode Lock"
     SettingsSection.PRIVACY_MEDIA_BLUR -> "Media & Cover Blur"
     SettingsSection.NOTIFICATIONS -> "Notifications"
     SettingsSection.NOTIFICATIONS_PERMISSIONS -> "Alerts & Permissions"
     SettingsSection.NOTIFICATIONS_SOURCES -> "Monitored Sources"
     SettingsSection.NOTIFICATIONS_BATTERY -> "Background & Battery"
-    SettingsSection.INTEGRATIONS -> "Services & Connections"
+    SettingsSection.INTEGRATIONS -> "Integrations"
     SettingsSection.INTEGRATIONS_DEBRID -> "Debrid Services"
     SettingsSection.INTEGRATIONS_METADATA -> "Metadata Providers"
     SettingsSection.INTEGRATIONS_AI -> "AI Services"
     SettingsSection.DATA_BACKUP -> "Backup & Sync"
     SettingsSection.SAMPLE_DATA -> "Sample Dataset"
-    SettingsSection.CATALOGUES_MANAGEMENT -> "Content & Discovery"
+    SettingsSection.CATALOGUES_MANAGEMENT -> "Catalogues Management"
     SettingsSection.CATALOGUES_ORDER -> "Catalogues & Order"
     SettingsSection.CATALOGUES_LOGOS -> "Card Logos"
     SettingsSection.CATALOGUES_FILTERS -> "Filters"
