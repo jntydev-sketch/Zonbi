@@ -25,6 +25,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -139,7 +140,7 @@ internal fun WebNotificationSourcesSection(
                 else -> "Off · $savedOnlyhavenCreatorsCount saved creator${if (savedOnlyhavenCreatorsCount == 1) "" else "s"}"
             }
             SettingsRow(
-                title = "Onlyhaven",
+                title = "Onlyhaven & Pawchive",
                 subtitle = onlyhavenSubtitle,
                 trailing = {
                     AppSwitch(
@@ -170,7 +171,7 @@ private fun ExpandableWebCatalogueNotificationRow(
     onCatalogueToggle: (String, Boolean) -> Unit,
     settingsColors: SettingsColors
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable(testTagPrefix) { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = SettingsMotion.MicroSpringFloat,
@@ -360,7 +361,7 @@ private fun WebNotificationCatalogueSubRow(
     testTagPrefix: String,
     settingsColors: SettingsColors
 ) {
-    val contentAlpha = if (masterEnabled) 1f else 0.62f
+    val contentAlpha = if (masterEnabled) 1f else 0.55f
 
     Row(
         modifier = Modifier
@@ -402,8 +403,9 @@ private fun WebNotificationCatalogueSubRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val badgeLabel = item.badgeType.ifBlank { platformLabel }
                 Text(
-                    text = item.badgeType.ifBlank { platformLabel },
+                    text = if (masterEnabled) badgeLabel else "$badgeLabel · Paused",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = 12.sp,
                         lineHeight = 16.sp
@@ -419,7 +421,7 @@ private fun WebNotificationCatalogueSubRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = Modifier
-                .graphicsLayer { alpha = if (masterEnabled) 1f else 0.68f }
+                .graphicsLayer { alpha = if (masterEnabled) 1f else 0.60f }
                 .testTag("${testTagPrefix}_catalogue_switch_${item.id}")
         )
     }
@@ -440,16 +442,26 @@ private fun WebCatalogueSmallAvatar(
             .background(settingsColors.buttonContainer),
         contentAlignment = Alignment.Center
     ) {
-        if (avatarUrl.isNotBlank()) {
-            val request = remember(context, avatarUrl, avatarSizePx) {
+        val normalizedAvatarUrl = remember(avatarUrl) {
+            val trimmed = avatarUrl.trim()
+            if (trimmed.startsWith("http://", ignoreCase = true)) {
+                "https://" + trimmed.substring(7)
+            } else {
+                trimmed
+            }
+        }
+        if (normalizedAvatarUrl.isNotBlank()) {
+            val request = remember(context, normalizedAvatarUrl, avatarSizePx) {
                 ImageRequest.Builder(context)
-                    .data(avatarUrl)
+                    .data(normalizedAvatarUrl)
                     .size(avatarSizePx, avatarSizePx)
                     .crossfade(false)
                     .build()
             }
             val painter = rememberAsyncImagePainter(model = request)
-            val isLoaded = painter.state is AsyncImagePainter.State.Success
+            val painterState = painter.state
+            val isLoaded = painterState is AsyncImagePainter.State.Success
+            val isError = painterState is AsyncImagePainter.State.Error
             if (!isLoaded) {
                 Text(
                     text = fallbackLetter,
@@ -460,12 +472,14 @@ private fun WebCatalogueSmallAvatar(
                     color = settingsColors.textSecondary
                 )
             }
-            Image(
-                painter = painter,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!isError) {
+                Image(
+                    painter = painter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else {
             Text(
                 text = fallbackLetter,

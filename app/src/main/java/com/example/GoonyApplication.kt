@@ -31,7 +31,6 @@ object AppMemoryGuard {
     fun onMemoryTrim(level: Int) {
         @Suppress("DEPRECATION")
         val constrained = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
-            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         if (constrained) {
             _isMemoryConstrained.value = true
@@ -66,7 +65,7 @@ class GoonyApplication : Application(), ImageLoaderFactory {
             }
             // Yield heavy disk cleanup, WorkManager startup, and download recovery until the initial reveal finishes
             // (with a bounded timeout so headless background worker launches still initialize).
-            com.example.ui.startup.StartupSessionCoordinator.awaitInitialRevealOrTimeout(2_500L)
+            com.example.ui.startup.StartupSessionCoordinator.awaitInitialRevealOrTimeout(4_000L)
             runCatching {
                 // One-time cleanup of legacy pre-v2 Coil cache folder (avoids touching disk on every cold start)
                 val prefs = getSharedPreferences("startup_prefs_v1", Context.MODE_PRIVATE)

@@ -16,6 +16,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,11 +38,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,17 +56,23 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,10 +81,27 @@ import com.example.data.local.entity.SettingsEntity
 import com.example.ui.components.AppMotion
 import com.example.ui.components.UiEngineWarmupSandbox
 import com.example.ui.theme.LocalAccentColor
-import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.LocalVaultPalette
+import com.example.ui.theme.appScreenBackground
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
-private val BrandCobaltGlow = Color(0xFF4F6BFF)
+private object SplashIconBitmapCache {
+    private val cache = ConcurrentHashMap<Long, ImageBitmap>()
+
+    fun key(resId: Int, targetPx: Int, opaqueRgb565: Boolean): Long {
+        return (resId.toLong() shl 20) xor (targetPx.toLong() shl 1) xor (if (opaqueRgb565) 1L else 0L)
+    }
+
+    fun get(resId: Int, targetPx: Int, opaqueRgb565: Boolean): ImageBitmap? =
+        cache[key(resId, targetPx, opaqueRgb565)]
+
+    fun put(resId: Int, targetPx: Int, opaqueRgb565: Boolean, bitmap: ImageBitmap) {
+        if (cache.size > 4) cache.clear()
+        cache[key(resId, targetPx, opaqueRgb565)] = bitmap
+    }
+}
 
 private data class SplashMetrics(
     val iconSize: Dp,
@@ -88,15 +115,10 @@ private data class SplashMetrics(
 )
 
 /**
- * Clean, centered startup screen matching the minimal reference layout:
- * - Centered rounded app icon with a tight, subtle radial halo directly behind it.
- * - Sleek horizontal pill progress bar centered underneath the icon.
- * - Single muted stage status label directly underneath the progress bar.
- *
- * Guarantees:
- * - Immediately visible on Frame 0 (no empty dark/black launch delay).
- * - Preserves `UiEngineWarmupSandbox`, zero-leak passcode gating, warm-start 0ms bypass,
- *   reduced-motion support, and zero recompositions per frame during transitions.
+ * Clean, centered startup screen matching the minimal layout:
+ * - Centered rounded app icon with a dynamic accent-driven radial halo.
+ * - Sleek RTL-aware horizontal pill progress bar centered underneath the icon.
+ * - Accessible stage status label directly underneath the progress bar.
  */
 @Composable
 fun LoadingScreen(
@@ -107,32 +129,45 @@ fun LoadingScreen(
     showSplashVisuals: Boolean = true,
     isReducedMotion: Boolean = false,
     isBlockingInput: Boolean = true,
+    isLightTheme: Boolean? = null,
+    isAmoledTheme: Boolean? = null,
     exitProgressProvider: () -> Float = { 0f },
     onWarmupProgress: (Float, String) -> Unit = { _, _ -> },
     onWarmupComplete: () -> Unit = {}
 ) {
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
-    val bgLuminance = remember(palette.bg) { palette.bg.luminance() }
-    val isLight = bgLuminance > 0.45f
-    val isAmoled = bgLuminance < 0.005f
+    val isLight = isLightTheme ?: remember(palette.bg) { palette.bg.luminance() > 0.45f }
+    val isAmoled = isAmoledTheme ?: remember(palette.bg) { palette.bg.luminance() < 0.005f }
 
+    // Dynamic accent-matched halo in Light, Dark, and Amoled modes (no hardcoded cobalt glow)
     val haloColor = remember(accent, isLight) {
-        lerp(BrandCobaltGlow, if (isLight) accent else Color.White, 0.28f)
+        if (isLight) accent else lerp(accent, Color.White, 0.22f)
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(isBlockingInput) {
+        if (isBlockingInput) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     // Intercept Back only while startup is actively gating content; release immediately as exit starts
     BackHandler(enabled = isBlockingInput) {}
 
     val inputGuardModifier = if (isBlockingInput) {
-        Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val event = awaitPointerEvent()
-                    event.changes.forEach { it.consume() }
+        Modifier
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { true }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
                 }
             }
-        }
     } else {
         Modifier
     }
@@ -179,10 +214,11 @@ fun LoadingScreen(
             }
         }
 
+        val clampedTargetProgress = progress.coerceIn(0.06f, 1f)
         val animatedProgressState = animateFloatAsState(
-            targetValue = progress.coerceIn(0.06f, 1f),
+            targetValue = clampedTargetProgress,
             animationSpec = tween(
-                durationMillis = if (isReducedMotion) 1 else 220,
+                durationMillis = if (isReducedMotion) 1 else 160,
                 easing = AppMotion.SmoothEaseOut
             ),
             label = "splash_progress_fill"
@@ -251,13 +287,13 @@ fun LoadingScreen(
             val targetIconPx = with(density) { metrics.iconSize.roundToPx() }
             val exitShiftPx = with(density) { 8.dp.toPx() }
 
-            val fullIconBitmap = rememberDownsampledIconBitmap(
+            val fullIconBitmap = rememberDownsampledIconBitmapAsync(
                 resId = R.drawable.ic_app_icon_full,
                 targetPx = targetIconPx,
                 opaqueRgb565 = false
             )
 
-            // Centered cluster: rounded app icon with tight soft halo + progress bar + stage label
+            // Centered cluster: rounded app icon with accent halo + RTL-aware progress bar + stage label
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
@@ -309,18 +345,11 @@ fun LoadingScreen(
                             )
                         }
                         .clip(iconShape)
-                        .background(BrandCobaltGlow)
+                        .background(palette.cardBg)
                 ) {
                     if (fullIconBitmap != null) {
                         Image(
                             bitmap = fullIconBitmap,
-                            contentDescription = stringResource(R.string.loading_logo_content_description),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_app_icon_full),
                             contentDescription = stringResource(R.string.loading_logo_content_description),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -335,13 +364,25 @@ fun LoadingScreen(
                         .width(metrics.progressWidth)
                         .height(metrics.progressHeight)
                         .clip(CircleShape)
+                        .semantics {
+                            progressBarRangeInfo = ProgressBarRangeInfo(
+                                current = clampedTargetProgress,
+                                range = 0f..1f
+                            )
+                        }
                         .testTag("loading_progress_bar")
                 ) {
                     val radius = CornerRadius(size.height / 2f, size.height / 2f)
                     drawRoundRect(color = trackColor, cornerRadius = radius)
                     val fillW = (size.width * animatedProgressState.value).coerceIn(size.height, size.width)
+                    val topLeftX = if (layoutDirection == LayoutDirection.Rtl) {
+                        size.width - fillW
+                    } else {
+                        0f
+                    }
                     drawRoundRect(
                         color = accent,
+                        topLeft = Offset(topLeftX, 0f),
                         size = Size(fillW, size.height),
                         cornerRadius = radius
                     )
@@ -352,8 +393,8 @@ fun LoadingScreen(
                 AnimatedContent(
                     targetState = resolvedStageText,
                     transitionSpec = {
-                        fadeIn(tween(if (isReducedMotion) 1 else 160)) togetherWith
-                            fadeOut(tween(if (isReducedMotion) 1 else 120))
+                        fadeIn(tween(if (isReducedMotion) 1 else 140)) togetherWith
+                            fadeOut(tween(if (isReducedMotion) 1 else 100))
                     },
                     label = "loading_stage_label_transition"
                 ) { labelText ->
@@ -367,10 +408,11 @@ fun LoadingScreen(
                         ),
                         color = palette.textSecondary,
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .testTag("loading_stage_label")
                     )
                 }
@@ -380,34 +422,45 @@ fun LoadingScreen(
 }
 
 /**
- * Decodes a `drawable-nodpi` bitmap downsampled to the smallest power-of-two factor covering
- * [targetPx], avoiding multi-megabyte full-resolution allocations during splash.
+ * Decodes a `drawable-nodpi` bitmap off the main thread on [Dispatchers.IO] and caches it
+ * in-memory by resource id and target pixel size to avoid Frame 0 main-thread stalls.
  */
 @Composable
-private fun rememberDownsampledIconBitmap(
+private fun rememberDownsampledIconBitmapAsync(
     @DrawableRes resId: Int,
     targetPx: Int,
     opaqueRgb565: Boolean
 ): ImageBitmap? {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val safeTarget = targetPx.coerceIn(64, 512)
-    return remember(resId, safeTarget, opaqueRgb565) {
-        runCatching {
-            val resources = context.resources
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeResource(resources, resId, bounds)
-            val srcMin = minOf(bounds.outWidth, bounds.outHeight)
-            if (srcMin <= 0) return@runCatching null
-            var sampleSize = 1
-            while ((srcMin / (sampleSize * 2)) >= safeTarget) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = if (opaqueRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-                inScaled = false
-            }
-            BitmapFactory.decodeResource(resources, resId, decodeOpts)?.asImageBitmap()
-        }.getOrNull()
+    val cached = remember(resId, safeTarget, opaqueRgb565) {
+        SplashIconBitmapCache.get(resId, safeTarget, opaqueRgb565)
     }
+    val bitmap by produceState(initialValue = cached, resId, safeTarget, opaqueRgb565) {
+        if (value != null) return@produceState
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                val resources = context.resources
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeResource(resources, resId, bounds)
+                val srcMin = minOf(bounds.outWidth, bounds.outHeight)
+                if (srcMin <= 0) return@runCatching null
+                var sampleSize = 1
+                while ((srcMin / (sampleSize * 2)) >= safeTarget) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = if (opaqueRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+                    inScaled = false
+                }
+                BitmapFactory.decodeResource(resources, resId, decodeOpts)?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (decoded != null) {
+            SplashIconBitmapCache.put(resId, safeTarget, opaqueRgb565, decoded)
+            value = decoded
+        }
+    }
+    return bitmap
 }

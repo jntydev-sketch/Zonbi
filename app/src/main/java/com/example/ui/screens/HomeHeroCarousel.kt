@@ -115,6 +115,7 @@ import com.example.ui.components.HeroWipeSlideEasing
 import com.example.ui.components.SettingsTokens
 import com.example.ui.components.heroOffsetOf
 import com.example.ui.components.heroPageTextDrift
+import com.example.ui.components.isAppLightTheme
 import com.example.ui.components.rememberSceneCoverRevealState
 import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
@@ -237,19 +238,11 @@ private fun HeroFrameContainer(
 private fun HomeHeroSkeletonContent(
     phaseProvider: () -> Float
 ) {
-    val themeBg = MaterialTheme.colorScheme.background
-    val isLightTheme = themeBg.luminance() > 0.5f
+    val palette = LocalVaultPalette.current
+    val isLightTheme = isAppLightTheme()
     val (baseColor, highlightColor) = rememberHomeShimmerColors()
-    val overlayBase = if (isLightTheme) {
-        Color.Black.copy(alpha = 0.12f)
-    } else {
-        Color.White.copy(alpha = 0.16f)
-    }
-    val overlayHighlight = if (isLightTheme) {
-        Color.Black.copy(alpha = 0.22f)
-    } else {
-        Color.White.copy(alpha = 0.30f)
-    }
+    val overlayBase = palette.textPrimary.copy(alpha = if (isLightTheme) 0.12f else 0.16f)
+    val overlayHighlight = palette.textPrimary.copy(alpha = if (isLightTheme) 0.22f else 0.30f)
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
@@ -300,9 +293,8 @@ private fun HomeHeroErrorContent(
 ) {
     val palette = LocalVaultPalette.current
     val haptic = LocalHapticFeedback.current
-    val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val retryBg = if (isLight) Color(0xFF1C1C1E) else Color.White
-    val retryFg = if (isLight) Color.White else Color(0xFF111214)
+    val retryBg = palette.textPrimary
+    val retryFg = palette.bg
 
     Column(
         modifier = Modifier
@@ -399,20 +391,17 @@ private fun HomeHeroPagerContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    key(useInfiniteLoop) {
-        val virtualCount = if (useInfiniteLoop) Int.MAX_VALUE else 1
-        val initialPage = remember(slideCount, useInfiniteLoop) {
-            if (useInfiniteLoop) {
-                val midpoint = Int.MAX_VALUE / 2
-                midpoint - (midpoint % slideCount)
-            } else {
-                0
-            }
-        }
-        val pagerState = rememberPagerState(
-            initialPage = initialPage,
-            pageCount = { virtualCount }
-        )
+    // Keep HorizontalPager mounted across 1 <-> 2+ slide count updates to avoid dropping state/blur cache.
+    val virtualCount = Int.MAX_VALUE
+    val initialPage = remember {
+        val midpoint = Int.MAX_VALUE / 2
+        midpoint - (midpoint % slideCount.coerceAtLeast(1))
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialPage,
+        pageCount = { virtualCount }
+    )
+    run {
         val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
         val isPressed by pagerState.interactionSource.collectIsPressedAsState()
         val activeIndex by remember(pagerState, slideCount) {
@@ -671,8 +660,8 @@ private fun HeroSlidePage(
     }
     val effectiveCoverKey = remember(effectiveCoverData, localCoverFile?.lastModified()) {
         when (effectiveCoverData) {
-            is java.io.File -> "hero_file:${effectiveCoverData.absolutePath}:${effectiveCoverData.lastModified()}"
-            is String -> "hero_url:$effectiveCoverData"
+            is java.io.File -> "file:${effectiveCoverData.absolutePath}:${effectiveCoverData.lastModified()}"
+            is String -> effectiveCoverData
             else -> ""
         }
     }
@@ -691,7 +680,7 @@ private fun HeroSlidePage(
                 effectivePornhubRefresh(scene)
             }
         } else if (isPornhubCard && resolvedHdPornhubCover == null && effectivePornhubRefresh != null && !triggeredRefresh) {
-            delay(120L)
+            delay(200L)
             triggeredRefresh = true
             effectivePornhubRefresh(scene)
         }
@@ -1076,7 +1065,10 @@ private fun HeroStudioLogo(
                 }
             }
         )
-    } else if (fallbackLabel.isNotBlank()) {
+    } else if (
+        fallbackLabel.isNotBlank() &&
+        (activeModel == null || activeFailed || painterState is AsyncImagePainter.State.Error)
+    ) {
         Text(
             text = fallbackLabel.uppercase(),
             color = Color.White,

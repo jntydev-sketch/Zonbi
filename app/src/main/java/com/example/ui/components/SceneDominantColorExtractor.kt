@@ -24,6 +24,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
 import com.example.ui.theme.VaultPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -32,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -80,7 +82,6 @@ object SceneDetailsCardStylePreferences {
     private const val KEY_STAGE_CARDS_ENABLED = "scene_details_stage_cards_style"
     private const val KEY_DOMINANT_COLOR_SOURCE = "scene_details_dominant_color_source"
     private const val KEY_KEEP_STAGE_CARD_PLAYING = "scene_details_keep_stage_card_playing"
-    private const val KEY_DOMINANT_PLAY_BUTTON = "scene_details_dominant_play_button"
     private const val KEY_HIDE_PLAY_BUTTON = "scene_details_hide_play_button"
 
     private val _stageCardsEnabled = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -92,9 +93,6 @@ object SceneDetailsCardStylePreferences {
     private val _keepStageCardWhilePlaying = kotlinx.coroutines.flow.MutableStateFlow(false)
     val keepStageCardWhilePlaying: kotlinx.coroutines.flow.StateFlow<Boolean> = _keepStageCardWhilePlaying
 
-    private val _dominantPlayButtonEnabled = kotlinx.coroutines.flow.MutableStateFlow(true)
-    val dominantPlayButtonEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = _dominantPlayButtonEnabled
-
     private val _hidePlayButton = kotlinx.coroutines.flow.MutableStateFlow(false)
     val hidePlayButton: kotlinx.coroutines.flow.StateFlow<Boolean> = _hidePlayButton
 
@@ -103,16 +101,18 @@ object SceneDetailsCardStylePreferences {
 
     fun hydrate(context: Context) {
         if (hydrated) return
-        hydrated = true
-        runCatching {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            _stageCardsEnabled.value = prefs.getBoolean(KEY_STAGE_CARDS_ENABLED, false)
-            _dominantColorSource.value = DominantColorSource.fromId(
-                prefs.getString(KEY_DOMINANT_COLOR_SOURCE, null)
-            )
-            _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
-            _dominantPlayButtonEnabled.value = prefs.getBoolean(KEY_DOMINANT_PLAY_BUTTON, true)
-            _hidePlayButton.value = prefs.getBoolean(KEY_HIDE_PLAY_BUTTON, false)
+        synchronized(this) {
+            if (hydrated) return
+            runCatching {
+                val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                _stageCardsEnabled.value = prefs.getBoolean(KEY_STAGE_CARDS_ENABLED, false)
+                _dominantColorSource.value = DominantColorSource.fromId(
+                    prefs.getString(KEY_DOMINANT_COLOR_SOURCE, null)
+                )
+                _keepStageCardWhilePlaying.value = prefs.getBoolean(KEY_KEEP_STAGE_CARD_PLAYING, false)
+                _hidePlayButton.value = prefs.getBoolean(KEY_HIDE_PLAY_BUTTON, false)
+                hydrated = true
+            }
         }
     }
 
@@ -145,17 +145,6 @@ object SceneDetailsCardStylePreferences {
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_KEEP_STAGE_CARD_PLAYING, enabled)
-                .apply()
-        }
-    }
-
-    fun setDominantPlayButtonEnabled(context: Context, enabled: Boolean) {
-        _dominantPlayButtonEnabled.value = enabled
-        hydrated = true
-        runCatching {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_DOMINANT_PLAY_BUTTON, enabled)
                 .apply()
         }
     }
@@ -246,8 +235,18 @@ object SceneDominantColorExtractor {
     private const val VAL_BINS = 3
     private const val BUCKET_COUNT = HUE_BINS * SAT_BINS * VAL_BINS
 
+    private const val FAILED_URL_TTL_MS = 5 * 60 * 1000L
+    private const val MAX_FAILED_CACHE_SIZE = 128
+
+    private class InFlightExtraction(
+        val deferred: Deferred<Int?>
+    ) {
+        val refCount = AtomicInteger(0)
+    }
+
     private val rawColorCache = LruCache<String, Int>(128)
-    private val inFlightTasks = ConcurrentHashMap<String, Deferred<Int?>>()
+    private val failedUrlTimestamps = ConcurrentHashMap<String, Long>()
+    private val inFlightTasks = ConcurrentHashMap<String, InFlightExtraction>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun getCachedColor(url: String): Color? {
@@ -258,6 +257,28 @@ object SceneDominantColorExtractor {
 
     fun clearMemoryCache() {
         rawColorCache.evictAll()
+        failedUrlTimestamps.clear()
+    }
+
+    private fun isRecentlyFailed(url: String): Boolean {
+        val ts = failedUrlTimestamps[url] ?: return false
+        return if (System.currentTimeMillis() - ts < FAILED_URL_TTL_MS) {
+            true
+        } else {
+            failedUrlTimestamps.remove(url, ts)
+            false
+        }
+    }
+
+    private fun recordFailedUrl(url: String) {
+        if (failedUrlTimestamps.size >= MAX_FAILED_CACHE_SIZE) {
+            val now = System.currentTimeMillis()
+            failedUrlTimestamps.entries.removeIf { now - it.value >= FAILED_URL_TTL_MS }
+            if (failedUrlTimestamps.size >= MAX_FAILED_CACHE_SIZE) {
+                failedUrlTimestamps.clear()
+            }
+        }
+        failedUrlTimestamps[url] = System.currentTimeMillis()
     }
 
     suspend fun extractColorFromUrl(
@@ -273,6 +294,7 @@ object SceneDominantColorExtractor {
 
         for (url in candidates) {
             rawColorCache.get(url)?.let { return Color(it) }
+            if (isRecentlyFailed(url)) continue
             val result = extractSingleUrl(context.applicationContext, url)
             if (result != null) {
                 return Color(result)
@@ -283,46 +305,83 @@ object SceneDominantColorExtractor {
 
     private suspend fun extractSingleUrl(appContext: Context, url: String): Int? {
         rawColorCache.get(url)?.let { return it }
-        val deferred = inFlightTasks.computeIfAbsent(url) {
-            scope.async(start = CoroutineStart.LAZY) {
-                try {
-                    val request = ImageRequest.Builder(appContext)
-                        .data(url)
-                        .size(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
-                        .precision(Precision.INEXACT)
-                        .allowHardware(false)
-                        .allowRgb565(false)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .build()
+        if (isRecentlyFailed(url)) return null
 
-                    val result = appContext.imageLoader.execute(request)
-                    if (result is SuccessResult) {
-                        val drawable = result.drawable
-                        val bitmap = runCatching {
-                            drawable.toBitmap(
-                                width = drawable.intrinsicWidth.coerceIn(1, SAMPLE_SIZE_PX),
-                                height = drawable.intrinsicHeight.coerceIn(1, SAMPLE_SIZE_PX),
-                                config = Bitmap.Config.ARGB_8888
-                            )
-                        }.getOrNull() ?: return@async null
-                        val extracted = extractDominantColorFromBitmap(bitmap)
-                        if (extracted != null) {
-                            rawColorCache.put(url, extracted)
+        val task = inFlightTasks.compute(url) { _, existing ->
+            if (existing != null && existing.deferred.isActive) {
+                existing.refCount.incrementAndGet()
+                existing
+            } else {
+                val created = InFlightExtraction(
+                    scope.async(start = CoroutineStart.LAZY) {
+                        try {
+                            val request = ImageRequest.Builder(appContext)
+                                .data(url)
+                                .size(SAMPLE_SIZE_PX, SAMPLE_SIZE_PX)
+                                .precision(Precision.INEXACT)
+                                .allowHardware(false)
+                                .allowRgb565(false)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+
+                            val result = appContext.imageLoader.execute(request)
+                            if (result is SuccessResult) {
+                                val drawable = result.drawable
+                                val bitmap = runCatching {
+                                    drawable.toBitmap(
+                                        width = drawable.intrinsicWidth.coerceIn(1, SAMPLE_SIZE_PX),
+                                        height = drawable.intrinsicHeight.coerceIn(1, SAMPLE_SIZE_PX),
+                                        config = Bitmap.Config.ARGB_8888
+                                    )
+                                }.getOrNull()
+                                val extracted = bitmap?.let { extractDominantColorFromBitmap(it) }
+                                if (extracted != null) {
+                                    rawColorCache.put(url, extracted)
+                                    failedUrlTimestamps.remove(url)
+                                    extracted
+                                } else {
+                                    recordFailedUrl(url)
+                                    null
+                                }
+                            } else {
+                                recordFailedUrl(url)
+                                null
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            recordFailedUrl(url)
+                            null
+                        } finally {
+                            inFlightTasks.remove(url)
                         }
-                        extracted
-                    } else {
-                        null
                     }
-                } catch (_: Throwable) {
-                    null
-                } finally {
-                    inFlightTasks.remove(url)
+                )
+                created.refCount.incrementAndGet()
+                created
+            }
+        } ?: return null
+
+        task.deferred.start()
+        var released = false
+        return try {
+            withContext(Dispatchers.IO) { task.deferred.await() }
+        } catch (ce: CancellationException) {
+            if (!released) {
+                released = true
+                if (task.refCount.decrementAndGet() <= 0) {
+                    task.deferred.cancel()
+                    inFlightTasks.remove(url, task)
                 }
             }
+            throw ce
+        } finally {
+            if (!released) {
+                released = true
+                task.refCount.decrementAndGet()
+            }
         }
-        deferred.start()
-        return withContext(Dispatchers.IO) { deferred.await() }
     }
 
     /**
@@ -441,7 +500,7 @@ object SceneDominantColorExtractor {
         rawColor: Color,
         themePalette: VaultPalette
     ): SceneDominantPalette {
-        val isLight = themePalette.name.equals("light", ignoreCase = true)
+        val isLight = themePalette.bg.luminance() > 0.5f
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(rawColor.toArgb(), hsv)
         val hue = hsv[0]
@@ -568,6 +627,10 @@ fun rememberSceneDominantPalette(
                 onPlayButtonColor = Color.White
             )
         }
+    }
+
+    if (!enabled) {
+        return target
     }
 
     val colorSpec = remember {

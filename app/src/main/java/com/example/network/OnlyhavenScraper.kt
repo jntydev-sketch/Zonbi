@@ -15,6 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class OnlyhavenCreator(
     val id: String,
@@ -124,8 +125,10 @@ data class OnlyhavenGlobalPost(
     val attachmentCount: Int get() = mediaItem.totalAttachmentsCount
 
     fun toCreator(): OnlyhavenCreator {
-        val safeService = creatorService.ifBlank { "onlyfans" }
+        val safeService = creatorService.trim().ifBlank { "onlyfans" }
         val safeName = creatorName.ifBlank { creatorDisplayName.ifBlank { creatorId } }
+        val normalizedAvatar = OnlyhavenScraper.normalizeMediaUrl(creatorAvatarUrl)
+        val versionSuffix = normalizedAvatar.substringAfter("?v=", "").takeIf { it.isNotEmpty() }?.let { "?v=$it" }.orEmpty()
         return OnlyhavenCreator(
             id = creatorId,
             name = safeName,
@@ -134,9 +137,9 @@ data class OnlyhavenGlobalPost(
             profileUrl = creatorProfileUrl.ifBlank {
                 if (creatorId.isNotBlank()) "https://cum.st/creators/$safeService/$creatorId?display=collages" else ""
             },
-            avatarUrl = creatorAvatarUrl,
+            avatarUrl = normalizedAvatar,
             headerUrl = if (creatorId.isNotBlank()) {
-                "https://img.cum.st/creator/$safeService/$creatorId/header.webp"
+                "https://img.cum.st/creator/$safeService/$creatorId/header.webp$versionSuffix"
             } else ""
         )
     }
@@ -166,9 +169,19 @@ object OnlyhavenScraper {
         ttlMs = 5L * 60L * 1000L
     )
 
-    private val inFlightCreators = ConcurrentHashMap<String, Deferred<List<OnlyhavenCreator>>>()
-    private val inFlightPosts = ConcurrentHashMap<String, Deferred<List<OnlyhavenGlobalPost>>>()
-    private val inFlightCreatorMedia = ConcurrentHashMap<String, Deferred<List<OnlyhavenMediaItem>>>()
+    private class InFlightRequest<T>(
+        val deferred: Deferred<T>,
+        val waiters: AtomicInteger = AtomicInteger(0)
+    )
+
+    private val postsPageCache = BoundedTtlCache<String, Pair<List<OnlyhavenGlobalPost>, Boolean>>(
+        maxEntries = 32,
+        ttlMs = 3L * 60L * 1000L
+    )
+
+    private val inFlightCreators = ConcurrentHashMap<String, InFlightRequest<List<OnlyhavenCreator>>>()
+    private val inFlightPosts = ConcurrentHashMap<String, InFlightRequest<Pair<List<OnlyhavenGlobalPost>, Boolean>>>()
+    private val inFlightCreatorMedia = ConcurrentHashMap<String, InFlightRequest<List<OnlyhavenMediaItem>>>()
 
     private val isoDateFormatters: ThreadLocal<List<SimpleDateFormat>> = ThreadLocal.withInitial {
         listOf(
@@ -193,31 +206,62 @@ object OnlyhavenScraper {
     fun clearMemoryCache() {
         creatorsCache.clear()
         postsCache.clear()
+        postsPageCache.clear()
         creatorMediaCache.clear()
     }
 
     private suspend fun <T> coalesceInFlight(
-        map: ConcurrentHashMap<String, Deferred<T>>,
+        map: ConcurrentHashMap<String, InFlightRequest<T>>,
         key: String,
         block: suspend () -> T
     ): T {
-        val existing = map[key]
-        if (existing != null && existing.isActive) {
-            return existing.await()
+        while (true) {
+            val existing = map[key]
+            if (existing != null && existing.deferred.isActive) {
+                existing.waiters.incrementAndGet()
+                return try {
+                    existing.deferred.await()
+                } catch (ce: CancellationException) {
+                    if (existing.waiters.decrementAndGet() <= 0) {
+                        if (map.remove(key, existing)) {
+                            existing.deferred.cancel()
+                        }
+                    }
+                    throw ce
+                } finally {
+                    if (existing.waiters.get() > 0) {
+                        existing.waiters.decrementAndGet()
+                    }
+                }
+            }
+            val deferred = scraperScope.async { block() }
+            val created = InFlightRequest(deferred, AtomicInteger(1))
+            val prev = map.putIfAbsent(key, created)
+            if (prev != null && prev.deferred.isActive) {
+                deferred.cancel()
+                continue
+            }
+            if (prev != null) {
+                map.replace(key, prev, created)
+            }
+            deferred.invokeOnCompletion {
+                map.remove(key, created)
+            }
+            return try {
+                deferred.await()
+            } catch (ce: CancellationException) {
+                if (created.waiters.decrementAndGet() <= 0) {
+                    if (map.remove(key, created)) {
+                        deferred.cancel()
+                    }
+                }
+                throw ce
+            } finally {
+                if (created.waiters.get() > 0) {
+                    created.waiters.decrementAndGet()
+                }
+            }
         }
-        val deferred = scraperScope.async { block() }
-        val prev = map.putIfAbsent(key, deferred)
-        if (prev != null && prev.isActive) {
-            deferred.cancel()
-            return prev.await()
-        }
-        if (prev != null) {
-            map[key] = deferred
-        }
-        deferred.invokeOnCompletion {
-            map.remove(key, deferred)
-        }
-        return deferred.await()
     }
 
     fun normalizeMediaUrl(url: String): String {
@@ -249,11 +293,11 @@ object OnlyhavenScraper {
         val urlBuilder = StringBuilder(API_BASE)
         urlBuilder.append("?o=").append(offset)
         urlBuilder.append("&n=").append(limit)
-        val cleanGender = gender.trim().lowercase()
+        val cleanGender = gender.trim().lowercase(Locale.US)
         if (cleanGender.isNotEmpty() && cleanGender != "all") {
             urlBuilder.append("&gender=").append(URLEncoder.encode(cleanGender, "UTF-8"))
         }
-        val cleanService = service.trim().lowercase()
+        val cleanService = service.trim().lowercase(Locale.US)
         if (cleanService.isNotEmpty() && cleanService != "all") {
             urlBuilder.append("&service=").append(URLEncoder.encode(cleanService, "UTF-8"))
         }
@@ -283,15 +327,15 @@ object OnlyhavenScraper {
         urlBuilder.append("&compact=1")
         val cleanSort = sort.trim().ifEmpty { OnlyhavenCreatorPostSortMode.MOST_RECENT.apiValue }
         urlBuilder.append("&sort=").append(URLEncoder.encode(cleanSort, "UTF-8"))
-        val cleanService = service.trim().lowercase()
+        val cleanService = service.trim().lowercase(Locale.US)
         if (cleanService.isNotEmpty() && cleanService != "all") {
             urlBuilder.append("&service=").append(URLEncoder.encode(cleanService, "UTF-8"))
         }
-        val cleanGender = gender.trim().lowercase()
+        val cleanGender = gender.trim().lowercase(Locale.US)
         if (cleanGender.isNotEmpty() && cleanGender != "all") {
             urlBuilder.append("&gender=").append(URLEncoder.encode(cleanGender, "UTF-8"))
         }
-        val cleanMedia = media.trim().lowercase()
+        val cleanMedia = media.trim().lowercase(Locale.US)
         if (cleanMedia.isNotEmpty() && cleanMedia != "all") {
             urlBuilder.append("&media=").append(URLEncoder.encode(cleanMedia, "UTF-8"))
         }
@@ -301,6 +345,9 @@ object OnlyhavenScraper {
         return urlBuilder.toString()
     }
 
+    private fun encodePathSegment(raw: String): String =
+        URLEncoder.encode(raw, "UTF-8").replace("+", "%20")
+
     internal fun buildCreatorPostsUrl(
         service: String,
         creatorId: String,
@@ -309,10 +356,12 @@ object OnlyhavenScraper {
         sort: String = OnlyhavenCreatorPostSortMode.MOST_RECENT.apiValue
     ): String {
         val offset = (page - 1).coerceAtLeast(0) * limit
-        val cleanService = service.trim().lowercase().ifEmpty { "onlyfans" }
+        val cleanService = service.trim().lowercase(Locale.US).ifEmpty { "onlyfans" }
         val cleanId = creatorId.trim()
         val cleanSort = sort.trim().ifEmpty { OnlyhavenCreatorPostSortMode.MOST_RECENT.apiValue }
-        return "$WEB_BASE/api/v1/$cleanService/user/$cleanId/posts?o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
+        val encodedService = encodePathSegment(cleanService)
+        val encodedId = encodePathSegment(cleanId)
+        return "$WEB_BASE/api/v1/$encodedService/user/$encodedId/posts?o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
     }
 
     suspend fun getCreators(
@@ -347,10 +396,13 @@ object OnlyhavenScraper {
             )
 
             val jsonStr = NetworkClient.getHtml(requestUrl, headers)
-            if (jsonStr.isBlank()) return@coalesceInFlight emptyList()
+            if (jsonStr.isBlank()) {
+                throw IllegalStateException("Empty response from Onlyhaven server")
+            }
 
             val jsonObject = JSONObject(jsonStr)
-            val creatorsArray = jsonObject.optJSONArray("creators") ?: return@coalesceInFlight emptyList()
+            val creatorsArray = jsonObject.optJSONArray("creators")
+                ?: throw IllegalStateException("Unexpected response from Onlyhaven server")
             val creators = ArrayList<OnlyhavenCreator>(creatorsArray.length())
 
             for (i in 0 until creatorsArray.length()) {
@@ -415,6 +467,30 @@ object OnlyhavenScraper {
         gender: String = DEFAULT_GENDER,
         media: String = ""
     ): List<OnlyhavenGlobalPost> {
+        return getGlobalPostsPage(
+            page = page,
+            limit = limit,
+            query = query,
+            sort = sort,
+            service = service,
+            gender = gender,
+            media = media
+        ).first
+    }
+
+    /**
+     * Returns `(filteredPosts, hasRawServerItems)` so callers can keep paginating
+     * when client-side media refinement filters out every item in a non-empty server page.
+     */
+    suspend fun getGlobalPostsPage(
+        page: Int = 1,
+        limit: Int = 40,
+        query: String = "",
+        sort: String = OnlyhavenCreatorPostSortMode.MOST_RECENT.apiValue,
+        service: String = "",
+        gender: String = DEFAULT_GENDER,
+        media: String = ""
+    ): Pair<List<OnlyhavenGlobalPost>, Boolean> {
         val requestUrl = buildPostsUrl(
             page = page,
             limit = limit,
@@ -424,10 +500,10 @@ object OnlyhavenScraper {
             gender = gender,
             media = media
         )
-        postsCache.get(requestUrl)?.let { return it }
+        postsPageCache.get(requestUrl)?.let { return it }
 
         return coalesceInFlight(inFlightPosts, requestUrl) {
-            postsCache.get(requestUrl)?.let { return@coalesceInFlight it }
+            postsPageCache.get(requestUrl)?.let { return@coalesceInFlight it }
 
             Log.d(TAG, "Fetching Onlyhaven global posts API: $requestUrl")
             val headers = mapOf(
@@ -435,11 +511,15 @@ object OnlyhavenScraper {
                 "Referer" to "$WEB_BASE/posts"
             )
             val jsonStr = NetworkClient.getHtml(requestUrl, headers)
-            if (jsonStr.isBlank()) return@coalesceInFlight emptyList()
+            if (jsonStr.isBlank()) {
+                throw IllegalStateException("Empty response from Onlyhaven server")
+            }
 
             val jsonObject = JSONObject(jsonStr)
-            val postsArray = jsonObject.optJSONArray("posts") ?: return@coalesceInFlight emptyList()
-            val cleanMedia = media.trim().lowercase()
+            val postsArray = jsonObject.optJSONArray("posts")
+                ?: throw IllegalStateException("Unexpected response from Onlyhaven server")
+            val hasRawItems = postsArray.length() > 0
+            val cleanMedia = media.trim().lowercase(Locale.US)
             val results = ArrayList<OnlyhavenGlobalPost>(postsArray.length())
 
             for (i in 0 until postsArray.length()) {
@@ -477,10 +557,12 @@ object OnlyhavenScraper {
                     results.add(matched)
                 }
             }
+            val pageResult = results to hasRawItems
             if (results.isNotEmpty()) {
                 postsCache.put(requestUrl, results)
+                postsPageCache.put(requestUrl, pageResult)
             }
-            results
+            pageResult
         }
     }
 
@@ -548,11 +630,11 @@ object OnlyhavenScraper {
             )
         }
         val offset = (page - 1).coerceAtLeast(0) * limit
-        val cleanService = service.trim().lowercase().ifEmpty { "onlyfans" }
+        val cleanService = service.trim().lowercase(Locale.US).ifEmpty { "onlyfans" }
         val cleanId = creatorId.trim()
         val cleanName = creatorName.trim()
         val cleanSort = sort.trim().ifEmpty { OnlyhavenCreatorPostSortMode.MOST_RECENT.apiValue }
-        val cacheKey = "$cleanService|$cleanId|${cleanName.lowercase()}|$page|$limit|$cleanSort"
+        val cacheKey = "$cleanService|$cleanId|${cleanName.lowercase(Locale.US)}|$page|$limit|$cleanSort"
 
         creatorMediaCache.get(cacheKey)?.let { return it }
 
@@ -576,6 +658,7 @@ object OnlyhavenScraper {
 
             var directError: Exception? = null
             var jsonStr = ""
+            var usedFallbackSearch = false
 
             if (directUrl != null) {
                 Log.d(TAG, "Fetching creator posts by ID: $directUrl")
@@ -590,7 +673,11 @@ object OnlyhavenScraper {
             }
 
             if (jsonStr.isBlank() && directError != null && cleanName.isNotEmpty()) {
-                val searchUrl = "$POSTS_API?q=${URLEncoder.encode(cleanName, "UTF-8")}&o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
+                usedFallbackSearch = true
+                val serviceParam = if (cleanService.isNotEmpty() && cleanService != "all") {
+                    "&service=${URLEncoder.encode(cleanService, "UTF-8")}"
+                } else ""
+                val searchUrl = "$POSTS_API?q=${URLEncoder.encode(cleanName, "UTF-8")}$serviceParam&o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
                 Log.d(TAG, "Fetching creator posts fallback: $searchUrl")
                 jsonStr = try {
                     NetworkClient.getHtml(searchUrl, headers)
@@ -601,19 +688,51 @@ object OnlyhavenScraper {
             } else if (jsonStr.isBlank() && directError != null) {
                 throw directError
             } else if (directUrl == null && cleanName.isNotEmpty()) {
-                val searchUrl = "$POSTS_API?q=${URLEncoder.encode(cleanName, "UTF-8")}&o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
+                usedFallbackSearch = true
+                val serviceParam = if (cleanService.isNotEmpty() && cleanService != "all") {
+                    "&service=${URLEncoder.encode(cleanService, "UTF-8")}"
+                } else ""
+                val searchUrl = "$POSTS_API?q=${URLEncoder.encode(cleanName, "UTF-8")}$serviceParam&o=$offset&n=$limit&compact=1&sort=${URLEncoder.encode(cleanSort, "UTF-8")}"
                 Log.d(TAG, "Fetching creator posts by name: $searchUrl")
                 jsonStr = NetworkClient.getHtml(searchUrl, headers)
             }
 
-            if (jsonStr.isBlank()) return@coalesceInFlight emptyList()
+            if (jsonStr.isBlank()) {
+                throw IllegalStateException("Empty response from Onlyhaven server")
+            }
 
             val jsonObject = JSONObject(jsonStr)
-            val postsArray = jsonObject.optJSONArray("posts") ?: return@coalesceInFlight emptyList()
+            val postsArray = jsonObject.optJSONArray("posts")
+                ?: throw IllegalStateException("Unexpected response from Onlyhaven server")
             val items = ArrayList<OnlyhavenMediaItem>(postsArray.length())
 
             for (i in 0 until postsArray.length()) {
                 val post = postsArray.optJSONObject(i) ?: continue
+                if (usedFallbackSearch) {
+                    val creatorObj = post.optJSONObject("creator")
+                    val postService = (creatorObj.optCleanString("service").ifBlank {
+                        post.optCleanString("service").ifBlank { post.optCleanString("creatorService") }
+                    }).trim().lowercase(Locale.US)
+                    if (postService.isNotEmpty() && cleanService.isNotEmpty() && postService != cleanService) {
+                        continue
+                    }
+                    val postCreatorId = (creatorObj.optCleanString("id").ifBlank {
+                        post.optCleanString("creatorId").ifBlank {
+                            post.optCleanString("creator_id").ifBlank { post.optCleanString("user") }
+                        }
+                    }).trim()
+                    val postCreatorName = (creatorObj.optCleanString("name").ifBlank {
+                        post.optCleanString("creatorName").ifBlank {
+                            post.optCleanString("creator_name").ifBlank { post.optCleanString("username") }
+                        }
+                    }).trim()
+                    val matchesId = cleanId.isNotEmpty() && postCreatorId.equals(cleanId, ignoreCase = true)
+                    val matchesExactName = cleanId.isEmpty() && cleanName.isNotEmpty() &&
+                        postCreatorName.equals(cleanName, ignoreCase = true)
+                    if (!matchesId && !matchesExactName) {
+                        continue
+                    }
+                }
                 parsePostObject(post)?.let { items.add(it) }
             }
             if (items.isNotEmpty()) {
@@ -679,7 +798,7 @@ object OnlyhavenScraper {
             if (sha256.isEmpty()) continue
 
             val attId = att.optCleanString("id").ifEmpty { "${postId}_$j" }
-            val rawKind = att.optCleanString("kind").trim().lowercase()
+            val rawKind = att.optCleanString("kind").trim().lowercase(Locale.US)
             val rawMime = att.optCleanString("mimeType").trim()
             val originalFilename = att.optCleanString("originalFilename")
             val kind = when {
@@ -706,7 +825,12 @@ object OnlyhavenScraper {
                 att.optLong("durationMs").takeIf { it > 0L }
             } else null
 
-            val thumbUrl = normalizeMediaUrl("$IMG_BASE/thumbnail/$sha256/preview.webp")
+            val explicitThumb = att.optCleanString("thumbnailUrl")
+                .ifBlank { att.optCleanString("thumbnail") }
+                .trim()
+            val thumbUrl = normalizeMediaUrl(
+                explicitThumb.ifBlank { "$IMG_BASE/thumbnail/$sha256/preview.webp" }
+            )
             val ext = when {
                 mimeType.contains("png", ignoreCase = true) || originalFilename.endsWith(".png", ignoreCase = true) -> "png"
                 mimeType.contains("webp", ignoreCase = true) || originalFilename.endsWith(".webp", ignoreCase = true) -> "webp"
@@ -727,8 +851,25 @@ object OnlyhavenScraper {
                             if (candidate.isNotEmpty()) add(candidate)
                         }
                     }
-                    candidates.firstOrNull { it.startsWith("original", ignoreCase = true) }
-                        ?: candidates.firstOrNull().orEmpty()
+                    if (kind == "video") {
+                        val videoExts = listOf(".mp4", ".webm", ".mov", ".m4v", ".mkv", ".m3u8")
+                        val imageExts = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif")
+                        fun isVideoCandidate(name: String): Boolean {
+                            val cleanPath = name.substringBefore('?').lowercase(Locale.US)
+                            return videoExts.any { cleanPath.endsWith(it) }
+                        }
+                        fun isImageCandidate(name: String): Boolean {
+                            val cleanPath = name.substringBefore('?').lowercase(Locale.US)
+                            return imageExts.any { cleanPath.endsWith(it) }
+                        }
+                        candidates.firstOrNull { it.startsWith("original", ignoreCase = true) && isVideoCandidate(it) }
+                            ?: candidates.firstOrNull { isVideoCandidate(it) }
+                            ?: candidates.firstOrNull { it.startsWith("original", ignoreCase = true) && !isImageCandidate(it) }
+                            ?: ""
+                    } else {
+                        candidates.firstOrNull { it.startsWith("original", ignoreCase = true) }
+                            ?: candidates.firstOrNull().orEmpty()
+                    }
                 } else ""
             }
 

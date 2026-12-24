@@ -773,9 +773,13 @@ fun SettingsScreen(
                             val customPornhubCatalogues by viewModel.customPornhubCatalogues.collectAsStateWithLifecycle()
                             val customXhamsterCatalogues by viewModel.customXhamsterCatalogues.collectAsStateWithLifecycle()
                             val deletedCatalogIds by viewModel.deletedCatalogIds.collectAsStateWithLifecycle()
-                            val savedOnlyhavenCreatorsCount by remember(viewModel) {
-                                viewModel.savedOnlyhavenCreators.map { it.size }.distinctUntilChanged()
-                            }.collectAsStateWithLifecycle(initialValue = viewModel.savedOnlyhavenCreators.value.size)
+                            val savedOnlyhavenCreators by viewModel.savedOnlyhavenCreators.collectAsStateWithLifecycle()
+                            val savedPawchiveCreators by viewModel.savedPawchiveCreators.collectAsStateWithLifecycle()
+                            val savedOnlyhavenCreatorsCount = remember(savedOnlyhavenCreators, savedPawchiveCreators) {
+                                (savedOnlyhavenCreators + savedPawchiveCreators)
+                                    .distinctBy { "${it.service.trim().lowercase(java.util.Locale.US)}_${it.id.trim().lowercase(java.util.Locale.US)}" }
+                                    .size
+                            }
                             val isSendingTestNotification by viewModel.isSendingTestNotification.collectAsStateWithLifecycle()
                             val backgroundSyncState by viewModel.backgroundSyncState.collectAsStateWithLifecycle()
 

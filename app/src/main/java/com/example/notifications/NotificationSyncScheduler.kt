@@ -56,4 +56,13 @@ object NotificationSyncScheduler {
             Log.e(TAG, "Failed to enqueue periodic notification sync", err)
         }
     }
+
+    fun cancelPeriodicSync(context: Context) {
+        runCatching {
+            WorkManager.getInstance(context.applicationContext)
+                .cancelUniqueWork(UNIQUE_PERIODIC_WORK_NAME)
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to cancel periodic notification sync", err)
+        }
+    }
 }

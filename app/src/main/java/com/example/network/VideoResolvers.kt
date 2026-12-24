@@ -1018,11 +1018,14 @@ object VideoResolvers {
             if (millis != null) return millis
         }
 
-        // 2. Try relative date expressions ("yesterday", "today", "2 days ago", "3 weeks ago", "5 months ago", "1 year ago")
-        val lower = trimmed.lowercase()
+        // 2. Try relative date expressions ("yesterday", "today", "23 hours ago", "2 days ago", "3 weeks ago", "5 months ago", "1 year ago")
+        val lower = trimmed.lowercase(java.util.Locale.US)
         val now = System.currentTimeMillis()
+        val secondMs = 1_000L
+        val minuteMs = 60_000L
+        val hourMs = 3_600_000L
         val dayMs = 86_400_000L
-        if (lower == "today" || lower == "just now" || lower.endsWith("hours ago") || lower.endsWith("hour ago") || lower.endsWith("minutes ago")) {
+        if (lower == "today" || lower == "just now") {
             return now
         }
         if (lower == "yesterday") {
@@ -1034,6 +1037,9 @@ object VideoResolvers {
             val unit = relMatch.groupValues[2]
             if (amount > 0L) {
                 val delta = when (unit) {
+                    "second" -> amount * secondMs
+                    "minute" -> amount * minuteMs
+                    "hour" -> amount * hourMs
                     "day" -> amount * dayMs
                     "week" -> amount * 7L * dayMs
                     "month" -> amount * 30L * dayMs
@@ -1042,6 +1048,9 @@ object VideoResolvers {
                 }
                 return now - delta
             }
+        }
+        if (lower.endsWith("hours ago") || lower.endsWith("hour ago") || lower.endsWith("minutes ago") || lower.endsWith("minute ago")) {
+            return now
         }
 
         // 3. Try human-readable formats like "May 14, 2024" or "14 May 2024"

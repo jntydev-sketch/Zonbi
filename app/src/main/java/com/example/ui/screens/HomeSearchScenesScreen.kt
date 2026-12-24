@@ -16,12 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ui.MainViewModel
 import com.example.ui.ScreenState
 import com.example.ui.components.AppTophead
@@ -47,6 +49,7 @@ fun HomeSearchScenesScreen(
     val palette = LocalVaultPalette.current
     val accent = LocalAccentColor.current
     val focusManager = LocalFocusManager.current
+    val navBottomInset = LocalNavBarBottomInset.current
 
     val stashScenes by viewModel.homeSearchScenes.collectAsStateWithLifecycle()
     val javScenes by viewModel.homeSearchJavScenes.collectAsStateWithLifecycle()
@@ -56,13 +59,16 @@ fun HomeSearchScenesScreen(
 
     val isStashLoadingMore by viewModel.isHomeSearchScenesLoadingMore.collectAsStateWithLifecycle()
     val stashCanLoadMore by viewModel.homeSearchScenesCanLoadMore.collectAsStateWithLifecycle()
+    val stashLoadMoreError by viewModel.homeSearchScenesLoadMoreError.collectAsStateWithLifecycle()
     val isJavLoadingMore by viewModel.isHomeSearchJavScenesLoadingMore.collectAsStateWithLifecycle()
     val javCanLoadMore by viewModel.homeSearchJavScenesCanLoadMore.collectAsStateWithLifecycle()
+    val javLoadMoreError by viewModel.homeSearchJavScenesLoadMoreError.collectAsStateWithLifecycle()
 
     val rawScenes = if (isJavStash) javScenes else stashScenes
     val totalCount = if (isJavStash) javTotalCount else stashTotalCount
     val isLoadingMore = if (isJavStash) isJavLoadingMore else isStashLoadingMore
     val canLoadMore = if (isJavStash) javCanLoadMore else stashCanLoadMore
+    val loadMoreError = if (isJavStash) javLoadMoreError else stashLoadMoreError
 
     val filterKey = remember(query, isJavStash) {
         "search_scenes_grid_${if (isJavStash) "jav" else "stash"}_${query.trim().lowercase()}"
@@ -115,12 +121,19 @@ fun HomeSearchScenesScreen(
         gridState,
         displayedScenes.size,
         canLoadMore,
+        loadMoreError,
         isSearchLoading,
         isLoadingMore,
         localFilterQuery
     ) {
         derivedStateOf {
-            if (!canLoadMore || isSearchLoading || isLoadingMore || displayedScenes.isEmpty() || localFilterQuery.isNotBlank()) {
+            if (!canLoadMore ||
+                loadMoreError != null ||
+                isSearchLoading ||
+                isLoadingMore ||
+                displayedScenes.isEmpty() ||
+                localFilterQuery.isNotBlank()
+            ) {
                 false
             } else {
                 val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -141,7 +154,11 @@ fun HomeSearchScenesScreen(
         contentWindowInsets = WindowInsets.statusBars,
         topBar = {
             AppTophead(
-                title = if (isJavStash) "JAVStash Scenes" else "StashDB Scenes",
+                title = if (isJavStash) {
+                    stringResource(R.string.home_search_scenes_title_jav)
+                } else {
+                    stringResource(R.string.home_search_scenes_title_stash)
+                },
                 navIconType = NavIconType.BACK,
                 onNavClick = {
                     com.example.ui.components.handleScreenBack(
@@ -159,7 +176,7 @@ fun HomeSearchScenesScreen(
                 onSearchQueryChange = { localFilterQuery = it },
                 isSearchExpanded = isFilterExpanded,
                 onSearchExpandedChange = { isFilterExpanded = it },
-                searchPlaceholder = "Filter loaded scenes...",
+                searchPlaceholder = stringResource(R.string.home_search_scenes_filter_placeholder),
                 searchTestTag = "home_search_scenes_filter_input",
                 onSearchSubmit = { focusManager.clearFocus() },
                 showBorder = false,
@@ -174,32 +191,43 @@ fun HomeSearchScenesScreen(
                                 isFilterExpanded = true
                             }
                         },
-                        contentDescription = "Filter Scenes",
+                        contentDescription = stringResource(R.string.home_search_scenes_filter_cd),
                         testTag = "home_search_scenes_filter_button"
                     )
                 }
             )
         }
     ) { paddingValues ->
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .padding(top = paddingValues.calculateTopPadding())
         ) {
+            val gridColumns = when {
+                maxWidth >= 840.dp -> 4
+                maxWidth >= 600.dp -> 3
+                else -> 2
+            }
+
             when {
                 isSearchLoading && displayedScenes.isEmpty() -> {
                     val sharedPhaseProvider = rememberSharedShimmerPhaseProvider(active = true)
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(gridColumns),
                         userScrollEnabled = false,
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("home_search_scenes_skeleton_grid"),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 120.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 8.dp,
+                            bottom = navBottomInset
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(6, key = { "search_grid_init_skel_$it" }) {
+                        items(gridColumns * 3, key = { "search_grid_init_skel_$it" }) {
                             CompactCatalogLinkCardSkeleton(
                                 isJavStash = isJavStash,
                                 phaseProvider = sharedPhaseProvider,
@@ -214,7 +242,12 @@ fun HomeSearchScenesScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 28.dp, end = 28.dp, top = 56.dp, bottom = 96.dp),
+                            .padding(
+                                start = 28.dp,
+                                end = 28.dp,
+                                top = 56.dp,
+                                bottom = navBottomInset
+                            ),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         Column(
@@ -223,9 +256,9 @@ fun HomeSearchScenesScreen(
                         ) {
                             Text(
                                 text = if (localFilterQuery.isNotBlank()) {
-                                    "No scenes match \"$localFilterQuery\""
+                                    stringResource(R.string.home_search_scenes_empty_filtered, localFilterQuery)
                                 } else {
-                                    "No scenes found for \"$query\""
+                                    stringResource(R.string.home_search_scenes_empty, query)
                                 },
                                 color = palette.textPrimary,
                                 fontSize = 15.sp,
@@ -233,8 +266,15 @@ fun HomeSearchScenesScreen(
                                 textAlign = TextAlign.Center
                             )
                             if (localFilterQuery.isNotBlank()) {
-                                TextButton(onClick = { localFilterQuery = "" }) {
-                                    Text("Clear Filter", color = accent, fontWeight = FontWeight.Bold)
+                                TextButton(
+                                    onClick = { localFilterQuery = "" },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.home_search_scenes_clear_filter),
+                                        color = accent,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 }
                             }
                         }
@@ -245,11 +285,16 @@ fun HomeSearchScenesScreen(
                     val loadingMorePhaseProvider = rememberSharedShimmerPhaseProvider(active = isLoadingMore)
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Fixed(2),
+                        columns = GridCells.Fixed(gridColumns),
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("home_search_scenes_grid"),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 120.dp),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 8.dp,
+                            bottom = navBottomInset
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -268,7 +313,7 @@ fun HomeSearchScenesScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Search: \"$query\"",
+                                    text = stringResource(R.string.home_search_scenes_summary_query, query),
                                     color = palette.textPrimary,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -279,7 +324,10 @@ fun HomeSearchScenesScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 val headerScenesCount = if (localFilterQuery.isBlank() && totalCount > 0) totalCount else displayedScenes.size
                                 Text(
-                                    text = "$headerScenesCount scenes",
+                                    text = stringResource(
+                                        R.string.home_search_scenes_summary_count,
+                                        headerScenesCount
+                                    ),
                                     color = palette.textSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -317,13 +365,52 @@ fun HomeSearchScenesScreen(
                                 )
                             }
 
-                            items(2, key = { "search_grid_more_skel_$it" }) {
+                            items(gridColumns, key = { "search_grid_more_skel_$it" }) {
                                 CompactCatalogLinkCardSkeleton(
                                     isJavStash = isJavStash,
                                     phaseProvider = loadingMorePhaseProvider,
                                     cardIndex = it,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+                        } else if (loadMoreError != null && localFilterQuery.isBlank()) {
+                            item(
+                                key = "search_grid_load_more_error",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(palette.cardBg)
+                                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = loadMoreError,
+                                        color = palette.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TextButton(
+                                        onClick = { viewModel.loadMoreHomeSearchScenes(isJav = isJavStash) },
+                                        colors = ButtonDefaults.textButtonColors(contentColor = accent),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("home_search_scenes_load_more_retry_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.home_search_retry),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

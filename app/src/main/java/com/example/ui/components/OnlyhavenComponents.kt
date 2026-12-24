@@ -109,7 +109,7 @@ fun OnlyhavenModelRow(
         }.joinToString(" · ")
     }
     val initials = remember(displayTitle) {
-        displayTitle.take(2).uppercase()
+        displayTitle.take(2).uppercase(Locale.US)
     }
 
     Column(
@@ -179,27 +179,27 @@ fun OnlyhavenModelRow(
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
                         )
+                    } else {
+                        AsyncImage(
+                            model = avatarRequest,
+                            contentDescription = displayTitle,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { state ->
+                                if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
+                                    wasMemoryCacheHit = true
+                                }
+                                isAvatarLoaded = true
+                                isAvatarError = false
+                            },
+                            onError = {
+                                isAvatarLoaded = true
+                                isAvatarError = true
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = avatarAlphaState.value }
+                        )
                     }
-
-                    AsyncImage(
-                        model = avatarRequest,
-                        contentDescription = displayTitle,
-                        contentScale = ContentScale.Crop,
-                        onSuccess = { state ->
-                            if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
-                                wasMemoryCacheHit = true
-                            }
-                            isAvatarLoaded = true
-                            isAvatarError = false
-                        },
-                        onError = {
-                            isAvatarLoaded = true
-                            isAvatarError = true
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = avatarAlphaState.value }
-                    )
                 } else {
                     Text(
                         text = initials,
@@ -508,29 +508,34 @@ fun LazyGridItemScope.OnlyhavenMediaGridItem(
                     modifier = Modifier.size(24.dp)
                 )
             }
+        } else {
+            val thumbContentDescription = remember(mediaItem.postCaption, targetAttachment.originalFilename, targetAttachment.kind) {
+                mediaItem.postCaption?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: targetAttachment.originalFilename.takeIf { it.isNotBlank() }
+                    ?: if (targetAttachment.kind.equals("video", ignoreCase = true)) "Video thumbnail" else "Image thumbnail"
+            }
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = thumbContentDescription,
+                contentScale = ContentScale.Crop,
+                onSuccess = { state ->
+                    if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
+                        wasMemoryCacheHit = true
+                    }
+                    isLoaded = true
+                    isError = false
+                },
+                onError = {
+                    isLoaded = true
+                    isError = true
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = imageAlphaState.value
+                    }
+            )
         }
-
-        AsyncImage(
-            model = thumbRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            onSuccess = { state ->
-                if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
-                    wasMemoryCacheHit = true
-                }
-                isLoaded = true
-                isError = false
-            },
-            onError = {
-                isLoaded = true
-                isError = true
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = imageAlphaState.value
-                }
-        )
 
         if (showMultiBadge) {
             OnlyhavenMediaBadgeIcon(
@@ -549,14 +554,14 @@ fun LazyGridItemScope.OnlyhavenMediaGridItem(
 }
 
 internal fun formatOnlyhavenServiceLabel(service: String): String {
-    return when (service.trim().lowercase()) {
+    return when (service.trim().lowercase(Locale.US)) {
         "onlyfans" -> "OnlyFans"
         "fansly" -> "Fansly"
         "candfans" -> "CandFans"
         "patreon" -> "Patreon"
         "fanbox" -> "Pixiv Fanbox"
         "subscribestar" -> "SubscribeStar"
-        else -> service.trim().replaceFirstChar { it.uppercase() }.ifBlank { "Creator" }
+        else -> service.trim().replaceFirstChar { it.titlecase(Locale.US) }.ifBlank { "Creator" }
     }
 }
 
@@ -677,7 +682,7 @@ fun OnlyhavenCreatorsFilterBottomSheet(
                         title = mode.displayName,
                         selected = currentSort == mode,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_creator_sort_${mode.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_creator_sort_${mode.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectSort(mode)
                             animatedDismiss()
@@ -698,7 +703,7 @@ fun OnlyhavenCreatorsFilterBottomSheet(
                         title = filter.displayName,
                         selected = currentService == filter,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_creator_service_${filter.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_creator_service_${filter.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectService(filter)
                             animatedDismiss()
@@ -719,7 +724,7 @@ fun OnlyhavenCreatorsFilterBottomSheet(
                         title = filter.displayName,
                         selected = currentGender == filter,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_creator_gender_${filter.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_creator_gender_${filter.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectGender(filter)
                             animatedDismiss()
@@ -836,7 +841,7 @@ fun OnlyhavenPostsFilterBottomSheet(
                         title = mode.displayName,
                         selected = currentSort == mode,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_post_sort_${mode.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_post_sort_${mode.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectSort(mode)
                             animatedDismiss()
@@ -857,7 +862,7 @@ fun OnlyhavenPostsFilterBottomSheet(
                         title = filter.displayName,
                         selected = currentService == filter,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_post_service_${filter.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_post_service_${filter.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectService(filter)
                             animatedDismiss()
@@ -878,7 +883,7 @@ fun OnlyhavenPostsFilterBottomSheet(
                         title = filter.displayName,
                         selected = currentMediaFilter == filter,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_post_media_${filter.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_post_media_${filter.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectMediaFilter(filter)
                             animatedDismiss()
@@ -899,7 +904,7 @@ fun OnlyhavenPostsFilterBottomSheet(
                         title = filter.displayName,
                         selected = currentGender == filter,
                         colors = settingsColors,
-                        modifier = Modifier.testTag("onlyhaven_post_gender_${filter.name.lowercase()}"),
+                        modifier = Modifier.testTag("onlyhaven_post_gender_${filter.name.lowercase(Locale.US)}"),
                         onClick = {
                             onSelectGender(filter)
                             animatedDismiss()
@@ -1003,35 +1008,35 @@ fun OnlyhavenPostGridCard(
                 if (isError) {
                     Icon(
                         imageVector = appIcon(if (isVideo) AppIconRole.VIDEOCAM else AppIconRole.GALLERY),
-                        contentDescription = null,
+                        contentDescription = if (isVideo) "Failed to load video thumbnail" else "Failed to load image thumbnail",
                         tint = colors.textSecondary.copy(alpha = 0.55f),
                         modifier = Modifier.size(if (gridColumns >= 4) 18.dp else 24.dp)
                     )
+                } else {
+                    AsyncImage(
+                        model = thumbRequest,
+                        contentDescription = displayTitle,
+                        contentScale = ContentScale.Crop,
+                        onSuccess = { state ->
+                            if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
+                                wasMemoryCacheHit = true
+                            }
+                            isLoaded = true
+                            isError = false
+                        },
+                        onError = {
+                            isLoaded = true
+                            isError = true
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = thumbAlphaState.value }
+                    )
                 }
-
-                AsyncImage(
-                    model = thumbRequest,
-                    contentDescription = displayTitle,
-                    contentScale = ContentScale.Crop,
-                    onSuccess = { state ->
-                        if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
-                            wasMemoryCacheHit = true
-                        }
-                        isLoaded = true
-                        isError = false
-                    },
-                    onError = {
-                        isLoaded = true
-                        isError = true
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = thumbAlphaState.value }
-                )
             } else {
                 Icon(
                     imageVector = appIcon(if (isVideo) AppIconRole.VIDEOCAM else AppIconRole.GALLERY),
-                    contentDescription = null,
+                    contentDescription = if (isVideo) "Video placeholder" else "Image placeholder",
                     tint = colors.textSecondary,
                     modifier = Modifier.size(if (gridColumns >= 4) 18.dp else 24.dp)
                 )
@@ -1043,6 +1048,11 @@ fun OnlyhavenPostGridCard(
                     2 -> 7.dp
                     3 -> 5.dp
                     else -> 4.dp
+                }
+                val badgeDescription = when {
+                    isVideo && entry.attachmentCount > 1 -> "Video post with ${entry.attachmentCount} items"
+                    entry.attachmentCount > 1 -> "${entry.attachmentCount} items"
+                    else -> "Video"
                 }
                 if (gridColumns <= 3 && entry.attachmentCount > 1) {
                     Row(
@@ -1060,7 +1070,7 @@ fun OnlyhavenPostGridCard(
                                 role = if (isVideo) AppIconRole.VIDEOCAM else AppIconRole.CAROUSEL,
                                 isActive = true
                             ),
-                            contentDescription = null,
+                            contentDescription = badgeDescription,
                             tint = Color.White,
                             modifier = Modifier.size(11.dp)
                         )
@@ -1089,7 +1099,7 @@ fun OnlyhavenPostGridCard(
                                 role = if (isVideo) AppIconRole.VIDEOCAM else AppIconRole.CAROUSEL,
                                 isActive = true
                             ),
-                            contentDescription = null,
+                            contentDescription = badgeDescription,
                             tint = Color.White,
                             modifier = Modifier.size(iconSize)
                         )
@@ -1131,6 +1141,7 @@ fun OnlyhavenPostGridCard(
                         if (handleText.isNotEmpty() && entry.creatorId.isNotBlank()) {
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(colors.buttonContainer)
                                     .clickable(

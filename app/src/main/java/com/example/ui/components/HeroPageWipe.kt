@@ -398,7 +398,7 @@ internal object HeroWipeBlurCache {
         }
         val step = (clamped / quant).roundToInt().coerceAtLeast(1)
         val key = (step * 100) + (quant * 10).toInt() + tileMode.ordinal
-        return cache.getOrPut(key) {
+        return cache.computeIfAbsent(key) {
             val r = step * quant
             android.graphics.RenderEffect
                 .createBlurEffect(r, r, tileMode)

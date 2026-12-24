@@ -1173,6 +1173,7 @@ object CloudBackupCodec {
                 if (c.postCount > 0) obj.put("pc", c.postCount)
                 if (c.videoCount > 0) obj.put("vc", c.videoCount)
                 if (c.imageCount > 0) obj.put("ic", c.imageCount)
+                if (c.favoritedCount > 0) obj.put("fc", c.favoritedCount)
                 if (c.savedAt > 0L) obj.put("sa", c.savedAt)
                 if (c.gender.isNotBlank()) obj.put("g", c.gender)
                 arr.put(obj)
@@ -2314,6 +2315,7 @@ object CloudBackupCodec {
                         postCount = obj.optInt("pc", 0),
                         videoCount = obj.optInt("vc", 0),
                         imageCount = obj.optInt("ic", 0),
+                        favoritedCount = obj.optInt("fc", 0),
                         savedAt = obj.optLong("sa", fallbackBaseTime - i * 1000L),
                         gender = obj.optString("g", "")
                     )

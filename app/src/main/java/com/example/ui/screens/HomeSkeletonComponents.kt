@@ -42,17 +42,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.network.StashDbApiService
-import com.example.ui.components.LocalCardEdgeEffectEnabled
 import com.example.ui.components.ShimmerBrush
-import com.example.ui.components.cardEdgeEffect
+import com.example.ui.components.isAppLightTheme
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -83,15 +87,18 @@ fun rememberHomeSkeletonWavePhase(active: Boolean): State<Float> {
 /**
  * Draw-phase synchronized wave shimmer modifier. Updates shader local matrix inside [onDrawBehind]
  * with zero per-frame allocations and zero Compose recompositions.
+ * Uses density/width-aware band sizing and respects RTL sweep direction.
  */
 fun Modifier.homeShimmerBackground(
     phaseProvider: (() -> Float)?,
     staggerIndex: Int = 0,
     baseColor: Color,
-    highlightColor: Color
+    highlightColor: Color,
+    isRtl: Boolean = false
 ): Modifier = drawWithCache {
-    val span = 1260f
-    val bandWidth = 420f
+    val minSpanPx = 360.dp.toPx()
+    val span = maxOf(size.width * 1.4f, minSpanPx)
+    val bandWidth = maxOf(size.width * 0.55f, 140.dp.toPx()).coerceAtMost(320.dp.toPx())
     val baseArgb = baseColor.toArgb()
     val highlightArgb = highlightColor.toArgb()
     val shader = LinearGradient(
@@ -118,7 +125,8 @@ fun Modifier.homeShimmerBackground(
             val mod = raw % 1f
             if (mod < 0f) mod + 1f else mod
         }
-        val startOffset = shiftedPhase * (span + bandWidth) - bandWidth
+        val directedPhase = if (isRtl) 1f - shiftedPhase else shiftedPhase
+        val startOffset = directedPhase * (span + bandWidth) - bandWidth
         matrix.setTranslate(startOffset, startOffset * 0.45f)
         shader.setLocalMatrix(matrix)
         drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
@@ -128,11 +136,11 @@ fun Modifier.homeShimmerBackground(
 @Composable
 internal fun rememberHomeShimmerColors(): Pair<Color, Color> {
     val palette = LocalVaultPalette.current
-    val isLight = palette.name.equals("light", ignoreCase = true)
-    return remember(palette.skeletonBg, palette.textPrimary, isLight) {
+    val isLight = isAppLightTheme()
+    return remember(palette.skeletonBg, palette.textPrimary, palette.surface, isLight) {
         val base = palette.skeletonBg.copy(alpha = if (isLight) 0.56f else 0.44f)
         val highlight = if (isLight) {
-            Color.White.copy(alpha = 0.76f)
+            palette.surface.copy(alpha = 0.85f)
         } else {
             palette.textPrimary.copy(alpha = 0.11f)
         }
@@ -141,7 +149,7 @@ internal fun rememberHomeShimmerColors(): Pair<Color, Color> {
 }
 
 /**
- * Pixel-exact 34.dp header skeleton matching HomeCatalogCarouselSection's real title + circular arrow row.
+ * Pixel-exact 48.dp header skeleton matching HomeCatalogCarouselSection's real title + circular arrow row.
  */
 @Composable
 fun HomeCatalogHeaderSkeleton(
@@ -151,6 +159,7 @@ fun HomeCatalogHeaderSkeleton(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalVaultPalette.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val (baseColor, highlightColor) = rememberHomeShimmerColors()
     Row(
         modifier = modifier
@@ -170,7 +179,8 @@ fun HomeCatalogHeaderSkeleton(
                     phaseProvider = phaseProvider,
                     staggerIndex = staggerIndex,
                     baseColor = baseColor,
-                    highlightColor = highlightColor
+                    highlightColor = highlightColor,
+                    isRtl = isRtl
                 )
         )
         Box(
@@ -182,7 +192,8 @@ fun HomeCatalogHeaderSkeleton(
                     phaseProvider = phaseProvider,
                     staggerIndex = staggerIndex,
                     baseColor = baseColor,
-                    highlightColor = highlightColor
+                    highlightColor = highlightColor,
+                    isRtl = isRtl
                 )
         )
     }
@@ -245,7 +256,7 @@ fun AdvancedCatalogLinkCardSkeleton(
 ) {
     val palette = LocalVaultPalette.current
     val density = LocalDensity.current
-    val edgeEffectEnabled = LocalCardEdgeEffectEnabled.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val (baseColor, highlightColor) = rememberHomeShimmerColors()
     val fallbackBrush = if (phaseProvider == null) {
         shimmerBrush ?: ShimmerBrush(targetValue = 900f)
@@ -296,10 +307,13 @@ fun AdvancedCatalogLinkCardSkeleton(
             phaseProvider = phaseProvider,
             staggerIndex = staggerIndex,
             baseColor = baseColor,
-            highlightColor = highlightColor
+            highlightColor = highlightColor,
+            isRtl = isRtl
         )
+    } else if (fallbackBrush != null) {
+        Modifier.background(fallbackBrush)
     } else {
-        Modifier.background(fallbackBrush!!)
+        Modifier.background(baseColor)
     }
 
     Column(modifier = modifier) {
@@ -310,7 +324,6 @@ fun AdvancedCatalogLinkCardSkeleton(
                 .clip(cardShape)
                 .background(palette.cardBg)
                 .then(shimmerFillModifier)
-                .cardEdgeEffect(enabled = edgeEffectEnabled, cornerRadiusDp = 10f)
         )
 
         Spacer(modifier = Modifier.height(7.dp))
@@ -374,7 +387,7 @@ fun FailedCatalogPlaceholderCard(
     errorMessage: String? = null
 ) {
     val palette = LocalVaultPalette.current
-    val isLight = palette.name.equals("light", ignoreCase = true)
+    val isLight = isAppLightTheme()
     val density = LocalDensity.current
     val cardAspectRatio = if (isJavStash) {
         StashDbApiService.JAVSTASH_COVER_ASPECT_RATIO
@@ -420,13 +433,17 @@ fun FailedCatalogPlaceholderCard(
     val iconTint = remember(palette.textSecondary, isLight) {
         palette.textSecondary.copy(alpha = if (isLight) 0.72f else 0.66f)
     }
-    val hintLabel = remember(errorMessage) {
+    val checkApiKeyLabel = stringResource(R.string.home_skeleton_check_api_key)
+    val unavailableRetryLabel = stringResource(R.string.home_skeleton_unavailable_retry)
+    val tapReloadLabel = stringResource(R.string.home_skeleton_tap_reload)
+    val unavailableCd = stringResource(R.string.home_skeleton_unavailable_cd, catalogTitle)
+    val hintLabel = remember(errorMessage, checkApiKeyLabel, unavailableRetryLabel, tapReloadLabel) {
         val msg = errorMessage.orEmpty()
         when {
             msg.contains("api key", ignoreCase = true) || msg.contains("unauthorized", ignoreCase = true) ->
-                "Check API key · Tap to retry"
-            msg.isNotBlank() -> "Unavailable · Tap to retry"
-            else -> "Tap to reload"
+                checkApiKeyLabel
+            msg.isNotBlank() -> unavailableRetryLabel
+            else -> tapReloadLabel
         }
     }
 
@@ -451,7 +468,7 @@ fun FailedCatalogPlaceholderCard(
             ) {
                 Icon(
                     imageVector = appIcon(AppIconRole.NO_SIGNAL),
-                    contentDescription = "Unavailable - tap to reload $catalogTitle",
+                    contentDescription = unavailableCd,
                     tint = iconTint,
                     modifier = Modifier.size(28.dp)
                 )
@@ -461,7 +478,8 @@ fun FailedCatalogPlaceholderCard(
                         color = iconTint,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

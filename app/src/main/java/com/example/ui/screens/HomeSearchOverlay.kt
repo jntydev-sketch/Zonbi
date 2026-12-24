@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,11 +53,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.network.StashDbApiService
 import com.example.network.StashScene
 import com.example.ui.MainViewModel
 import com.example.ui.ScreenState
 import com.example.ui.components.AppCircularLoadingIndicator
+import com.example.ui.components.AppMotion
 import com.example.ui.components.HorizontalActorCircleItem
 import com.example.ui.components.HorizontalStudioCircleItem
 import com.example.ui.components.horizontalFadeEdge
@@ -95,8 +99,10 @@ fun HomeSearchOverlay(
     val homeSearchJavScenesTotalCount by viewModel.homeSearchJavScenesTotalCount.collectAsStateWithLifecycle()
     val isHomeSearchScenesLoadingMore by viewModel.isHomeSearchScenesLoadingMore.collectAsStateWithLifecycle()
     val homeSearchScenesCanLoadMore by viewModel.homeSearchScenesCanLoadMore.collectAsStateWithLifecycle()
+    val homeSearchScenesLoadMoreError by viewModel.homeSearchScenesLoadMoreError.collectAsStateWithLifecycle()
     val isHomeSearchJavScenesLoadingMore by viewModel.isHomeSearchJavScenesLoadingMore.collectAsStateWithLifecycle()
     val homeSearchJavScenesCanLoadMore by viewModel.homeSearchJavScenesCanLoadMore.collectAsStateWithLifecycle()
+    val homeSearchJavScenesLoadMoreError by viewModel.homeSearchJavScenesLoadMoreError.collectAsStateWithLifecycle()
     val homeSearchError by viewModel.homeSearchError.collectAsStateWithLifecycle()
     val homeSearchStashError by viewModel.homeSearchStashError.collectAsStateWithLifecycle()
     val homeSearchJavError by viewModel.homeSearchJavError.collectAsStateWithLifecycle()
@@ -195,11 +201,17 @@ fun HomeSearchOverlay(
         searchSceneRowState,
         homeSearchScenes.size,
         homeSearchScenesCanLoadMore,
+        homeSearchScenesLoadMoreError,
         isHomeSearchLoading,
         isHomeSearchScenesLoadingMore
     ) {
         derivedStateOf {
-            if (!homeSearchScenesCanLoadMore || isHomeSearchLoading || isHomeSearchScenesLoadingMore || homeSearchScenes.isEmpty()) {
+            if (!homeSearchScenesCanLoadMore ||
+                homeSearchScenesLoadMoreError != null ||
+                isHomeSearchLoading ||
+                isHomeSearchScenesLoadingMore ||
+                homeSearchScenes.isEmpty()
+            ) {
                 false
             } else {
                 val lastVisible = searchSceneRowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -217,11 +229,17 @@ fun HomeSearchOverlay(
         searchJavSceneRowState,
         homeSearchJavScenes.size,
         homeSearchJavScenesCanLoadMore,
+        homeSearchJavScenesLoadMoreError,
         isHomeSearchLoading,
         isHomeSearchJavScenesLoadingMore
     ) {
         derivedStateOf {
-            if (!homeSearchJavScenesCanLoadMore || isHomeSearchLoading || isHomeSearchJavScenesLoadingMore || homeSearchJavScenes.isEmpty()) {
+            if (!homeSearchJavScenesCanLoadMore ||
+                homeSearchJavScenesLoadMoreError != null ||
+                isHomeSearchLoading ||
+                isHomeSearchJavScenesLoadingMore ||
+                homeSearchJavScenes.isEmpty()
+            ) {
                 false
             } else {
                 val lastVisible = searchJavSceneRowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -246,39 +264,54 @@ fun HomeSearchOverlay(
             homeSearchJavScenes.isNotEmpty() ||
             homeSearchLocalScenes.isNotEmpty()
     }
-    val activeProviderLabel = remember(isJavCodeSearch, isStashCatalogEnabled, isJavCatalogEnabled) {
+    val providerBothLabel = stringResource(R.string.home_search_provider_both)
+    val providerFallbackLabel = stringResource(R.string.home_search_provider_fallback)
+    val activeProviderLabel = remember(
+        isJavCodeSearch,
+        isStashCatalogEnabled,
+        isJavCatalogEnabled,
+        providerBothLabel,
+        providerFallbackLabel
+    ) {
         when {
             isJavCodeSearch -> "JAVStash"
-            isStashCatalogEnabled && isJavCatalogEnabled -> "StashDB & JAVStash"
+            isStashCatalogEnabled && isJavCatalogEnabled -> providerBothLabel
             isStashCatalogEnabled -> "StashDB"
             isJavCatalogEnabled -> "JAVStash"
-            else -> "catalog"
+            else -> providerFallbackLabel
         }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val overlayVisualState = when {
+        (isHomeSearchLoading || isPendingDebounce) && !hasAnySearchResults -> 0
+        isSearchMode && !isHomeSearchLoading && !isPendingDebounce && !hasAnySearchResults -> 1
+        else -> 2
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .appScreenBackground(palette.bg)
+    ) {
         val searchCardWidth = if (maxWidth >= 600.dp) {
             ((maxWidth - 48.dp) / 2.6f).coerceIn(198.dp, 260.dp)
         } else {
             198.dp
         }
 
-        LazyColumn(
-            state = searchVerticalListState,
-            modifier = Modifier
-                .fillMaxSize()
-                .appScreenBackground(palette.bg)
-                .testTag("home_search_results_container"),
-            contentPadding = PaddingValues(top = 8.dp, bottom = navBottomInset),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            if ((isHomeSearchLoading || isPendingDebounce) && !hasAnySearchResults) {
-                item(key = "search_loading_state") {
+        Crossfade(
+            targetState = overlayVisualState,
+            animationSpec = AppMotion.DefaultFloatSpec,
+            label = "home_search_overlay_state_fade"
+        ) { state ->
+            when (state) {
+                0 -> {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 40.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .padding(top = 40.dp, bottom = navBottomInset)
+                            .testTag("home_search_results_container"),
+                        contentAlignment = Alignment.TopCenter
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -289,7 +322,11 @@ fun HomeSearchOverlay(
                                 strokeWidth = 3.dp
                             )
                             Text(
-                                text = "Searching $activeProviderLabel for \"$displaySearchQuery\"...",
+                                text = stringResource(
+                                    R.string.home_search_loading,
+                                    activeProviderLabel,
+                                    displaySearchQuery
+                                ),
                                 color = palette.textSecondary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -299,13 +336,14 @@ fun HomeSearchOverlay(
                         }
                     }
                 }
-            } else if (isSearchMode && !isHomeSearchLoading && !isPendingDebounce && !hasAnySearchResults) {
-                item(key = "search_empty_state") {
+
+                1 -> {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 60.dp, start = 24.dp, end = 24.dp),
-                        contentAlignment = Alignment.Center
+                            .fillMaxSize()
+                            .padding(top = 60.dp, start = 24.dp, end = 24.dp, bottom = navBottomInset)
+                            .testTag("home_search_results_container"),
+                        contentAlignment = Alignment.TopCenter
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -327,7 +365,10 @@ fun HomeSearchOverlay(
                                 )
                             }
                             Text(
-                                text = homeSearchError ?: "No results found for \"$displaySearchQuery\"",
+                                text = homeSearchError ?: stringResource(
+                                    R.string.home_search_empty_title,
+                                    displaySearchQuery
+                                ),
                                 color = palette.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -335,9 +376,9 @@ fun HomeSearchOverlay(
                             )
                             Text(
                                 text = if (homeSearchError != null) {
-                                    "Check your internet connection or API key settings and try again"
+                                    stringResource(R.string.home_search_error_subtitle)
                                 } else {
-                                    "Try searching for a different performer, studio, or scene"
+                                    stringResource(R.string.home_search_empty_subtitle)
                                 },
                                 color = palette.textSecondary,
                                 fontSize = 13.sp,
@@ -356,7 +397,7 @@ fun HomeSearchOverlay(
                                         .testTag("home_search_retry_button")
                                 ) {
                                     Text(
-                                        text = "Retry",
+                                        text = stringResource(R.string.home_search_retry),
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -365,310 +406,346 @@ fun HomeSearchOverlay(
                         }
                     }
                 }
-            } else {
-                if (isHomeSearchLoading || isPendingDebounce) {
-                    item(key = "search_streaming_progress") {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp),
-                            color = accent,
-                            trackColor = accent.copy(alpha = 0.14f)
-                        )
-                    }
-                }
 
-                // 1. StashDb Actor
-                if (!isJavCodeSearch && homeSearchActors.isNotEmpty()) {
-                    item(key = "search_catalogue_stash_actor") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "StashDb Actor (${homeSearchActors.size})",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            LazyRow(
-                                state = searchActorRowState,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
-                            ) {
-                                items(homeSearchActors, key = { "stash_actor_${it.id}" }) { performer ->
-                                    HorizontalActorCircleItem(
-                                        performer = performer,
-                                        isSelected = false,
-                                        onClick = {
-                                            viewModel.navigateTo(ScreenState.HomeActor(performer))
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. JAVStash Actor
-                if (!isJavCodeSearch && homeSearchJavActors.isNotEmpty()) {
-                    item(key = "search_catalogue_jav_actor") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "JAVStash Actor (${homeSearchJavActors.size})",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            LazyRow(
-                                state = searchJavActorRowState,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
-                            ) {
-                                items(homeSearchJavActors, key = { "jav_actor_${it.id}" }) { performer ->
-                                    HorizontalActorCircleItem(
-                                        performer = performer,
-                                        isSelected = false,
-                                        onClick = {
-                                            viewModel.navigateTo(ScreenState.HomeActor(performer))
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. StashDb Studio
-                if (!isJavCodeSearch && homeSearchStudios.isNotEmpty()) {
-                    item(key = "search_catalogue_stash_studio") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "StashDb Studio (${homeSearchStudios.size})",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            LazyRow(
-                                state = searchStudioRowState,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
-                                    .testTag("home_search_stash_studios_row")
-                            ) {
-                                items(homeSearchStudios, key = { "stash_studio_${it.id}" }) { studio ->
-                                    HorizontalStudioCircleItem(
-                                        studio = studio,
-                                        isSelected = false,
-                                        onClick = {
-                                            viewModel.navigateTo(
-                                                ScreenState.HomeStudio(
-                                                    studioId = studio.id,
-                                                    studioName = studio.name,
-                                                    isJavStash = false
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. JAVStash Studio
-                if (!isJavCodeSearch && homeSearchJavStudios.isNotEmpty()) {
-                    item(key = "search_catalogue_jav_studio") {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "JAVStash Studio (${homeSearchJavStudios.size})",
-                                color = palette.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
-                            LazyRow(
-                                state = searchJavStudioRowState,
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
-                                    .testTag("home_search_jav_studios_row")
-                            ) {
-                                items(homeSearchJavStudios, key = { "jav_studio_${it.id}" }) { studio ->
-                                    HorizontalStudioCircleItem(
-                                        studio = studio,
-                                        isSelected = false,
-                                        onClick = {
-                                            viewModel.navigateTo(
-                                                ScreenState.HomeStudio(
-                                                    studioId = studio.id,
-                                                    studioName = studio.name,
-                                                    isJavStash = true
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. StashDb Scene (16:9 cards — hidden during explicit JAV code search)
-                if (!isJavCodeSearch && homeSearchScenes.isNotEmpty()) {
-                    item(key = "search_catalogue_stash_scene") {
-                        val stashScenesDisplayCount = if (homeSearchScenesTotalCount > 0) homeSearchScenesTotalCount else homeSearchScenes.size
-                        val showViewAllArrow = homeSearchScenes.size > 2 || homeSearchScenesCanLoadMore
-                        HomeSearchSceneCarouselRow(
-                            title = "StashDb Scene ($stashScenesDisplayCount)",
-                            scenes = homeSearchScenes,
-                            rowState = searchSceneRowState,
-                            cardWidth = searchCardWidth,
-                            isJavStash = false,
-                            showArrow = showViewAllArrow,
-                            isLoadingMore = isHomeSearchScenesLoadingMore,
-                            headerButtonTestTag = "home_search_stash_scenes_header_button",
-                            keyPrefix = "stash_scene",
-                            onArrowClick = {
-                                viewModel.navigateTo(
-                                    ScreenState.HomeSearchScenes(
-                                        query = displaySearchQuery,
-                                        isJavStash = false
-                                    )
-                                )
-                            },
-                            viewModel = viewModel
-                        )
-                    }
-                }
-
-                // 6. JAVStash Scene (545:366 cards)
-                if (homeSearchJavScenes.isNotEmpty()) {
-                    item(key = "search_catalogue_jav_scene") {
-                        val javScenesDisplayCount = if (homeSearchJavScenesTotalCount > 0) homeSearchJavScenesTotalCount else homeSearchJavScenes.size
-                        val showViewAllArrow = homeSearchJavScenes.size > 2 || homeSearchJavScenesCanLoadMore
-                        HomeSearchSceneCarouselRow(
-                            title = "JAVStash Scene ($javScenesDisplayCount)",
-                            scenes = homeSearchJavScenes,
-                            rowState = searchJavSceneRowState,
-                            cardWidth = searchCardWidth,
-                            isJavStash = true,
-                            showArrow = showViewAllArrow,
-                            isLoadingMore = isHomeSearchJavScenesLoadingMore,
-                            headerButtonTestTag = "home_search_jav_scenes_header_button",
-                            keyPrefix = "jav_scene",
-                            onArrowClick = {
-                                viewModel.navigateTo(
-                                    ScreenState.HomeSearchScenes(
-                                        query = displaySearchQuery,
-                                        isJavStash = true
-                                    )
-                                )
-                            },
-                            viewModel = viewModel
-                        )
-                    }
-                }
-
-                // 7. Local / Saved / Custom Catalogue Matches
-                if (!isJavCodeSearch && homeSearchLocalScenes.isNotEmpty()) {
-                    item(key = "search_catalogue_local_scene") {
-                        HomeSearchSceneCarouselRow(
-                            title = "Saved & Local (${homeSearchLocalScenes.size})",
-                            scenes = homeSearchLocalScenes,
-                            rowState = searchLocalSceneRowState,
-                            cardWidth = searchCardWidth,
-                            isJavStash = false,
-                            showArrow = false,
-                            isLoadingMore = false,
-                            headerButtonTestTag = "home_search_local_scenes_header",
-                            keyPrefix = "local_scene",
-                            onArrowClick = {},
-                            rowTestTag = "home_search_local_scenes_row",
-                            viewModel = viewModel
-                        )
-                    }
-                }
-
-                // Partial provider error notice (if one catalog succeeded and the other failed)
-                val partialProviderErrors = buildList {
-                    if (!isJavCodeSearch &&
-                        isStashCatalogEnabled &&
-                        homeSearchStashError != null &&
-                        homeSearchActors.isEmpty() &&
-                        homeSearchStudios.isEmpty() &&
-                        homeSearchScenes.isEmpty()
+                else -> {
+                    LazyColumn(
+                        state = searchVerticalListState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("home_search_results_container"),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = navBottomInset),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        add("StashDB: $homeSearchStashError")
-                    }
-                    if ((isJavCodeSearch || isJavCatalogEnabled) &&
-                        homeSearchJavError != null &&
-                        (isJavCodeSearch || (homeSearchJavActors.isEmpty() && homeSearchJavStudios.isEmpty())) &&
-                        homeSearchJavScenes.isEmpty()
-                    ) {
-                        add("JAVStash: $homeSearchJavError")
-                    }
-                }
-                if (!isHomeSearchLoading && partialProviderErrors.isNotEmpty() && isSearchMode) {
-                    item(key = "search_partial_error_notice") {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                                .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = palette.cardBg)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = partialProviderErrors.joinToString("\n"),
-                                    color = palette.textSecondary,
-                                    fontSize = 12.5.sp,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                        if (isHomeSearchLoading || isPendingDebounce) {
+                            item(key = "search_streaming_progress") {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp),
+                                    color = accent,
+                                    trackColor = accent.copy(alpha = 0.14f)
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                TextButton(
-                                    onClick = {
-                                        viewModel.searchHomeStashDb(trimmedQuery, forceRefresh = true)
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(contentColor = accent),
-                                    modifier = Modifier.minimumInteractiveComponentSize()
+                            }
+                        }
+
+                        // 1. StashDB Actor
+                        if (!isJavCodeSearch && homeSearchActors.isNotEmpty()) {
+                            item(key = "search_catalogue_stash_actor") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "Retry",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = stringResource(
+                                            R.string.home_search_section_stash_actor,
+                                            homeSearchActors.size
+                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
                                     )
+                                    LazyRow(
+                                        state = searchActorRowState,
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
+                                    ) {
+                                        items(homeSearchActors, key = { "stash_actor_${it.id}" }) { performer ->
+                                            HorizontalActorCircleItem(
+                                                performer = performer,
+                                                isSelected = false,
+                                                onClick = {
+                                                    viewModel.navigateTo(ScreenState.HomeActor(performer))
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. JAVStash Actor
+                        if (!isJavCodeSearch && homeSearchJavActors.isNotEmpty()) {
+                            item(key = "search_catalogue_jav_actor") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.home_search_section_jav_actor,
+                                            homeSearchJavActors.size
+                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                    LazyRow(
+                                        state = searchJavActorRowState,
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
+                                    ) {
+                                        items(homeSearchJavActors, key = { "jav_actor_${it.id}" }) { performer ->
+                                            HorizontalActorCircleItem(
+                                                performer = performer,
+                                                isSelected = false,
+                                                onClick = {
+                                                    viewModel.navigateTo(ScreenState.HomeActor(performer))
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. StashDB Studio
+                        if (!isJavCodeSearch && homeSearchStudios.isNotEmpty()) {
+                            item(key = "search_catalogue_stash_studio") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.home_search_section_stash_studio,
+                                            homeSearchStudios.size
+                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                    LazyRow(
+                                        state = searchStudioRowState,
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
+                                            .testTag("home_search_stash_studios_row")
+                                    ) {
+                                        items(homeSearchStudios, key = { "stash_studio_${it.id}" }) { studio ->
+                                            HorizontalStudioCircleItem(
+                                                studio = studio,
+                                                isSelected = false,
+                                                onClick = {
+                                                    viewModel.navigateTo(
+                                                        ScreenState.HomeStudio(
+                                                            studioId = studio.id,
+                                                            studioName = studio.name,
+                                                            isJavStash = false
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4. JAVStash Studio
+                        if (!isJavCodeSearch && homeSearchJavStudios.isNotEmpty()) {
+                            item(key = "search_catalogue_jav_studio") {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.home_search_section_jav_studio,
+                                            homeSearchJavStudios.size
+                                        ),
+                                        color = palette.textPrimary,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                    LazyRow(
+                                        state = searchJavStudioRowState,
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalFadeEdge(24.dp, edgeColor = palette.bg)
+                                            .testTag("home_search_jav_studios_row")
+                                    ) {
+                                        items(homeSearchJavStudios, key = { "jav_studio_${it.id}" }) { studio ->
+                                            HorizontalStudioCircleItem(
+                                                studio = studio,
+                                                isSelected = false,
+                                                onClick = {
+                                                    viewModel.navigateTo(
+                                                        ScreenState.HomeStudio(
+                                                            studioId = studio.id,
+                                                            studioName = studio.name,
+                                                            isJavStash = true
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. StashDB Scene (16:9 cards — hidden during explicit JAV code search)
+                        if (!isJavCodeSearch && homeSearchScenes.isNotEmpty()) {
+                            item(key = "search_catalogue_stash_scene") {
+                                val stashScenesDisplayCount = if (homeSearchScenesTotalCount > 0) homeSearchScenesTotalCount else homeSearchScenes.size
+                                val showViewAllArrow = homeSearchScenes.size > 2 || homeSearchScenesCanLoadMore
+                                HomeSearchSceneCarouselRow(
+                                    title = stringResource(
+                                        R.string.home_search_section_stash_scene,
+                                        stashScenesDisplayCount
+                                    ),
+                                    scenes = homeSearchScenes,
+                                    rowState = searchSceneRowState,
+                                    cardWidth = searchCardWidth,
+                                    isJavStash = false,
+                                    showArrow = showViewAllArrow,
+                                    isLoadingMore = isHomeSearchScenesLoadingMore,
+                                    loadMoreError = homeSearchScenesLoadMoreError,
+                                    onRetryLoadMore = { viewModel.loadMoreHomeSearchScenes(isJav = false) },
+                                    headerButtonTestTag = "home_search_stash_scenes_header_button",
+                                    keyPrefix = "stash_scene",
+                                    onArrowClick = {
+                                        viewModel.navigateTo(
+                                            ScreenState.HomeSearchScenes(
+                                                query = displaySearchQuery,
+                                                isJavStash = false
+                                            )
+                                        )
+                                    },
+                                    viewModel = viewModel
+                                )
+                            }
+                        }
+
+                        // 6. JAVStash Scene (545:366 cards)
+                        if (homeSearchJavScenes.isNotEmpty()) {
+                            item(key = "search_catalogue_jav_scene") {
+                                val javScenesDisplayCount = if (homeSearchJavScenesTotalCount > 0) homeSearchJavScenesTotalCount else homeSearchJavScenes.size
+                                val showViewAllArrow = homeSearchJavScenes.size > 2 || homeSearchJavScenesCanLoadMore
+                                HomeSearchSceneCarouselRow(
+                                    title = stringResource(
+                                        R.string.home_search_section_jav_scene,
+                                        javScenesDisplayCount
+                                    ),
+                                    scenes = homeSearchJavScenes,
+                                    rowState = searchJavSceneRowState,
+                                    cardWidth = searchCardWidth,
+                                    isJavStash = true,
+                                    showArrow = showViewAllArrow,
+                                    isLoadingMore = isHomeSearchJavScenesLoadingMore,
+                                    loadMoreError = homeSearchJavScenesLoadMoreError,
+                                    onRetryLoadMore = { viewModel.loadMoreHomeSearchScenes(isJav = true) },
+                                    headerButtonTestTag = "home_search_jav_scenes_header_button",
+                                    keyPrefix = "jav_scene",
+                                    onArrowClick = {
+                                        viewModel.navigateTo(
+                                            ScreenState.HomeSearchScenes(
+                                                query = displaySearchQuery,
+                                                isJavStash = true
+                                            )
+                                        )
+                                    },
+                                    viewModel = viewModel
+                                )
+                            }
+                        }
+
+                        // 7. Local / Saved / Custom Catalogue Matches
+                        if (!isJavCodeSearch && homeSearchLocalScenes.isNotEmpty()) {
+                            item(key = "search_catalogue_local_scene") {
+                                HomeSearchSceneCarouselRow(
+                                    title = stringResource(
+                                        R.string.home_search_section_local_scene,
+                                        homeSearchLocalScenes.size
+                                    ),
+                                    scenes = homeSearchLocalScenes,
+                                    rowState = searchLocalSceneRowState,
+                                    cardWidth = searchCardWidth,
+                                    isJavStash = false,
+                                    showArrow = false,
+                                    isLoadingMore = false,
+                                    headerButtonTestTag = "home_search_local_scenes_header",
+                                    keyPrefix = "local_scene",
+                                    onArrowClick = {},
+                                    rowTestTag = "home_search_local_scenes_row",
+                                    viewModel = viewModel
+                                )
+                            }
+                        }
+
+                        // Partial provider error notice (if one catalog succeeded and the other failed)
+                        val partialProviderErrors = buildList {
+                            if (!isJavCodeSearch &&
+                                isStashCatalogEnabled &&
+                                homeSearchStashError != null &&
+                                homeSearchActors.isEmpty() &&
+                                homeSearchStudios.isEmpty() &&
+                                homeSearchScenes.isEmpty()
+                            ) {
+                                add("StashDB: $homeSearchStashError")
+                            }
+                            if ((isJavCodeSearch || isJavCatalogEnabled) &&
+                                homeSearchJavError != null &&
+                                (isJavCodeSearch || (homeSearchJavActors.isEmpty() && homeSearchJavStudios.isEmpty())) &&
+                                homeSearchJavScenes.isEmpty()
+                            ) {
+                                add("JAVStash: $homeSearchJavError")
+                            }
+                        }
+                        if (!isHomeSearchLoading && partialProviderErrors.isNotEmpty() && isSearchMode) {
+                            item(key = "search_partial_error_notice") {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .border(1.dp, palette.border, RoundedCornerShape(14.dp)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = palette.cardBg)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = partialProviderErrors.joinToString("\n"),
+                                            color = palette.textSecondary,
+                                            fontSize = 12.5.sp,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.searchHomeStashDb(trimmedQuery, forceRefresh = true)
+                                            },
+                                            colors = ButtonDefaults.textButtonColors(contentColor = accent),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.home_search_retry),
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -692,9 +769,12 @@ private fun HomeSearchSceneCarouselRow(
     keyPrefix: String,
     onArrowClick: () -> Unit,
     rowTestTag: String? = null,
+    loadMoreError: String? = null,
+    onRetryLoadMore: (() -> Unit)? = null,
     viewModel: MainViewModel
 ) {
     val palette = LocalVaultPalette.current
+    val accent = LocalAccentColor.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -742,6 +822,41 @@ private fun HomeSearchSceneCarouselRow(
                         phaseProvider = sharedPhaseProvider
                     )
                 }
+            } else if (loadMoreError != null && onRetryLoadMore != null) {
+                item(key = "${keyPrefix}_load_more_retry") {
+                    Box(
+                        modifier = Modifier
+                            .width(cardWidth)
+                            .height(120.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.cardBg)
+                            .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                            .clickable(role = Role.Button, onClick = onRetryLoadMore)
+                            .padding(12.dp)
+                            .testTag("${keyPrefix}_load_more_retry_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.REFRESH),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.home_search_load_more_retry),
+                                color = palette.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -777,6 +892,7 @@ private fun HomeSearchScenesSectionHeader(
                 .then(
                     if (showArrow) {
                         Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(6.dp))
                             .clickable(role = Role.Button, onClick = onArrowClick)
                     } else {
@@ -803,7 +919,7 @@ private fun HomeSearchScenesSectionHeader(
                 ) {
                     Icon(
                         imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
-                        contentDescription = "View all $title",
+                        contentDescription = stringResource(R.string.home_cd_view_all, title),
                         tint = palette.textPrimary.copy(alpha = 0.85f),
                         modifier = Modifier.size(13.dp)
                     )

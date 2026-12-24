@@ -71,6 +71,7 @@ fun GoonyTheme(
     iconStyle: String = "OUTLINE",
     showHeaderIconCircles: Boolean = false,
     tintStrengthOverride: SurfaceTintStrength? = null,
+    animateThemeChanges: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -109,8 +110,9 @@ fun GoonyTheme(
         )
     }
 
-    // Unified SmoothEaseOut theme color animation spec
-    val animSpec = AppMotion.DefaultColorSpec
+    // Unified SmoothEaseOut theme color animation spec (snap during initial cold-start load to avoid mid-splash morph)
+    val animSpec: androidx.compose.animation.core.AnimationSpec<Color> =
+        if (animateThemeChanges) AppMotion.DefaultColorSpec else androidx.compose.animation.core.snap()
 
     // Animate surface/neutral palette tokens
     val animatedBg by animateColorAsState(floridColors.background, animSpec, label = "theme_bg")

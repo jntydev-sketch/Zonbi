@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -150,7 +150,7 @@ fun SavedCreatorsScreen(
     val displayTab = if (pagerState.isScrollInProgress) pagerState.targetPage else selectedTab
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var isSearchExpanded by rememberSaveable { mutableStateOf(searchQuery.isNotEmpty()) }
-    var showSortSheet by remember { mutableStateOf(false) }
+    var showSortSheet by rememberSaveable { mutableStateOf(false) }
 
     val filteredCreators = remember(savedCreators, searchQuery, currentSort) {
         filterAndSortSavedCreators(
@@ -244,7 +244,7 @@ fun SavedCreatorsScreen(
             searchQuery = searchQuery,
             onClearSearch = { searchQuery = "" },
             onCollapseSearch = { isSearchExpanded = false },
-            clearSearchOnHeaderBack = false,
+            clearSearchOnHeaderBack = true,
             onExitScreen = { viewModel.navigateBack() }
         )
     }
@@ -358,7 +358,7 @@ fun SavedCreatorsScreen(
                                             start = SettingsTokens.PageGutter,
                                             end = SettingsTokens.PageGutter,
                                             top = 4.dp,
-                                            bottom = navBarBottomPadding + 96.dp
+                                            bottom = navBarBottomPadding + 16.dp
                                         ),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
@@ -379,7 +379,11 @@ fun SavedCreatorsScreen(
 
                                         itemsIndexed(
                                             items = filteredCreators,
-                                            key = { _, creator -> "saved_${creator.service}_${creator.id}" },
+                                            key = { idx, creator ->
+                                                val s = creator.service.trim().lowercase(java.util.Locale.US)
+                                                val id = creator.id.trim().lowercase(java.util.Locale.US)
+                                                if (id.isNotEmpty()) "saved_${s}_$id" else "saved_${s}_idx_$idx"
+                                            },
                                             contentType = { _, _ -> "onlyhaven_saved_creator_row" }
                                         ) { index, creator ->
                                             OnlyhavenModelRow(
@@ -435,7 +439,7 @@ fun SavedCreatorsScreen(
                                         columns = GridCells.Fixed(3),
                                         contentPadding = PaddingValues(
                                             top = 4.dp,
-                                            bottom = navBarBottomPadding + 96.dp
+                                            bottom = navBarBottomPadding + 16.dp
                                         ),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -447,21 +451,22 @@ fun SavedCreatorsScreen(
                                             key = "saved_images_header",
                                             span = { GridItemSpan(maxLineSpan) }
                                         ) {
+                                            val sortLabel = if (currentSort == SavedSortOption.MOST_POSTS) "Most Attachments" else currentSort.label
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = SettingsTokens.PageGutter)
                                             ) {
                                                 SettingsSectionHeader(
-                                                    text = "Saved Images (${filteredImages.size}) · ${currentSort.label}"
+                                                    text = "Saved Images (${filteredImages.size}) · $sortLabel"
                                                 )
                                             }
                                         }
-                                        items(
+                                        itemsIndexed(
                                             items = filteredImages,
-                                            key = { "saved_img_${it.id}" },
-                                            contentType = { "onlyhaven_saved_image_cell" }
-                                        ) { savedPost ->
+                                            key = { idx, item -> "saved_img_${item.creatorService.lowercase(java.util.Locale.US)}_${item.id.lowercase(java.util.Locale.US)}_${idx}" },
+                                            contentType = { _, _ -> "onlyhaven_saved_image_cell" }
+                                        ) { _, savedPost ->
                                             val attachments = savedPost.mediaItem.postAttachments.ifEmpty {
                                                 listOf(savedPost.mediaItem)
                                             }
@@ -512,7 +517,7 @@ fun SavedCreatorsScreen(
                                         columns = GridCells.Fixed(3),
                                         contentPadding = PaddingValues(
                                             top = 4.dp,
-                                            bottom = navBarBottomPadding + 96.dp
+                                            bottom = navBarBottomPadding + 16.dp
                                         ),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -524,21 +529,22 @@ fun SavedCreatorsScreen(
                                             key = "saved_videos_header",
                                             span = { GridItemSpan(maxLineSpan) }
                                         ) {
+                                            val sortLabel = if (currentSort == SavedSortOption.MOST_POSTS) "Most Attachments" else currentSort.label
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = SettingsTokens.PageGutter)
                                             ) {
                                                 SettingsSectionHeader(
-                                                    text = "Saved Videos (${filteredVideos.size}) · ${currentSort.label}"
+                                                    text = "Saved Videos (${filteredVideos.size}) · $sortLabel"
                                                 )
                                             }
                                         }
-                                        items(
+                                        itemsIndexed(
                                             items = filteredVideos,
-                                            key = { "saved_vid_${it.id}" },
-                                            contentType = { "onlyhaven_saved_video_cell" }
-                                        ) { savedPost ->
+                                            key = { idx, item -> "saved_vid_${item.creatorService.lowercase(java.util.Locale.US)}_${item.id.lowercase(java.util.Locale.US)}_${idx}" },
+                                            contentType = { _, _ -> "onlyhaven_saved_video_cell" }
+                                        ) { _, savedPost ->
                                             val attachments = savedPost.mediaItem.postAttachments.ifEmpty {
                                                 listOf(savedPost.mediaItem)
                                             }
@@ -579,7 +585,7 @@ fun SavedCreatorsScreen(
                         visible = showScrollToTop,
                         onClick = {
                             coroutineScope.launch {
-                                when (displayTab) {
+                                when (pagerState.currentPage) {
                                     0 -> creatorsListState.scrollToTopAndReset(creatorsScrollKey, viewModel)
                                     1 -> imagesGridState.scrollToTopAndReset(imagesScrollKey, viewModel)
                                     else -> videosGridState.scrollToTopAndReset(videosScrollKey, viewModel)
@@ -588,7 +594,7 @@ fun SavedCreatorsScreen(
                         },
                         modifier = Modifier.align(Alignment.BottomEnd),
                         size = 42.dp,
-                        bottomPadding = navBarBottomPadding + 28.dp,
+                        bottomPadding = navBarBottomPadding + 20.dp,
                         endPadding = 18.dp
                     )
                 }
@@ -682,11 +688,16 @@ fun SavedCreatorsScreen(
                             if (index > 0) {
                                 SettingsDivider(colors = settingsColors)
                             }
+                            val optionLabel = if (option == SavedSortOption.MOST_POSTS && displayTab > 0) {
+                                "Most Attachments"
+                            } else {
+                                option.label
+                            }
                             SettingsBottomSheetOptionRow(
-                                title = option.label,
+                                title = optionLabel,
                                 selected = currentSort == option,
                                 colors = settingsColors,
-                                modifier = Modifier.testTag("saved_sort_option_${option.name.lowercase()}"),
+                                modifier = Modifier.testTag("saved_sort_option_${option.name.lowercase(java.util.Locale.US)}"),
                                 onClick = {
                                     viewModel.savedSortOption.value = option
                                     animatedDismiss()

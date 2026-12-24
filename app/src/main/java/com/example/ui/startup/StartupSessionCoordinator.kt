@@ -84,8 +84,8 @@ object StartupSessionCoordinator {
 
     fun saveWindowBackgroundColor(context: Context, @ColorInt backgroundColorInt: Int) {
         runCatching {
-            context.applicationContext.getSharedPreferences(PREFS_FAST, Context.MODE_PRIVATE)
-                .edit()
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_FAST, Context.MODE_PRIVATE)
+            prefs.edit()
                 .putInt(KEY_WINDOW_BG_ARGB, backgroundColorInt)
                 .apply()
         }
@@ -101,17 +101,29 @@ object StartupSessionCoordinator {
                 context.getSharedPreferences(PREFS_LEGACY, Context.MODE_PRIVATE)
             }
             val rawName = prefs.getString(KEY_THEME_NAME, "Dark").orEmpty().ifBlank { "Dark" }
-            val fallbackColor = when (rawName.lowercase()) {
+            val systemIsDark = (context.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val effectiveName = when (rawName.lowercase()) {
+                "amoled" -> "amoled"
+                "light" -> "light"
+                "system" -> if (systemIsDark) "dark" else "light"
+                else -> "dark"
+            }
+            val fallbackColor = when (effectiveName) {
                 "amoled" -> COLOR_AMOLED
                 "light" -> COLOR_LIGHT
                 else -> COLOR_DARK
             }
-            val cachedColor = if (hasFastSnapshot && fastPrefs.contains(KEY_WINDOW_BG_ARGB)) {
-                fastPrefs.getInt(KEY_WINDOW_BG_ARGB, fallbackColor)
+            val hasSavedBg = fastPrefs.contains(KEY_WINDOW_BG_ARGB) &&
+                (hasFastSnapshot || !prefs.contains(KEY_THEME_NAME))
+            val cachedColor = if (hasSavedBg) {
+                val saved = fastPrefs.getInt(KEY_WINDOW_BG_ARGB, fallbackColor)
+                if (effectiveName == "amoled") COLOR_AMOLED else saved
             } else {
                 fallbackColor
             }
-            when (rawName.lowercase()) {
+            when (effectiveName) {
                 "amoled" -> CachedWindowTheme("Amoled", cachedColor, isLight = false)
                 "light" -> CachedWindowTheme("Light", cachedColor, isLight = true)
                 else -> CachedWindowTheme("Dark", cachedColor, isLight = false)

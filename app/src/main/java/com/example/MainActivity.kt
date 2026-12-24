@@ -26,7 +26,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -49,6 +51,15 @@ import com.example.ui.screens.MainAppShell
 import com.example.ui.theme.GoonyTheme
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private data class StartupRenderSlice(
+    val progress: Float,
+    val stageLabel: String,
+    val showSplashVisuals: Boolean,
+    val isReducedMotion: Boolean
+)
 
 enum class AppRootState {
     LOCKED,
@@ -139,7 +150,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val startupWarmupState by viewModel.startupWarmupState.collectAsStateWithLifecycle()
+            val initialWarmup = viewModel.startupWarmupState.value
+            val startupRenderState by remember(viewModel) {
+                viewModel.startupWarmupState
+                    .map {
+                        StartupRenderSlice(
+                            progress = it.progress,
+                            stageLabel = it.stageLabel,
+                            showSplashVisuals = it.showSplashVisuals,
+                            isReducedMotion = it.isReducedMotion
+                        )
+                    }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(
+                initialValue = StartupRenderSlice(
+                    progress = initialWarmup.progress,
+                    stageLabel = initialWarmup.stageLabel,
+                    showSplashVisuals = initialWarmup.showSplashVisuals,
+                    isReducedMotion = initialWarmup.isReducedMotion
+                )
+            )
             val isAppResourcesLoadingState = viewModel.isAppResourcesLoading.collectAsStateWithLifecycle()
             val isAppResourcesLoading = isAppResourcesLoadingState.value
             val isBackendWarmupReady by viewModel.isBackendWarmupReady.collectAsStateWithLifecycle()
@@ -147,6 +177,7 @@ class MainActivity : ComponentActivity() {
 
             // Keep system bar icon contrast and window background synced with runtime tinted theme modes
             val systemIsDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val isAmoledTheme = settings.currentTheme.equals("amoled", ignoreCase = true)
             val isLightTheme = when (settings.currentTheme.lowercase()) {
                 "light" -> true
                 "system" -> !systemIsDark
@@ -157,7 +188,7 @@ class MainActivity : ComponentActivity() {
                 true
             }
             val surfaceTintStrength by com.example.ui.theme.ThemeTintPreferences.tintStrength.collectAsStateWithLifecycle()
-            LaunchedEffect(settings.currentTheme, settings.accentColorHex, isLightTheme, surfaceTintStrength) {
+            LaunchedEffect(settings.currentTheme, settings.accentColorHex, isLightTheme, isAmoledTheme, surfaceTintStrength) {
                 val isSystemDynamic = settings.accentColorHex.equals(
                     com.example.ui.theme.MaterialYouColorPresets.SYSTEM_DYNAMIC_ID,
                     ignoreCase = true
@@ -172,10 +203,15 @@ class MainActivity : ComponentActivity() {
                 } else {
                     com.example.ui.theme.MaterialYouColorPresets.getAccentPreset(settings.accentColorHex).seedColor
                 }
+                val resolvedTint = if (isAmoledTheme) {
+                    com.example.ui.theme.SurfaceTintStrength.PURE
+                } else {
+                    surfaceTintStrength
+                }
                 val resolvedBg = com.example.ui.theme.FloridColorEngine.fromSeed(
                     seedColor = seedColor,
                     isDark = !isLightTheme,
-                    tintStrength = surfaceTintStrength
+                    tintStrength = resolvedTint
                 ).background
                 val bgInt = androidx.compose.ui.graphics.Color(
                     resolvedBg.red,
@@ -234,12 +270,12 @@ class MainActivity : ComponentActivity() {
             val splashExitDurationMs = remember(
                 settings.animationDurationMs,
                 animatorScale,
-                startupWarmupState.showSplashVisuals
+                startupRenderState.showSplashVisuals
             ) {
                 com.example.ui.startup.StartupSessionCoordinator.computeSplashExitDurationMs(
                     appMotionDurationMs = settings.animationDurationMs,
                     animatorScale = animatorScale,
-                    showSplashVisuals = startupWarmupState.showSplashVisuals
+                    showSplashVisuals = startupRenderState.showSplashVisuals
                 )
             }
             val revealProgressState = animateFloatAsState(
@@ -266,7 +302,8 @@ class MainActivity : ComponentActivity() {
                 accentColorHex = settings.accentColorHex,
                 betaTestPrivacy = settings.betaTestPrivacy,
                 iconStyle = settings.iconStyle,
-                showHeaderIconCircles = settings.showHeaderIconCircles
+                showHeaderIconCircles = settings.showHeaderIconCircles,
+                animateThemeChanges = !isAppResourcesLoading
             ) {
                 CompositionLocalProvider(
                     LocalBottomSheetHost provides bottomSheetHostState,
@@ -284,6 +321,15 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .then(
+                                        if (isAppResourcesLoading) {
+                                            Modifier
+                                                .clearAndSetSemantics {}
+                                                .focusProperties { canFocus = false }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .then(
                                         if (hasActiveProfilePreview && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                             Modifier.haze(state = previewBackdropHazeState)
                                         } else {
@@ -292,7 +338,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                     .graphicsLayer {
                                         val p = revealProgressState.value
-                                        if (p < 0.999f && startupWarmupState.showSplashVisuals) {
+                                        if (p < 0.999f && startupRenderState.showSplashVisuals) {
                                             val s = 0.985f + (0.015f * p)
                                             scaleX = s
                                             scaleY = s
@@ -335,12 +381,14 @@ class MainActivity : ComponentActivity() {
                         // start / recreation). Unmounts immediately once revealProgressState reaches 1f.
                         if (showSplashOverlay) {
                             LoadingScreen(
-                                progress = startupWarmupState.progress,
-                                stageLabel = startupWarmupState.stageLabel,
+                                progress = startupRenderState.progress,
+                                stageLabel = startupRenderState.stageLabel,
                                 settings = settings,
-                                showSplashVisuals = startupWarmupState.showSplashVisuals,
-                                isReducedMotion = startupWarmupState.isReducedMotion,
+                                showSplashVisuals = startupRenderState.showSplashVisuals,
+                                isReducedMotion = startupRenderState.isReducedMotion,
                                 isBlockingInput = isAppResourcesLoading,
+                                isLightTheme = isLightTheme,
+                                isAmoledTheme = isAmoledTheme,
                                 exitProgressProvider = { revealProgressState.value },
                                 onWarmupProgress = viewModel::updateWarmupProgress,
                                 onWarmupComplete = viewModel::markUiEngineWarmupComplete

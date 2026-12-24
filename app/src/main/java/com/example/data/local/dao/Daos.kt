@@ -94,6 +94,12 @@ interface StudioDao {
     @Update
     suspend fun updateStudio(studio: StudioEntity)
 
+    @Query("UPDATE studios SET logoUrl = :logoUrl, imageUrl = CASE WHEN imageUrl IS NULL OR imageUrl = '' THEN :logoUrl ELSE imageUrl END WHERE id = :id AND (logoUrl IS NULL OR logoUrl = '')")
+    suspend fun backfillStudioLogoIfBlank(id: String, logoUrl: String): Int
+
+    @Query("UPDATE studios SET stashDbId = CASE WHEN stashDbId IS NULL OR stashDbId = '' THEN :stashDbId ELSE stashDbId END, logoUrl = CASE WHEN (logoUrl IS NULL OR logoUrl = '') AND :logoUrl != '' THEN :logoUrl ELSE logoUrl END, imageUrl = CASE WHEN (imageUrl IS NULL OR imageUrl = '') AND :logoUrl != '' THEN :logoUrl ELSE imageUrl END WHERE id = :id")
+    suspend fun backfillStudioMetadataIfBlank(id: String, stashDbId: String, logoUrl: String): Int
+
     @Query("DELETE FROM studios WHERE id = :id")
     suspend fun deleteStudioById(id: String)
 
@@ -163,7 +169,7 @@ interface NotificationDao {
     @Query("DELETE FROM notifications")
     suspend fun clearAllNotifications()
 
-    @Query("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY createdAt DESC LIMIT :keepCount)")
+    @Query("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY isRead ASC, createdAt DESC LIMIT :keepCount)")
     suspend fun pruneOldNotifications(keepCount: Int)
 }
 

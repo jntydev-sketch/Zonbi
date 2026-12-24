@@ -586,7 +586,7 @@ fun PawchiveScreen(
                                                 key = { _, creator -> "pawchive_creator_${creator.service}_${creator.id}" },
                                                 contentType = { _, _ -> "pawchive_creator_row" }
                                             ) { index, creator ->
-                                                val isSaved = savedCreatorKeys.contains("${creator.service}_${creator.id}")
+                                                val isSaved = savedCreatorKeys.contains("${creator.service.trim()}_${creator.id.trim()}".lowercase(java.util.Locale.US))
                                                 OnlyhavenModelRow(
                                                     creator = creator,
                                                     palette = palette,

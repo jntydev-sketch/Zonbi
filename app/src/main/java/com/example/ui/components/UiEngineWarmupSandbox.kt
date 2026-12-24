@@ -17,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -29,19 +28,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import com.example.AppMemoryGuard
+import com.example.R
 import com.example.data.local.entity.SettingsEntity
 import com.example.network.NetworkClient
 import com.example.ui.components.glass.MochyFrostGrainBrush
 import com.example.ui.theme.LexendFontFamily
+import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.AppIconStyle
 import com.example.ui.theme.icons.AppIcons
 import com.example.ui.theme.icons.LocalAppIconStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jsoup.Jsoup
 
 private val STARTUP_CORE_ICON_ROLES = listOf(
     AppIconRole.HOME,
@@ -80,16 +81,14 @@ private const val STARTUP_WARMUP_GLYPH_SAMPLE = "Goony 0123456789"
 /**
  * Startup UI warmup bridge executed under the opaque cold-start splash curtain.
  *
- * Strictly yields the first two VSYNC frames BEFORE doing any background or GPU warmup work
- * so the splash emblem always renders immediately with zero black/stalled frame:
- * 1. Updates [AppMotion] on the main thread.
- * 2. Pre-builds core [AppIconRole] descriptors first, then remaining icons and lightweight
- *    singletons (OkHttp clients, Coil ImageLoader, Jsoup, shader/blur metadata) on [Dispatchers.Default].
- * 3. Warms primary `LexendFontFamily` weights via `TextMeasurer` (ASCII/digits only to avoid
- *    blocking Frame 0 on system fallback font loading).
- * 4. Runs a single, safe, lightweight gradient/border/grain draw pass AFTER frame 2 — deliberately
- *    avoiding Frame 0 `Haze` self-blur, `RenderEffect`, `CompositingStrategy.Offscreen` + `DstIn`/`DstOut`,
- *    and `ShimmerBrush` infinite transitions that can freeze or black-screen HWUI/emulators.
+ * Yields two VSYNC frames BEFORE doing any background or GPU warmup work so the splash emblem
+ * always renders immediately with zero black/stalled frame:
+ * 1. Updates [AppMotion] using the latest emitted settings after frame 2.
+ * 2. Pre-builds icons once (all icons when healthy, core subset when memory-constrained)
+ *    plus lightweight singletons (`okHttpClient`, Coil `ImageLoader`).
+ * 3. Warms primary `LexendFontFamily` weights via `TextMeasurer` (ASCII/digits only).
+ * 4. Runs a 2-frame lightweight gradient/border/grain draw pass on the UI thread using the
+ *    active theme accent — no dead edge-effect modifier, no off-thread Bitmap/RenderEffect creation.
  */
 @Composable
 fun UiEngineWarmupSandbox(
@@ -100,15 +99,18 @@ fun UiEngineWarmupSandbox(
 ) {
     val context = LocalContext.current
     val activeIconStyle = LocalAppIconStyle.current
+    val accent = LocalAccentColor.current
     val textMeasurer = rememberTextMeasurer()
     val latestOnProgress by rememberUpdatedState(onProgressUpdate)
     val latestOnComplete by rememberUpdatedState(onWarmupComplete)
-    val isMemoryConstrained = remember { AppMemoryGuard.isMemoryConstrained.value }
+    val latestSettings by rememberUpdatedState(settings)
+    val latestIconStyle by rememberUpdatedState(activeIconStyle)
+    val isMemoryConstrained by AppMemoryGuard.isMemoryConstrained.collectAsStateWithLifecycle()
     val shouldRunGpuWarmup = !isReducedMotion && !isMemoryConstrained
     var renderGpuWarmup by remember { mutableStateOf(false) }
 
     if (renderGpuWarmup) {
-        UnderCurtainSafeShaderWarmupNode()
+        UnderCurtainSafeShaderWarmupNode(accentColor = accent)
     }
 
     LaunchedEffect(Unit) {
@@ -116,20 +118,28 @@ fun UiEngineWarmupSandbox(
         withFrameNanos { }
         withFrameNanos { }
 
-        AppMotion.updateDurationMs(settings.animationDurationMs)
+        val resolvedSettings = latestSettings
+        val resolvedIconStyle = latestIconStyle
+        val stageUiLabel = context.getString(R.string.loading_stage_ui)
+        val stageAssetsLabel = context.getString(R.string.loading_stage_assets)
+        val stageShadersLabel = context.getString(R.string.loading_stage_shaders)
 
-        // Stage 1: Build core icons + lightweight singletons + off-thread grain tile off the main thread
+        AppMotion.updateDurationMs(resolvedSettings.animationDurationMs)
+        latestOnProgress(0.58f, stageUiLabel)
+
+        // Stage 1: Build icons ONCE (avoid duplicating core icons inside all icons) + lightweight singletons
         withContext(Dispatchers.Default) {
-            prewarmCoreAppIcons(activeIconStyle)
+            if (AppMemoryGuard.isMemoryConstrained.value) {
+                prewarmCoreAppIcons(resolvedIconStyle)
+            } else {
+                prewarmAllAppIcons(resolvedIconStyle)
+            }
             prewarmLightweightLibraries(
                 context = context,
-                allowShaderPrebuild = shouldRunGpuWarmup
+                allowShaderPrebuild = false
             )
-            if (!isMemoryConstrained) {
-                prewarmAllAppIcons(activeIconStyle)
-            }
         }
-        latestOnProgress(0.62f, "")
+        latestOnProgress(0.68f, stageAssetsLabel)
 
         // Stage 2: Lightweight Lexend glyph shaping for core weights (no heavy fallback scripts)
         runCatching {
@@ -144,56 +154,57 @@ fun UiEngineWarmupSandbox(
                 )
             }
         }
-        latestOnProgress(0.78f, "")
+        latestOnProgress(0.80f, stageShadersLabel)
 
-        // Stage 3: Safe 1-frame shader draw pass AFTER the emblem is already smoothly displayed
-        if (shouldRunGpuWarmup) {
+        // Stage 3: Safe 2-frame shader/blur warmup on UI thread so HWUI flushes compiled shaders cleanly
+        if (shouldRunGpuWarmup && !AppMemoryGuard.isMemoryConstrained.value) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { HeroWipeBlurCache.get(18f) }
+            }
             renderGpuWarmup = true
+            withFrameNanos { }
             withFrameNanos { }
             renderGpuWarmup = false
         }
 
         // Allow 1 final VSYNC frame for composed shell layout settlement
         withFrameNanos { }
-        latestOnProgress(0.92f, "")
+        latestOnProgress(0.92f, stageShadersLabel)
         latestOnComplete()
     }
 }
 
 @Composable
-private fun UnderCurtainSafeShaderWarmupNode() {
+private fun UnderCurtainSafeShaderWarmupNode(accentColor: Color) {
     val grainBrush = remember { runCatching { MochyFrostGrainBrush }.getOrNull() }
-    val linearBrush = remember {
+    val linearBrush = remember(accentColor) {
         Brush.linearGradient(
-            colors = listOf(Color(0xFF4F6BFF), Color.White, Color.Transparent)
+            colors = listOf(accentColor, Color.White, Color.Transparent)
         )
     }
-    val radialBrush = remember {
+    val radialBrush = remember(accentColor) {
         Brush.radialGradient(
-            colors = listOf(Color.White, Color(0xFF4F6BFF), Color.Transparent)
+            colors = listOf(Color.White, accentColor, Color.Transparent)
         )
     }
-    val pillShape = remember { RoundedCornerShape(12.dp) }
 
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clipToBounds()
-            .graphicsLayer { alpha = 0.01f }
+            .size(48.dp)
+            .graphicsLayer { alpha = 0.02f }
     ) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(48.dp)
                 .background(linearBrush)
-                .clip(pillShape)
-                .cardEdgeEffect(enabled = true, cornerRadiusDp = 12f)
-                .vaultDialogTopGlow(baseColor = Color.White, cornerRadius = 12.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .vaultDialogTopGlow(baseColor = Color.White, cornerRadius = 16.dp)
         )
-        Canvas(modifier = Modifier.size(32.dp)) {
+        Canvas(modifier = Modifier.size(48.dp)) {
             drawRoundRect(
                 brush = radialBrush,
                 size = Size(size.width, size.height),
-                cornerRadius = CornerRadius(8f, 8f)
+                cornerRadius = CornerRadius(12f, 12f)
             )
             if (grainBrush != null) {
                 drawRect(brush = grainBrush, alpha = 0.08f)
@@ -227,8 +238,8 @@ internal fun prewarmAllAppIcons(style: AppIconStyle): Int {
 }
 
 /**
- * Initializes lightweight in-memory singletons and class metadata without firing network calls,
- * spawning WebView processes, or loading heavy ML Kit native OCR models.
+ * Initializes strictly lightweight in-memory singletons needed right away without firing
+ * network calls, spawning WebView processes, or eagerly initializing unused libraries.
  */
 internal fun prewarmLightweightLibraries(
     context: Context,
@@ -237,14 +248,9 @@ internal fun prewarmLightweightLibraries(
     runCatching {
         NetworkClient.okHttpClient
         NetworkClient.graphqlClient
-        NetworkClient.apiClient
     }
     runCatching {
         Coil.imageLoader(context.applicationContext)
-    }
-    runCatching {
-        Class.forName(Jsoup::class.java.name)
-        Class.forName(StudioLogoContrastAnalyzer::class.java.name)
     }
     if (allowShaderPrebuild) {
         runCatching { MochyFrostGrainBrush }

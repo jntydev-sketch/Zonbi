@@ -528,9 +528,9 @@ fun MainAppShell(viewModel: MainViewModel) {
                                     }
                                 )
                         ) {
-                            // Layer A: Persistent 5-Tab Host (Home, Directory, Onlyhaven, Kanime, Settings)
-                            // Keeps all 5 tabs warm in memory with prominent directional GPU horizontal
-                            // slide between tabs and synchronized parallax motion for secondary screens.
+                            // Layer A: Persistent Tab Host (Home, Directory, Onlyhaven, Kanime, Settings)
+                            // Uses a bounded LRU warm tab pool (active + 1 recent tab, or 1 when memory-constrained)
+                            // while preserving scroll & UI state across all 5 tabs via SaveableStateHolder.
                             PersistentFiveTabHost(
                                 viewModel = viewModel,
                                 activeTab = resolvedPrimaryTab,

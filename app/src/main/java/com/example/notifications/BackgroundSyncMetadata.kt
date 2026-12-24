@@ -339,7 +339,6 @@ object NotificationSyncMetadata {
         _state.update { current ->
             current.copy(
                 lastSyncSource = source,
-                lastSuccess = true,
                 lastPauseReason = reason
             )
         }
@@ -347,7 +346,6 @@ object NotificationSyncMetadata {
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_LAST_SYNC_SOURCE, source)
-            .putBoolean(KEY_LAST_SUCCESS, true)
             .putString(KEY_LAST_PAUSE_REASON, reason)
             .apply()
     }
@@ -383,7 +381,7 @@ object NotificationSyncMetadata {
             } else {
                 false
             }
-            if (!isCharging && (batteryLowFlag || (level >= 0 && scale > 0 && (level * 100 / scale) <= LOW_BATTERY_THRESHOLD_PCT))) {
+            if (!isCharging && (batteryLowFlag || (level >= 0 && scale > 0 && (level * 100L / scale) <= LOW_BATTERY_THRESHOLD_PCT))) {
                 return "Low battery"
             }
         } else {
@@ -421,7 +419,7 @@ object NotificationSyncMetadata {
             val ai = context.applicationInfo
             context.packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault("App")
-        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
+        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase(java.util.Locale.US)
 
         val directPowerIntents = buildList {
             if (manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco")) {

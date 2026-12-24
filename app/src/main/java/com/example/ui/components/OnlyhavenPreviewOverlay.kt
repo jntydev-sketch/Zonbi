@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -115,7 +117,10 @@ fun OnlyhavenPreviewOverlay(
     val savedPostKeys by viewModel.savedPostKeys.collectAsStateWithLifecycle()
 
     var retainedPost by remember { mutableStateOf(parentPost) }
-    LaunchedEffect(parentPost) {
+    val parentIdentityKey = remember(parentPost?.id, parentPost?.postId, parentPost?.sha256) {
+        parentPost?.let { "${it.id}|${it.postId}|${it.sha256}" }
+    }
+    LaunchedEffect(parentIdentityKey) {
         if (parentPost != null) {
             retainedPost = parentPost
         }
@@ -301,12 +306,14 @@ fun OnlyhavenPreviewOverlay(
                                 )
                             }
 
-                            if (onCreatorClick != null && creator.name.isNotBlank()) {
+                            val creatorChipLabel = remember(creator.name, creator.displayName) {
+                                if (creator.name.isNotBlank()) "@${creator.name}" else creator.displayName
+                            }
+                            if (onCreatorClick != null && (creator.id.isNotBlank() || creator.name.isNotBlank()) && creatorChipLabel.isNotBlank()) {
                                 Box(
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                         .clickable {
-                                            onDismiss()
                                             onCreatorClick(creator)
                                         }
                                         .testTag("preview_creator_chip"),
@@ -323,7 +330,7 @@ fun OnlyhavenPreviewOverlay(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = "@${creator.name}",
+                                                text = creatorChipLabel,
                                                 color = Color.White,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
@@ -345,23 +352,26 @@ fun OnlyhavenPreviewOverlay(
 
                         // Right Action Section: Heart Save Button + Carousel Page Counter
                         val lowerSavedPostKeys = remember(savedPostKeys) {
-                            savedPostKeys.map { it.lowercase() }.toSet()
+                            savedPostKeys.map { it.lowercase(Locale.US) }.toSet()
                         }
                         val isSaved = remember(lowerSavedPostKeys, post, currentAttachment, creator.service) {
-                            val pid = post.postId.ifEmpty { post.id }
-                            val curPid = currentAttachment.postId.ifEmpty { currentAttachment.id }
-                            val service = creator.service
+                            val pid = post.postId.ifEmpty { post.id }.trim().lowercase(Locale.US)
+                            val curPid = currentAttachment.postId.ifEmpty { currentAttachment.id }.trim().lowercase(Locale.US)
+                            val postIdRaw = post.id.trim().lowercase(Locale.US)
+                            val curIdRaw = currentAttachment.id.trim().lowercase(Locale.US)
+                            val service = creator.service.trim().lowercase(Locale.US)
                             val candidates = buildSet {
                                 if (service.isNotEmpty()) {
-                                    add("${service}_$pid".lowercase())
-                                    add("${service}_$curPid".lowercase())
-                                    add("${service}_${post.id}".lowercase())
-                                    add("${service}_${currentAttachment.id}".lowercase())
+                                    if (pid.isNotEmpty()) add("${service}_$pid")
+                                    if (curPid.isNotEmpty()) add("${service}_$curPid")
+                                    if (postIdRaw.isNotEmpty()) add("${service}_$postIdRaw")
+                                    if (curIdRaw.isNotEmpty()) add("${service}_$curIdRaw")
+                                } else {
+                                    if (pid.isNotEmpty()) add(pid)
+                                    if (curPid.isNotEmpty()) add(curPid)
+                                    if (postIdRaw.isNotEmpty()) add(postIdRaw)
+                                    if (curIdRaw.isNotEmpty()) add(curIdRaw)
                                 }
-                                if (pid.isNotEmpty()) add(pid.lowercase())
-                                if (curPid.isNotEmpty()) add(curPid.lowercase())
-                                if (post.id.isNotEmpty()) add(post.id.lowercase())
-                                if (currentAttachment.id.isNotEmpty()) add(currentAttachment.id.lowercase())
                             }
 
                             candidates.any { it in lowerSavedPostKeys } ||
@@ -388,7 +398,10 @@ fun OnlyhavenPreviewOverlay(
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(16.dp),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "Item ${pagerState.currentPage + 1} of ${postAttachments.size}"
+                                    }
                                 ) {
                                     Text(
                                         text = "${pagerState.currentPage + 1} / ${postAttachments.size}",
@@ -451,18 +464,32 @@ fun OnlyhavenPreviewOverlay(
                             exit = AppMotion.DefaultFadeOut,
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
+                                .fillMaxWidth()
                                 .zIndex(10f)
-                                .navigationBarsPadding()
-                                .padding(horizontal = 20.dp, vertical = 22.dp)
                         ) {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateContentSize(
-                                        animationSpec = AppMotion.DefaultIntSizeSpec
-                                    ),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.Black.copy(alpha = 0.38f),
+                                                Color.Black.copy(alpha = 0.72f)
+                                            )
+                                        )
+                                    )
+                                    .navigationBarsPadding()
+                                    .padding(start = 20.dp, end = 20.dp, top = 32.dp, bottom = 22.dp)
                             ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateContentSize(
+                                            animationSpec = AppMotion.DefaultIntSizeSpec
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
                                 if (caption.isNotEmpty()) {
                                     BoxWithConstraints(
                                         modifier = Modifier.fillMaxWidth()
@@ -583,6 +610,7 @@ fun OnlyhavenPreviewOverlay(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.testTag("preview_post_date_text")
                                     )
+                                }
                                 }
                             }
                         }

@@ -109,6 +109,7 @@ import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.parseHexColor
 import com.example.ui.theme.privacyImageBlur
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 enum class NotificationFilterTab(val label: String) {
@@ -119,7 +120,40 @@ enum class NotificationFilterTab(val label: String) {
     CATALOGUES("Catalogues")
 }
 
-private val failedNotificationBackfillKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+private const val MAX_FAILED_BACKFILL_CACHE_SIZE = 200
+private const val FAILED_BACKFILL_TTL_MS = 5 * 60 * 1000L
+
+private val failedNotificationBackfillTimestamps = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean {
+        return size > MAX_FAILED_BACKFILL_CACHE_SIZE
+    }
+}
+
+private fun shouldSkipNotificationBackfill(key: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+    synchronized(failedNotificationBackfillTimestamps) {
+        val failedAt = failedNotificationBackfillTimestamps[key] ?: return false
+        if (nowMs - failedAt > FAILED_BACKFILL_TTL_MS) {
+            failedNotificationBackfillTimestamps.remove(key)
+            return false
+        }
+        return true
+    }
+}
+
+private fun recordFailedNotificationBackfill(key: String, nowMs: Long = System.currentTimeMillis()) {
+    synchronized(failedNotificationBackfillTimestamps) {
+        failedNotificationBackfillTimestamps[key] = nowMs
+    }
+}
+
+private fun normalizeNotificationHttpsUrl(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    return if (trimmed.startsWith("http://", ignoreCase = true)) {
+        "https://" + trimmed.substring(7)
+    } else {
+        trimmed
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -148,11 +182,20 @@ fun NotificationsScreen(
     val deletedCatalogIds by viewModel.deletedCatalogIds.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableStateOf(NotificationFilterTab.ALL) }
-    var showFilterSheet by remember { mutableStateOf(false) }
-    var showClearConfirmSheet by remember { mutableStateOf(false) }
+    var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var showClearConfirmSheet by rememberSaveable { mutableStateOf(false) }
 
     // Track in-flight row collapse animations so each notification smoothly shrinks before Room removal
     val deletingIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val pendingIds = deletingIds.entries.filter { it.value }.map { it.key }
+            pendingIds.forEach { pendingId ->
+                viewModel.deleteNotification(pendingId)
+            }
+        }
+    }
 
     LaunchedEffect(notifications) {
         val currentIds = notifications.map { it.id }.toHashSet()
@@ -166,7 +209,9 @@ fun NotificationsScreen(
             deletingIds[notificationId] = true
             coroutineScope.launch {
                 delay(400L)
-                viewModel.deleteNotification(notificationId)
+                if (deletingIds[notificationId] == true) {
+                    viewModel.deleteNotification(notificationId)
+                }
             }
         }
     }
@@ -212,6 +257,8 @@ fun NotificationsScreen(
     }
 
     LaunchedEffect(allStudios, allActors) {
+        com.example.ui.components.awaitScreenTransitionSettled(transitionSettledState)
+        delay(300L)
         viewModel.reconcileUnreadSubStudioNotifications()
     }
 
@@ -229,6 +276,7 @@ fun NotificationsScreen(
     }
 
     val savedOnlyhavenCreators by viewModel.savedOnlyhavenCreators.collectAsStateWithLifecycle()
+    val savedPawchiveCreators by viewModel.savedPawchiveCreators.collectAsStateWithLifecycle()
     val backgroundSyncState by viewModel.backgroundSyncState.collectAsStateWithLifecycle()
 
     val actorCount = remember(notifications) {
@@ -245,9 +293,14 @@ fun NotificationsScreen(
     }
     val monitoredOnlyhavenCount = remember(
         backgroundSyncState.onlyhavenNotificationsEnabled,
-        savedOnlyhavenCreators
+        savedOnlyhavenCreators,
+        savedPawchiveCreators
     ) {
-        if (backgroundSyncState.onlyhavenNotificationsEnabled) savedOnlyhavenCreators.size else 0
+        if (backgroundSyncState.onlyhavenNotificationsEnabled) {
+            (savedOnlyhavenCreators + savedPawchiveCreators)
+                .distinctBy { "${it.service.trim().lowercase(Locale.US)}_${it.id.trim().lowercase(Locale.US)}" }
+                .size
+        } else 0
     }
     val monitoredCataloguesCount = remember(
         backgroundSyncState.sexMexNotificationsEnabled,
@@ -259,18 +312,18 @@ fun NotificationsScreen(
         customPornhubCatalogues,
         customXhamsterCatalogues
     ) {
-        val deleted = deletedCatalogIds.map { it.trim().lowercase() }.toSet()
-        val sexMexKey = com.example.notifications.NotificationSyncEngine.SEXMEX_CATALOG_ID.trim().lowercase()
+        val deleted = deletedCatalogIds.map { it.trim().lowercase(Locale.US) }.toSet()
+        val sexMexKey = com.example.notifications.NotificationSyncEngine.SEXMEX_CATALOG_ID.trim().lowercase(Locale.US)
         val sexMex = if (backgroundSyncState.sexMexNotificationsEnabled && sexMexKey !in deleted) 1 else 0
         val phCount = if (backgroundSyncState.pornhubNotificationsEnabled) {
             customPornhubCatalogues.count { cat ->
-                val key = cat.id.trim().lowercase()
+                val key = cat.id.trim().lowercase(Locale.US)
                 key in backgroundSyncState.enabledPornhubCatalogueIds && key !in deleted
             }
         } else 0
         val xhCount = if (backgroundSyncState.xhamsterNotificationsEnabled) {
             customXhamsterCatalogues.count { cat ->
-                val key = cat.id.trim().lowercase()
+                val key = cat.id.trim().lowercase(Locale.US)
                 key in backgroundSyncState.enabledXhamsterCatalogueIds && key !in deleted
             }
         } else 0
@@ -279,10 +332,10 @@ fun NotificationsScreen(
     val customCatalogueAvatarById = remember(customPornhubCatalogues, customXhamsterCatalogues) {
         buildMap<String, String> {
             customPornhubCatalogues.forEach { cat ->
-                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(), cat.avatarUrl.trim())
+                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
             }
             customXhamsterCatalogues.forEach { cat ->
-                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(), cat.avatarUrl.trim())
+                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
             }
         }
     }
@@ -327,9 +380,9 @@ fun NotificationsScreen(
     val studiosByLookupKey = remember(allStudios) {
         buildMap<String, StudioEntity> {
             allStudios.forEach { studio ->
-                if (studio.id.isNotBlank()) put("id:${studio.id.trim().lowercase()}", studio)
-                if (!studio.stashDbId.isNullOrBlank()) put("stash:${studio.stashDbId.trim().lowercase()}", studio)
-                if (studio.name.isNotBlank()) put("name:${studio.name.trim().lowercase()}", studio)
+                if (studio.id.isNotBlank()) put("id:${studio.id.trim().lowercase(Locale.US)}", studio)
+                if (!studio.stashDbId.isNullOrBlank()) put("stash:${studio.stashDbId.trim().lowercase(Locale.US)}", studio)
+                if (studio.name.isNotBlank()) put("name:${studio.name.trim().lowercase(Locale.US)}", studio)
             }
         }
     }
@@ -365,7 +418,7 @@ fun NotificationsScreen(
                         subtitle = when (tab) {
                             NotificationFilterTab.ALL -> "Show all actor, studio, and catalogue updates"
                             NotificationFilterTab.UNREAD -> "Only updates you haven't opened yet"
-                            NotificationFilterTab.ACTORS -> "New scenes from saved actors"
+                            NotificationFilterTab.ACTORS -> "New scenes from saved actors & models"
                             NotificationFilterTab.STUDIOS -> "New scenes from saved studios"
                             NotificationFilterTab.CATALOGUES -> "New scenes from SexMex, PornHub & xHamster"
                         },
@@ -407,7 +460,7 @@ fun NotificationsScreen(
                             showFilterSheet = false
                         },
                         colors = colors,
-                        modifier = Modifier.testTag("notifications_filter_${tab.name.lowercase()}")
+                        modifier = Modifier.testTag("notifications_filter_${tab.name.lowercase(Locale.US)}")
                     )
                     if (index < NotificationFilterTab.entries.lastIndex) {
                         SettingsDivider(colors = colors)
@@ -586,7 +639,7 @@ fun NotificationsScreen(
                                     contentColor = colors.primaryButtonText
                                 ),
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 64.dp, minHeight = 42.dp)
+                                    .defaultMinSize(minWidth = 64.dp, minHeight = 48.dp)
                                     .testTag("notifications_enable_permission_button")
                             ) {
                                 Text("Enable", fontSize = 13.sp, fontWeight = FontWeight.Bold)
@@ -741,7 +794,7 @@ fun NotificationsScreen(
                             start = SettingsTokens.PageGutter,
                             end = SettingsTokens.PageGutter,
                             top = 8.dp,
-                            bottom = 116.dp
+                            bottom = LocalNavBarBottomInset.current + 24.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
                     ) {
@@ -784,8 +837,8 @@ fun NotificationsScreen(
                                                     ) {
                                                         val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
                                                         val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
-                                                        val srcIdKey = notification.sourceId.trim().lowercase()
-                                                        val srcNameKey = notification.sourceName.trim().lowercase()
+                                                        val srcIdKey = notification.sourceId.trim().lowercase(Locale.US)
+                                                        val srcNameKey = notification.sourceName.trim().lowercase(Locale.US)
                                                         val isSexMexContext = isSexMexRelatedNotification(notification)
                                                         val matchedActor = when {
                                                             isSexMexContext -> com.example.notifications.NotificationSyncEngine
@@ -883,8 +936,8 @@ fun NotificationsScreen(
                                                     ) {
                                                         val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
                                                         val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
-                                                        val srcIdKey = notification.sourceId.trim().lowercase()
-                                                        val srcNameKey = notification.sourceName.trim().lowercase()
+                                                        val srcIdKey = notification.sourceId.trim().lowercase(Locale.US)
+                                                        val srcNameKey = notification.sourceName.trim().lowercase(Locale.US)
                                                         val isSexMexContext = isSexMexRelatedNotification(notification)
                                                         val matchedActor = when {
                                                             isSexMexContext -> com.example.notifications.NotificationSyncEngine
@@ -1093,8 +1146,8 @@ private fun NotificationSettingsRow(
             val isJav = notification.isJavStash || matchedActor?.isJavStash == true || matchedStudio?.isJavStash == true
             val isActorLookup = presentation.isPortraitAvatar
             val lookupName = presentation.backfillLookupName
-            val backfillCacheKey = "${if (isActorLookup) "A" else "S"}:${if (isJav) "J" else "M"}:${lookupName.lowercase()}"
-            if (lookupName.isNotBlank() && backfillCacheKey !in failedNotificationBackfillKeys) {
+            val backfillCacheKey = "${if (isActorLookup) "A" else "S"}:${if (isJav) "J" else "M"}:${lookupName.lowercase(Locale.US)}"
+            if (lookupName.isNotBlank() && !shouldSkipNotificationBackfill(backfillCacheKey)) {
                 val apiKey = if (isJav) {
                     javstashApiKey.ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
                 } else {
@@ -1113,12 +1166,12 @@ private fun NotificationSettingsRow(
                         isJavStash = isJav
                     )
                 }
-                val cleanResolved = resolved?.trim()?.replace("http://", "https://")?.takeIf { it.isNotEmpty() }
+                val cleanResolved = resolved?.let { normalizeNotificationHttpsUrl(it) }?.takeIf { it.isNotEmpty() }
                 if (!cleanResolved.isNullOrBlank() && cleanResolved != primaryImageUrl) {
                     fetchedLiveImageUrl = cleanResolved
                     onBackfillSourceImage(cleanResolved)
                 } else {
-                    failedNotificationBackfillKeys.add(backfillCacheKey)
+                    recordFailedNotificationBackfill(backfillCacheKey)
                 }
             }
         } else if (!primaryImageUrl.isNullOrBlank() &&
@@ -1205,7 +1258,7 @@ private fun NotificationSettingsRow(
                     )
                 } else {
                     Text(
-                        text = presentation.displaySourceName.trim().take(1).uppercase().ifEmpty { "?" },
+                        text = presentation.displaySourceName.trim().take(1).uppercase(Locale.US).ifEmpty { "?" },
                         color = colors.textSecondary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.Bold
@@ -1248,7 +1301,7 @@ private fun NotificationSettingsRow(
                     }
                     else -> {
                         Text(
-                            text = presentation.displaySourceName.trim().take(1).uppercase().ifEmpty { "?" },
+                            text = presentation.displaySourceName.trim().take(1).uppercase(Locale.US).ifEmpty { "?" },
                             color = Color.White.copy(alpha = 0.85f),
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
@@ -1421,7 +1474,7 @@ internal fun resolveNotificationRowPresentation(
             val portraitUrl = (matchedActor.imageUrl.trim().takeIf { it.isNotEmpty() }
                 ?: nonLogoSourceImage
                 ?: scenePerfAvatar)
-                ?.replace("http://", "https://")
+                ?.let { normalizeNotificationHttpsUrl(it) }
 
             val metaParts = buildList {
                 add("SexMex")
@@ -1448,7 +1501,7 @@ internal fun resolveNotificationRowPresentation(
                     !isActorSource && it.isNotEmpty()
                 }
                 ?: com.example.network.SexMexScraper.SEXMEX_LOGO_URL)
-                .replace("http://", "https://")
+                .let { normalizeNotificationHttpsUrl(it) }
 
             val metaParts = buildList {
                 if (cleanPerformerNames.isNotEmpty()) {
@@ -1485,7 +1538,7 @@ internal fun resolveNotificationRowPresentation(
             ?: customCatalogueAvatarUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: notification.sourceImageUrl.trim().takeIf { it.isNotEmpty() }
             ?: sceneJsonFallbackImage)
-            ?.replace("http://", "https://")
+            ?.let { normalizeNotificationHttpsUrl(it) }
     } else {
         (matchedStudio?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: matchedStudio?.imageUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -1494,7 +1547,7 @@ internal fun resolveNotificationRowPresentation(
             ?: sceneJsonFallbackImage
             ?: com.example.network.StashDbApiService.getCachedStudioLogo(notification.sourceName)
             ?: notification.studioName?.let { com.example.network.StashDbApiService.getCachedStudioLogo(it) })
-            ?.replace("http://", "https://")
+            ?.let { normalizeNotificationHttpsUrl(it) }
     }
 
     val displaySourceName = if (
@@ -1515,7 +1568,7 @@ internal fun resolveNotificationRowPresentation(
     val metaParts = buildList {
         when {
             isOnlyhavenCreatorSource -> {
-                add("Onlyhaven")
+                add(notification.studioName?.trim()?.takeIf { it.isNotEmpty() } ?: "Onlyhaven")
                 if (!notification.sceneDate.isNullOrBlank()) {
                     add(notification.sceneDate)
                 }
@@ -1643,12 +1696,12 @@ private fun resolveMatchedStudioForNotification(
 ): StudioEntity? {
     val directMatched = notification.studioId
         ?.trim()
-        ?.lowercase()
+        ?.lowercase(Locale.US)
         ?.takeIf { it.isNotEmpty() }
         ?.let { studiosByLookupKey["stash:$it"] ?: studiosByLookupKey["id:$it"] }
         ?: notification.studioName
             ?.trim()
-            ?.lowercase()
+            ?.lowercase(Locale.US)
             ?.takeIf { it.isNotEmpty() }
             ?.let { studiosByLookupKey["name:$it"] }
 

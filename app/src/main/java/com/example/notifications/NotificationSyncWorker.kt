@@ -31,6 +31,7 @@ class NotificationSyncWorker(
             }
 
             if (!NotificationSyncEngine.hasAnyMonitoredSources(applicationContext)) {
+                NotificationSyncScheduler.cancelPeriodicSync(applicationContext)
                 NotificationSyncMetadata.recordSyncCompleted(
                     context = applicationContext,
                     source = triggerSource,

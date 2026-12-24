@@ -99,7 +99,15 @@ object SceneNotificationHelper {
             ) == PackageManager.PERMISSION_GRANTED
             if (!granted) return false
         }
-        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channel = manager?.getNotificationChannel(CHANNEL_ID)
+            if (channel != null && channel.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
     }
 
     fun hasRequestedRuntimePermission(context: Context): Boolean =
@@ -177,8 +185,13 @@ object SceneNotificationHelper {
      * [SUMMARY_NOTIFICATION_ID].
      */
     internal fun notificationIdFor(notificationId: String): Int {
-        val positiveHash = notificationId.hashCode() and 0x7FFFFFFF
-        val candidate = if (positiveHash == 0) 1 else positiveHash
+        var hash = -0x340d631b7bdddcdbL
+        for (i in notificationId.indices) {
+            hash = hash xor notificationId[i].code.toLong()
+            hash *= 0x100000001b3L
+        }
+        val folded = ((hash xor (hash ushr 32)).toInt()) and 0x7FFFFFFF
+        val candidate = if (folded == 0) 1 else folded
         return if (candidate == SUMMARY_NOTIFICATION_ID) candidate + 1 else candidate
     }
 
@@ -207,33 +220,60 @@ object SceneNotificationHelper {
     fun cancelAllSystemNotifications(context: Context) {
         runCatching {
             val compatManager = NotificationManagerCompat.from(context)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                val activeAlerts = systemManager?.activeNotifications?.filter { sbn ->
-                    sbn.notification.group == GROUP_KEY_SCENE_ALERTS ||
-                        sbn.id == SUMMARY_NOTIFICATION_ID ||
-                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sbn.notification.channelId == CHANNEL_ID)
-                }.orEmpty()
-                if (activeAlerts.isNotEmpty()) {
-                    activeAlerts.forEach { sbn -> compatManager.cancel(sbn.id) }
-                } else {
-                    compatManager.cancel(SUMMARY_NOTIFICATION_ID)
-                }
+            val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val activeAlerts = systemManager?.activeNotifications?.filter { sbn ->
+                sbn.notification.group == GROUP_KEY_SCENE_ALERTS ||
+                    sbn.id == SUMMARY_NOTIFICATION_ID ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sbn.notification.channelId == CHANNEL_ID)
+            }.orEmpty()
+            if (activeAlerts.isNotEmpty()) {
+                activeAlerts.forEach { sbn -> compatManager.cancel(sbn.id) }
             } else {
-                compatManager.cancelAll()
+                compatManager.cancel(SUMMARY_NOTIFICATION_ID)
             }
         }
     }
 
     private fun pruneOrphanedGroupSummary(context: Context, compatManager: NotificationManagerCompat) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val activeGroupItems = systemManager.activeNotifications.filter { sbn ->
             sbn.notification.group == GROUP_KEY_SCENE_ALERTS
         }
-        val remainingChildren = activeGroupItems.count { it.id != SUMMARY_NOTIFICATION_ID }
-        if (remainingChildren == 0 && activeGroupItems.any { it.id == SUMMARY_NOTIFICATION_ID }) {
-            compatManager.cancel(SUMMARY_NOTIFICATION_ID)
+        val remainingChildren = activeGroupItems.filter { it.id != SUMMARY_NOTIFICATION_ID }
+        val hasSummary = activeGroupItems.any { it.id == SUMMARY_NOTIFICATION_ID }
+        if (remainingChildren.size <= 1) {
+            if (hasSummary) {
+                compatManager.cancel(SUMMARY_NOTIFICATION_ID)
+            }
+        } else if (hasSummary) {
+            runCatching {
+                val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                val summaryTapIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_OPEN_NOTIFICATIONS_INBOX, true)
+                }
+                val summaryPendingIntent = PendingIntent.getActivity(
+                    context,
+                    SUMMARY_NOTIFICATION_ID,
+                    summaryTapIntent,
+                    pendingFlags
+                )
+                val count = remainingChildren.size
+                val summaryBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_notification_bell)
+                    .setContentTitle("$count new alerts")
+                    .setContentText("Tap to view notifications")
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setAutoCancel(true)
+                    .setContentIntent(summaryPendingIntent)
+                    .setGroup(GROUP_KEY_SCENE_ALERTS)
+                    .setGroupSummary(true)
+                    .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY)
+                    .setSilent(true)
+                compatManager.notify(SUMMARY_NOTIFICATION_ID, summaryBuilder.build())
+            }
         }
     }
 
@@ -288,7 +328,18 @@ object SceneNotificationHelper {
         if (!hasNotificationPermission(context)) return
 
         val manager = NotificationManagerCompat.from(context)
-        val useGroupSummary = items.size > 1
+        val systemManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val existingActiveIds = runCatching {
+            systemManager?.activeNotifications
+                ?.asSequence()
+                ?.filter { it.notification.group == GROUP_KEY_SCENE_ALERTS && it.id != SUMMARY_NOTIFICATION_ID }
+                ?.map { it.id }
+                ?.toHashSet()
+                ?: emptySet()
+        }.getOrDefault(emptySet())
+        val incomingOsIds = items.mapTo(HashSet()) { notificationIdFor(it.notification.id) }
+        val totalActiveCount = (existingActiveIds + incomingOsIds).size
+        val useGroupSummary = totalActiveCount > 1
         val childAlertBehavior = if (useGroupSummary) {
             NotificationCompat.GROUP_ALERT_SUMMARY
         } else {
@@ -369,7 +420,8 @@ object SceneNotificationHelper {
 
             try {
                 manager.notify(osNotificationId, builder.build())
-            } catch (_: SecurityException) {
+            } catch (e: SecurityException) {
+                android.util.Log.w("SceneNotificationHelper", "Notification permission denied while posting alert", e)
                 return
             }
         }
@@ -387,17 +439,17 @@ object SceneNotificationHelper {
             )
 
             val inboxStyle = NotificationCompat.InboxStyle()
-                .setBigContentTitle("${items.size} new alerts")
+                .setBigContentTitle("$totalActiveCount new alerts")
             builtSpecs.takeLast(5).reversed().forEach { (_, spec) ->
                 inboxStyle.addLine(spec.summaryLine)
             }
-            if (items.size > 5) {
-                inboxStyle.setSummaryText("+${items.size - 5} more alerts")
+            if (totalActiveCount > 5) {
+                inboxStyle.setSummaryText("+${totalActiveCount - 5} more alerts")
             }
 
             val summaryBuilder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_notification_bell)
-                .setContentTitle("${items.size} new alerts")
+                .setContentTitle("$totalActiveCount new alerts")
                 .setContentText(builtSpecs.joinToString(", ") { it.second.displaySourceName })
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
@@ -414,7 +466,7 @@ object SceneNotificationHelper {
                 summaryBuilder.setPublicVersion(
                     NotificationCompat.Builder(context, CHANNEL_ID)
                         .setSmallIcon(R.drawable.ic_notification_bell)
-                        .setContentTitle("${items.size} new updates")
+                        .setContentTitle("$totalActiveCount new updates")
                         .setContentText("Unlock to view details")
                         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                         .build()
@@ -423,8 +475,8 @@ object SceneNotificationHelper {
 
             try {
                 manager.notify(SUMMARY_NOTIFICATION_ID, summaryBuilder.build())
-            } catch (_: SecurityException) {
-                // Ignored if permission was revoked at runtime
+            } catch (e: SecurityException) {
+                android.util.Log.w("SceneNotificationHelper", "Notification permission denied while posting summary", e)
             }
         }
     }
@@ -437,7 +489,11 @@ object SceneNotificationHelper {
         if (trimmed.isBlank()) return@withContext null
 
         val isLocalFile = trimmed.startsWith("file://", ignoreCase = true) || trimmed.startsWith("/")
-        val cleanUrl = if (isLocalFile) trimmed else trimmed.replace("http://", "https://")
+        val cleanUrl = when {
+            isLocalFile -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+            else -> trimmed
+        }
 
         // 1. Primary path: Use global Coil ImageLoader (supports SVG studio logos via SvgDecoder, AVIF/HEIF guard, file:// URIs, and disk cache)
         try {
@@ -558,7 +614,24 @@ object SceneNotificationHelper {
             } else {
                 ""
             }
+        }.let { raw ->
+            if (usePortraitAvatar && (
+                    raw.equals(PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL, ignoreCase = true) ||
+                        raw.equals(XhamsterCatalogScraper.XHAMSTER_LOGO_URL, ignoreCase = true)
+                    )
+            ) {
+                ""
+            } else {
+                raw
+            }
         }
+
+        val isPawchiveCreator = isOnlyhavenCreatorSource && (
+            notification.studioName.equals("Pawchive", ignoreCase = true) ||
+                com.example.network.PawchiveScraper.isPawchiveService(
+                    notification.studioId?.removePrefix("onlyhaven_").orEmpty()
+                )
+            )
 
         val sexMexPerformerNames = if (isSexMexNotification && !isActorSource) {
             NotificationSyncEngine.extractCleanSexMexPerformerNames(
@@ -572,6 +645,7 @@ object SceneNotificationHelper {
 
         val sourceLabel = when {
             isActorSource -> "Saved Actor"
+            isPawchiveCreator -> "Saved Pawchive Model"
             isOnlyhavenCreatorSource -> "Saved Onlyhaven Model"
             isSexMexCatalogue -> "SexMex Catalogue"
             isPornhubCatalogue -> "PornHub Catalogue"

@@ -762,7 +762,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isTabDrawPassComplete.value = true
         _startupWarmupState.update { cur ->
             cur.copy(
-                progress = maxOf(cur.progress, 0.88f),
+                progress = maxOf(cur.progress, 0.52f),
                 isTabDrawPassActive = false
             )
         }
@@ -928,17 +928,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val preHydrationRemovedEKentaiSavedKeys = Collections.synchronizedSet(HashSet<String>())
     private val attemptedSavedStashHydrationIds = Collections.synchronizedSet(HashSet<String>())
 
-    private val _homeSkeletonBlueprint = MutableStateFlow(loadHomeSkeletonBlueprintSync())
+    private val _homeSkeletonBlueprint = MutableStateFlow(com.example.ui.util.HomeSkeletonBlueprint.defaultSlots())
     val homeSkeletonBlueprint: StateFlow<List<com.example.ui.util.HomeSkeletonCatalogSlot>> =
         _homeSkeletonBlueprint.asStateFlow()
 
-    private fun loadHomeSkeletonBlueprintSync(): List<com.example.ui.util.HomeSkeletonCatalogSlot> {
-        return runCatching {
-            val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
-            com.example.ui.util.HomeSkeletonBlueprint.fromJson(
-                prefs.getString(com.example.ui.util.HomeSkeletonBlueprint.PREFS_KEY, null)
-            )
-        }.getOrElse { com.example.ui.util.HomeSkeletonBlueprint.defaultSlots() }
+    private fun hydrateHomeSkeletonBlueprintAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val loaded = runCatching {
+                val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
+                com.example.ui.util.HomeSkeletonBlueprint.fromJson(
+                    prefs.getString(com.example.ui.util.HomeSkeletonBlueprint.PREFS_KEY, null)
+                )
+            }.getOrNull()
+            if (!loaded.isNullOrEmpty()) {
+                _homeSkeletonBlueprint.value = loaded
+            }
+        }
     }
 
     @Volatile
@@ -1023,7 +1028,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 navBarStyle = com.example.data.local.entity.NavBarStyle.fromId(
                     prefs.getString("startup_nav_bar_style", com.example.data.local.entity.NavBarStyle.MOCHY_FROSTED.id)
                 ).id,
-                showSavedPerformerHeartBadge = prefs.getBoolean("startup_saved_performer_heart_badge", true),
+                showSavedPerformerHeartBadge = true,
                 sceneDetailsDominantColor = prefs.getBoolean("startup_scene_details_dominant_color", false),
                 animationDurationMs = prefs.getInt(
                     "startup_animation_duration_ms",
@@ -1041,11 +1046,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 disabledCatalogIds = parseStringArray(prefs.getString("startup_disabled_catalog_ids_json", null)),
                 catalogOrder = parseStringArray(prefs.getString("startup_catalog_order_json", null)),
-                hideHomeCatalogSortLabels = prefs.getBoolean("startup_hide_home_catalog_sort_labels", true),
+                hideHomeCatalogSortLabels = true,
                 customCatalogNamesJson = prefs.getString("startup_custom_catalog_names_json", "{}").orEmpty().ifBlank { "{}" },
                 logoOnLandscape = prefs.getBoolean("startup_logo_on_landscape", true),
                 javstashLogoOnLandscape = prefs.getBoolean("startup_javstash_logo_on_landscape", false),
-                logoOnDetails = prefs.getBoolean("startup_logo_on_details", true),
+                logoOnDetails = true,
                 showSceneDurationBadge = true,
                 studioLogoConfigsJson = prefs.getString("startup_studio_logo_configs_json", "{}").orEmpty().ifBlank { "{}" },
                 heroModeEnabled = prefs.getBoolean("startup_hero_mode_enabled", false),
@@ -1059,8 +1064,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrElse { SettingsEntity() }
     }
 
+    @Volatile
+    private var lastPersistedStartupSnapshotHash: Int? = null
+
     private fun persistStartupSettingsSnapshot(sett: SettingsEntity) {
         com.example.ui.components.AppMotion.updateDurationMs(sett.animationDurationMs)
+        val passcodeActive = sett.isPasscodeEnabled && sett.passcodeHash.isNotBlank()
+        val sanitizedKeywords = com.example.data.util.CompilationFilterPolicy.sanitizeKeywords(sett.compilationExcludedKeywords)
+        val navStyleId = com.example.data.local.entity.NavBarStyle.fromId(sett.navBarStyle).id
+        val heroStyleId = com.example.data.local.entity.HeroDisplayStyle.fromId(sett.heroDisplayStyle).id
+        val snapshotHash = java.util.Objects.hash(
+            sett.currentTheme,
+            sett.accentColorHex,
+            sett.iconStyle,
+            sett.betaTestPrivacy,
+            sett.navBarHeightDp,
+            sett.navBarTransparency,
+            sett.navBarBlurDp,
+            sett.navBarActiveTabBlurDp,
+            sett.navBarActiveTabIntensity,
+            navStyleId,
+            sett.sceneDetailsDominantColor,
+            sett.animationDurationMs.coerceIn(100, 700),
+            sett.showHeaderIconCircles,
+            sett.hideUpcomingJavScenes,
+            sett.hideStashCompilations,
+            sanitizedKeywords,
+            sett.disabledCatalogIds,
+            sett.catalogOrder,
+            sett.customCatalogNamesJson,
+            sett.logoOnLandscape,
+            sett.javstashLogoOnLandscape,
+            sett.studioLogoConfigsJson,
+            sett.heroModeEnabled,
+            heroStyleId,
+            sett.heroCatalogIds,
+            passcodeActive
+        )
+        if (lastPersistedStartupSnapshotHash == snapshotHash) return
+        lastPersistedStartupSnapshotHash = snapshotHash
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val prefs = getApplication<Application>().getSharedPreferences("startup_prefs_v1", Context.MODE_PRIVATE)
@@ -1070,43 +1112,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .putString("startup_accent_hex", sett.accentColorHex)
                     .putString("startup_icon_style", sett.iconStyle)
                     .putBoolean("startup_beta_privacy", sett.betaTestPrivacy)
-                    .putBoolean("startup_edge_effect", sett.edgeEffectEnabled)
                     .putInt("startup_nav_height_dp", sett.navBarHeightDp)
                     .putFloat("startup_nav_transparency", sett.navBarTransparency)
                     .putInt("startup_nav_blur_dp", sett.navBarBlurDp)
                     .putInt("startup_nav_active_blur_dp", sett.navBarActiveTabBlurDp)
                     .putFloat("startup_nav_active_intensity", sett.navBarActiveTabIntensity)
-                    .putString(
-                        "startup_nav_bar_style",
-                        com.example.data.local.entity.NavBarStyle.fromId(sett.navBarStyle).id
-                    )
-                    .putBoolean("startup_saved_performer_heart_badge", sett.showSavedPerformerHeartBadge)
+                    .putString("startup_nav_bar_style", navStyleId)
                     .putBoolean("startup_scene_details_dominant_color", sett.sceneDetailsDominantColor)
                     .putInt("startup_animation_duration_ms", sett.animationDurationMs.coerceIn(100, 700))
                     .putBoolean("startup_header_icon_circles", sett.showHeaderIconCircles)
                     .putBoolean("startup_hide_upcoming_jav_scenes", sett.hideUpcomingJavScenes)
                     .putBoolean("startup_hide_stash_compilations", sett.hideStashCompilations)
-                    .putString(
-                        "startup_compilation_excluded_keywords_json",
-                        JSONArray(
-                            com.example.data.util.CompilationFilterPolicy.sanitizeKeywords(sett.compilationExcludedKeywords)
-                        ).toString()
-                    )
+                    .putString("startup_compilation_excluded_keywords_json", JSONArray(sanitizedKeywords).toString())
                     .putString("startup_disabled_catalog_ids_json", JSONArray(sett.disabledCatalogIds).toString())
                     .putString("startup_catalog_order_json", JSONArray(sett.catalogOrder).toString())
-                    .putBoolean("startup_hide_home_catalog_sort_labels", sett.hideHomeCatalogSortLabels)
                     .putString("startup_custom_catalog_names_json", sett.customCatalogNamesJson.trim().ifBlank { "{}" })
                     .putBoolean("startup_logo_on_landscape", sett.logoOnLandscape)
                     .putBoolean("startup_javstash_logo_on_landscape", sett.javstashLogoOnLandscape)
-                    .putBoolean("startup_logo_on_details", sett.logoOnDetails)
-                    .putBoolean("startup_show_scene_duration_badge", sett.showSceneDurationBadge)
                     .putString("startup_studio_logo_configs_json", sett.studioLogoConfigsJson.trim().ifBlank { "{}" })
                     .putBoolean("startup_hero_mode_enabled", sett.heroModeEnabled)
-                    .putString(
-                        "startup_hero_display_style",
-                        com.example.data.local.entity.HeroDisplayStyle.fromId(sett.heroDisplayStyle).id
-                    )
+                    .putString("startup_hero_display_style", heroStyleId)
                     .putString("startup_hero_catalog_ids_json", JSONArray(sett.heroCatalogIds).toString())
+                    .putBoolean("startup_passcode_enabled", passcodeActive)
                     .apply()
             }
         }
@@ -1137,6 +1164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
 
             var activeSettings = SettingsEntity()
+            var roomSettingsReadSucceeded = false
             var linksSnapshot: List<LinkEntity> = emptyList()
             var actorsSnapshot: List<ActorEntity> = emptyList()
             var studiosSnapshot: List<StudioEntity> = emptyList()
@@ -1157,24 +1185,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 activeSettings = loadedSettings
+                roomSettingsReadSucceeded = true
                 latestAuthoritativeSettings = activeSettings
                 com.example.ui.components.AppMotion.updateDurationMs(activeSettings.animationDurationMs)
                 linksSnapshot = existingLinks
                 actorsSnapshot = existingActors
                 studiosSnapshot = existingStudios
 
-                // Clean obsolete test & demo scenes
+                // Clean obsolete test & demo scenes atomically inside a single transaction
                 val demoLinksToDelete = existingLinks.filter {
                     it.id.startsWith("demo_") || it.id.startsWith("test_scene_") || it.id.startsWith("scene_raissa_")
                 }
                 if (demoLinksToDelete.isNotEmpty()) {
-                    demoLinksToDelete.forEach { repository.deleteLinkById(it.id) }
+                    repository.runInTransaction {
+                        demoLinksToDelete.forEach { repository.deleteLinkById(it.id) }
+                    }
                     val deletedIds = demoLinksToDelete.mapTo(HashSet()) { it.id }
                     linksSnapshot = existingLinks.filterNot { it.id in deletedIds }
                 }
 
-                // Seed default API Keys ONLY ONCE on first install using defaultKeysSeeded flag (and seed javstashApiKey on upgrade)
-                if (!activeSettings.defaultKeysSeeded || activeSettings.javstashApiKey.isBlank()) {
+                // Seed default API Keys strictly ONCE on first install (never overwrite user-cleared keys)
+                if (!activeSettings.defaultKeysSeeded) {
                     var updatedSett = activeSettings.copy(defaultKeysSeeded = true)
                     if (updatedSett.realDebridApiKey.isBlank()) {
                         updatedSett = updatedSett.copy(realDebridApiKey = com.example.data.TestDefaults.RD_KEY)
@@ -1257,10 +1288,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 initialSeedReadySignal.complete(Unit)
             }
 
-            // 1. Security Gate: Verify passcode status BEFORE mounting MainAppShell or starting Home feeds
-            val lockedNow = activeSettings.isPasscodeEnabled &&
-                activeSettings.passcodeHash.isNotBlank() &&
-                !_hasUnlockedThisSession
+            // 1. Security Gate (Fail-Closed): Verify passcode status BEFORE mounting MainAppShell or starting Home feeds.
+            //    If Room failed to read settings, consult the cached passcode flag so we never silently fail open.
+            val cachedPasscodeHint = !roomSettingsReadSucceeded && runCatching {
+                app.getSharedPreferences("startup_prefs_v1", Context.MODE_PRIVATE)
+                    .getBoolean("startup_passcode_enabled", false)
+            }.getOrDefault(false)
+            val lockedNow = !_hasUnlockedThisSession && (
+                (activeSettings.isPasscodeEnabled && activeSettings.passcodeHash.isNotBlank()) ||
+                    cachedPasscodeHint
+                )
             if (lockedNow) {
                 _isAppLocked.value = true
                 _isTabDrawPassComplete.value = true
@@ -1298,30 +1335,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            val activityManager = app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-            val canPrewarmPlayerDuringSplash = shouldPlaySplash &&
-                activityManager?.isLowRamDevice != true &&
-                !com.example.AppMemoryGuard.isMemoryConstrained.value
-            if (canPrewarmPlayerDuringSplash && hasPrewarmedPlayerPipeline.compareAndSet(false, true)) {
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        com.example.ui.components.PlayerFactory.prewarmPlayerPipeline(app)
-                    }
-                }
-            }
-
             // 4. Adaptive Frame-Driven Warmup Budget + Productive Live Cover Pre-Decoding:
             //    While the cold-start splash plays its visual floor (~340-580ms), watch for the
             //    first live Home scenes to arrive and pre-decode up to 6 covers at exact card
             //    dimensions (falling back to up to 4 Vault covers if offline / no Home response yet).
+            //    MediaCodec/SimpleCache player prewarm is deferred until AFTER the reveal completes.
             val predecodedCoverKeys = Collections.synchronizedSet(HashSet<String>())
             val imageLoader = coil.Coil.imageLoader(app)
-            fun enqueueExactCompactCoverPredecode(scene: StashScene) {
-                if (predecodedCoverKeys.size >= 6) return
-                val cover = scene.coverUrl?.trim().orEmpty()
+            fun enqueueCoverPredecode(coverUrl: String, isJavStash: Boolean, maxCount: Int = 6) {
+                if (predecodedCoverKeys.size >= maxCount) return
+                val cover = coverUrl.trim()
                 if (cover.isEmpty() || !predecodedCoverKeys.add(cover)) return
                 val (targetW, targetH) = com.example.ui.startup.StartupSessionCoordinator
-                    .computeCompactCoverPredecodeSize(app, scene.isJavStash)
+                    .computeCompactCoverPredecodeSize(app, isJavStash)
                 val req = coil.request.ImageRequest.Builder(app)
                     .data(cover)
                     .size(targetW, targetH)
@@ -1350,7 +1376,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }.collect { topScenes ->
                         if (topScenes.isNotEmpty()) {
                             runCatching {
-                                topScenes.forEach(::enqueueExactCompactCoverPredecode)
+                                topScenes.forEach { scene ->
+                                    enqueueCoverPredecode(scene.coverUrl.orEmpty(), scene.isJavStash, maxCount = 6)
+                                }
+                            }
+                            if (predecodedCoverKeys.size >= 6) {
+                                kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]?.cancel()
                             }
                         }
                     }
@@ -1388,23 +1419,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         launch {
                             runCatching {
                                 linksSnapshot.take(4).forEach { link ->
-                                    val cover = link.coverImage.trim()
-                                    if (cover.isNotEmpty() && predecodedCoverKeys.add(cover)) {
-                                        val isJav = link.aspectRatio.equals("JAV", ignoreCase = true)
-                                        val (targetW, targetH) = com.example.ui.startup.StartupSessionCoordinator
-                                            .computeCompactCoverPredecodeSize(app, isJav)
-                                        val req = coil.request.ImageRequest.Builder(app)
-                                            .data(cover)
-                                            .size(targetW, targetH)
-                                            .precision(coil.size.Precision.INEXACT)
-                                            .allowHardware(true)
-                                            .memoryCacheKey(cover)
-                                            .diskCacheKey(cover)
-                                            .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
-                                            .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                                            .build()
-                                        imageLoader.enqueue(req)
-                                    }
+                                    val isJav = link.aspectRatio.equals("JAV", ignoreCase = true)
+                                    enqueueCoverPredecode(link.coverImage, isJav, maxCount = 4)
                                 }
                             }
                         }
@@ -1420,16 +1436,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showSplashVisuals = shouldPlaySplash
             )
 
-            // 6. Trigger synchronized exit reveal and mark cold-start splash complete for this process
+            // 6. Mark 100% / Ready briefly on cold start so progress & status visibly settle before fading out
             com.example.ui.startup.StartupSessionCoordinator.markInitialSplashCompleted()
             _startupWarmupState.update { cur ->
                 cur.copy(
                     progress = 1f,
                     stageLabel = app.getString(com.example.R.string.loading_stage_ready),
                     isTabDrawPassActive = false,
-                    isUiEngineReady = true,
-                    isLoadingOverlayVisible = false
+                    isUiEngineReady = true
                 )
+            }
+            if (shouldPlaySplash && !isReducedMotion) {
+                delay(90L)
+            }
+            _startupWarmupState.update { cur ->
+                cur.copy(isLoadingOverlayVisible = false)
             }
             _isAppResourcesLoading.value = false
 
@@ -1443,13 +1464,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             com.example.ui.startup.StartupSessionCoordinator.markInitialRevealFinished()
 
             // 7. Deferred non-critical pre-warming (never competes with cold-start first frame or exit)
-            launch {
-                try {
-                    if (hasPrewarmedPlayerPipeline.compareAndSet(false, true)) {
-                        com.example.ui.components.PlayerFactory.prewarmPlayerPipeline(app)
+            val activityManager = app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val canPrewarmPlayerPostReveal = activityManager?.isLowRamDevice != true &&
+                !com.example.AppMemoryGuard.isMemoryConstrained.value
+            if (canPrewarmPlayerPostReveal) {
+                launch {
+                    try {
+                        if (hasPrewarmedPlayerPipeline.compareAndSet(false, true)) {
+                            com.example.ui.components.PlayerFactory.prewarmPlayerPipeline(app)
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                     }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
                 }
             }
             launch {
@@ -1458,32 +1484,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         com.example.network.StashDbApiService.prewarmConnections()
                     }
                     com.example.network.Vipercrape.prewarmConnection()
-                    val rdKey = activeSettings.realDebridApiKey.trim()
-                    if (rdKey.isNotEmpty()) {
-                        val pingReq = okhttp3.Request.Builder()
-                            .url("https://api.real-debrid.com/rest/1.0/user")
-                            .header("Authorization", "Bearer $rdKey")
-                            .build()
-                        com.example.network.NetworkClient.apiClient.newCall(pingReq).enqueue(object : okhttp3.Callback {
-                            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
-                            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                                response.close()
-                            }
-                        })
-                    }
-                    val tbKey = activeSettings.torboxApiKey.trim()
-                    if (tbKey.isNotEmpty()) {
-                        val tbPingReq = okhttp3.Request.Builder()
-                            .url("https://api.torbox.app/v1/api/user/me")
-                            .header("Authorization", "Bearer $tbKey")
-                            .build()
-                        com.example.network.NetworkClient.apiClient.newCall(tbPingReq).enqueue(object : okhttp3.Callback {
-                            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
-                            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
-                                response.close()
-                            }
-                        })
-                    }
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                 }
@@ -1547,8 +1547,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val img = scene.coverUrl?.trim().orEmpty()
                 if (img.isEmpty()) null
                 else {
-                    val w = if (scene.isJavStash) 552 else 520
-                    val h = if (scene.isJavStash) 372 else 292
+                    val (w, h) = com.example.ui.startup.StartupSessionCoordinator
+                        .computeCompactCoverPredecodeSize(context, scene.isJavStash)
                     Triple(img, w, h)
                 }
             }
@@ -5159,7 +5159,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         (map - "ACTOR:$previousNameTrimmed") + ("ACTOR:$trimmedNewName" to prevErr)
                     }
                     _loadingCatalogIds.update { set ->
-                        if (previousNameTrimmed in set) (set - previousNameTrimmed) + trimmedNewName else set
+                        val prevKey = "ACTOR:$previousNameTrimmed"
+                        val newKey = "ACTOR:$trimmedNewName"
+                        if (prevKey in set) (set - prevKey) + newKey else set
                     }
                     com.example.network.Vipercrape.invalidateCacheForActorNames(
                         previousNameTrimmed,
@@ -5363,9 +5365,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     targetKeys.add(it.name.trim().lowercase())
                     _rawSavedStudioCatalogs.update { map -> map - it.name }
                     _savedStudioCatalogs.update { map -> map - it.name }
-                    val studioKey = NotificationSyncEngine.studioBaselineKey(it.name)
+                    val studioKey = NotificationSyncEngine.studioBaselineKey(it)
+                    val legacyStudioKey = NotificationSyncEngine.studioBaselineKey(it.name)
                     repository.deleteBaselineByKey(studioKey)
                     repository.deletePendingUpcomingBySourceKey(studioKey)
+                    if (legacyStudioKey != studioKey && !it.isJavStash) {
+                        repository.deleteBaselineByKey(legacyStudioKey)
+                        repository.deletePendingUpcomingBySourceKey(legacyStudioKey)
+                    }
                 }
 
                 savedCatalogHydratedSignal.await()
@@ -5502,17 +5509,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val heroCatalogsChanged = prev.heroCatalogIds != newSettings.heroCatalogIds
         if (heroCatalogsChanged) {
-            val removedHeroIds = (prev.heroCatalogIds.toSet() - newSettings.heroCatalogIds.toSet())
+            val nextHeroLower = newSettings.heroCatalogIds.mapTo(HashSet()) { it.trim().lowercase(Locale.US) }
+            val removedHeroIds = prev.heroCatalogIds.filterNot {
+                it.trim().lowercase(Locale.US) in nextHeroLower
+            }
             removedHeroIds.forEach { clearHeroCatalogCache(it) }
         }
-        val apiKeysChangedForHero = prev.stashDbApiKey != newSettings.stashDbApiKey ||
-            prev.javstashApiKey != newSettings.javstashApiKey
+        val stashKeyChanged = prev.stashDbApiKey != newSettings.stashDbApiKey
+        val javKeyChanged = prev.javstashApiKey != newSettings.javstashApiKey
+        val apiKeysChangedForHero = stashKeyChanged || javKeyChanged
         if (!newSettings.heroModeEnabled && prev.heroModeEnabled) {
             cancelAllHeroFetchJobs()
         } else if (newSettings.heroModeEnabled &&
             (!prev.heroModeEnabled || heroCatalogsChanged || apiKeysChangedForHero)
         ) {
             refreshHeroModeFeeds(force = apiKeysChangedForHero, targetSettings = newSettings)
+        }
+        if (hasInitializedHomeCatalog.get() && (stashKeyChanged || javKeyChanged)) {
+            val deleted = _deletedCatalogIds.value
+            if (stashKeyChanged &&
+                isCatalogActive("STASHDB_TRENDING", newSettings, deleted) &&
+                (_rawHomeStashScenes.value.isEmpty() || _homeStashError.value != null)
+            ) {
+                refreshHomeStashSection(force = true)
+            }
+            if (javKeyChanged &&
+                isCatalogActive("JAVSTASH_TRENDING", newSettings, deleted) &&
+                (_rawHomeJavStashScenes.value.isEmpty() || _homeJavStashError.value != null)
+            ) {
+                refreshHomeJavStashSection(force = true)
+            }
+            if (stashKeyChanged || javKeyChanged) {
+                retryFailedHomeCatalogs(
+                    onlyStashDb = stashKeyChanged && !javKeyChanged,
+                    onlyJavStash = javKeyChanged && !stashKeyChanged
+                )
+            }
         }
         val studioFilterChanged = prev.enableStudioFilter != newSettings.enableStudioFilter ||
             prev.blockedStudioNames != newSettings.blockedStudioNames ||
@@ -5937,22 +5969,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (merged.savedOnlyhavenCreators.isNotEmpty() || replaceAll) {
                 val cleanOnlyhavenCreators = merged.savedOnlyhavenCreators
                     .filterNot { com.example.network.PawchiveScraper.isPawchiveCreator(it) }
-                    .distinctBy { "${it.service.lowercase()}_${it.id.lowercase()}" }
+                    .distinctBy { creatorIdentityKey(it) }
                 preHydrationRemovedOnlyhavenCreatorKeys.clear()
                 synchronized(onlyhavenCreatorsLock) {
                     _savedOnlyhavenCreators.value = cleanOnlyhavenCreators
-                    _savedCreatorKeys.value = cleanOnlyhavenCreators.map { "${it.service}_${it.id}" }.toSet()
+                    _savedCreatorKeys.value = buildSavedCreatorKeys(cleanOnlyhavenCreators)
                 }
                 persistSavedOnlyhavenCreatorsSync(cleanOnlyhavenCreators)
             }
             if (merged.savedOnlyhavenPosts.isNotEmpty() || replaceAll) {
                 val cleanOnlyhavenPosts = merged.savedOnlyhavenPosts
                     .filterNot { com.example.network.PawchiveScraper.isPawchiveSavedPost(it) }
-                    .distinctBy { post ->
-                        val s = post.creatorService.lowercase()
-                        val pid = post.mediaItem.postId.ifEmpty { post.mediaItem.id }.lowercase()
-                        if (s.isNotEmpty()) "${s}_$pid" else pid.ifEmpty { post.id.lowercase() }
-                    }
+                    .distinctBy { savedPostIdentityKey(it) }
                 preHydrationRemovedOnlyhavenPostKeys.clear()
                 synchronized(onlyhavenPostsLock) {
                     _savedOnlyhavenPosts.value = cleanOnlyhavenPosts
@@ -5962,22 +5990,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val combinedPawchiveCreators = (merged.savedPawchiveCreators +
                 merged.savedOnlyhavenCreators.filter { com.example.network.PawchiveScraper.isPawchiveCreator(it) })
-                .distinctBy { "${it.service.lowercase()}_${it.id.lowercase()}" }
+                .distinctBy { creatorIdentityKey(it) }
             if (combinedPawchiveCreators.isNotEmpty() || replaceAll) {
                 preHydrationRemovedPawchiveCreatorKeys.clear()
                 synchronized(pawchiveCreatorsLock) {
                     _savedPawchiveCreators.value = combinedPawchiveCreators
-                    _savedPawchiveCreatorKeys.value = combinedPawchiveCreators.map { "${it.service}_${it.id}" }.toSet()
+                    _savedPawchiveCreatorKeys.value = buildSavedCreatorKeys(combinedPawchiveCreators)
                 }
                 persistSavedPawchiveCreatorsSync(combinedPawchiveCreators)
             }
             val combinedPawchivePosts = (merged.savedPawchivePosts +
                 merged.savedOnlyhavenPosts.filter { com.example.network.PawchiveScraper.isPawchiveSavedPost(it) })
-                .distinctBy { post ->
-                    val s = post.creatorService.lowercase()
-                    val pid = post.mediaItem.postId.ifEmpty { post.mediaItem.id }.lowercase()
-                    if (s.isNotEmpty()) "${s}_$pid" else pid.ifEmpty { post.id.lowercase() }
-                }
+                .distinctBy { savedPostIdentityKey(it) }
             if (combinedPawchivePosts.isNotEmpty() || replaceAll) {
                 preHydrationRemovedPawchivePostKeys.clear()
                 synchronized(pawchivePostsLock) {
@@ -8836,30 +8860,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val onlyhavenPostsGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var onlyhavenPostsJob: Job? = null
+    private var onlyhavenPostsEmptyFilterStreak: Int = 0
 
     fun setOnlyhavenActiveTab(tab: Int) {
         val coerced = tab.coerceIn(0, 1)
         _onlyhavenActiveTab.value = coerced
         if (coerced == 1 &&
             _onlyhavenPosts.value.isEmpty() &&
-            !_isOnlyhavenPostsLoading.value &&
-            _onlyhavenPostsErrorMessage.value == null
+            !_isOnlyhavenPostsLoading.value
         ) {
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
 
     private fun onlyhavenCreatorKey(creator: OnlyhavenCreator): String =
-        "${creator.service.lowercase()}_${creator.id.lowercase()}"
+        "${creator.service.trim().lowercase(Locale.US)}_${creator.id.trim().lowercase(Locale.US)}"
 
     private fun onlyhavenGlobalPostKey(entry: OnlyhavenGlobalPost): String =
-        "${entry.creatorService.lowercase()}_${entry.postId}_${entry.mediaItem.sha256}"
+        "${entry.creatorService.trim().lowercase(Locale.US)}_${entry.postId}_${entry.mediaItem.sha256}"
 
     fun setOnlyhavenSortMode(sortMode: OnlyhavenSortMode) {
         if (_onlyhavenSortMode.value != sortMode) {
             _onlyhavenSortMode.value = sortMode
             _isOnlyhavenLoading.value = true
-            _onlyhavenCreators.value = emptyList()
             loadOnlyhavenCreators(
                 query = _onlyhavenSearchQuery.value,
                 sort = sortMode.apiValue,
@@ -8875,7 +8898,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenCreatorServiceFilter.value != filter) {
             _onlyhavenCreatorServiceFilter.value = filter
             _isOnlyhavenLoading.value = true
-            _onlyhavenCreators.value = emptyList()
             loadOnlyhavenCreators(
                 query = _onlyhavenSearchQuery.value,
                 sort = _onlyhavenSortMode.value.apiValue,
@@ -8891,7 +8913,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenCreatorGenderFilter.value != filter) {
             _onlyhavenCreatorGenderFilter.value = filter
             _isOnlyhavenLoading.value = true
-            _onlyhavenCreators.value = emptyList()
             loadOnlyhavenCreators(
                 query = _onlyhavenSearchQuery.value,
                 sort = _onlyhavenSortMode.value.apiValue,
@@ -8910,9 +8931,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _onlyhavenSortMode.value = OnlyhavenSortMode.POPULARITY
         _onlyhavenCreatorServiceFilter.value = OnlyhavenServiceFilter.ALL
         _onlyhavenCreatorGenderFilter.value = OnlyhavenGenderFilter.WOMAN
-        if (changed) {
+        if (changed || _onlyhavenErrorMessage.value != null) {
             _isOnlyhavenLoading.value = true
-            _onlyhavenCreators.value = emptyList()
             loadOnlyhavenCreators(page = 1, append = false)
         }
     }
@@ -9006,11 +9026,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.e("MainViewModel", "Error fetching Onlyhaven creators", e)
                 if (!append) {
                     _onlyhavenErrorMessage.value = e.message ?: "Failed to connect to Onlyhaven"
+                    _onlyhavenCanLoadMore.value = _onlyhavenCreators.value.isNotEmpty()
                 } else {
                     _onlyhavenCreatorsLoadMoreError.value = e.message ?: "Failed to load more creators"
                 }
             } finally {
-                if (myGeneration == onlyhavenCreatorsGeneration.get() && onlyhavenSearchJob === currentJob) {
+                if (myGeneration == onlyhavenCreatorsGeneration.get() && (onlyhavenSearchJob === currentJob || onlyhavenSearchJob?.isActive != true)) {
                     _isOnlyhavenLoading.value = false
                     _isOnlyhavenLoadingMore.value = false
                 }
@@ -9036,7 +9057,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenPostSortMode.value != sortMode) {
             _onlyhavenPostSortMode.value = sortMode
             _isOnlyhavenPostsLoading.value = true
-            _onlyhavenPosts.value = emptyList()
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
@@ -9045,7 +9065,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenPostServiceFilter.value != filter) {
             _onlyhavenPostServiceFilter.value = filter
             _isOnlyhavenPostsLoading.value = true
-            _onlyhavenPosts.value = emptyList()
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
@@ -9054,7 +9073,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenPostGenderFilter.value != filter) {
             _onlyhavenPostGenderFilter.value = filter
             _isOnlyhavenPostsLoading.value = true
-            _onlyhavenPosts.value = emptyList()
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
@@ -9063,7 +9081,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_onlyhavenPostMediaFilter.value != filter) {
             _onlyhavenPostMediaFilter.value = filter
             _isOnlyhavenPostsLoading.value = true
-            _onlyhavenPosts.value = emptyList()
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
@@ -9078,9 +9095,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _onlyhavenPostGenderFilter.value = OnlyhavenGenderFilter.WOMAN
         _onlyhavenPostMediaFilter.value = OnlyhavenPostMediaFilter.ALL
         setOnlyhavenPostGridColumns(3)
-        if (changed) {
+        if (changed || _onlyhavenPostsErrorMessage.value != null) {
             _isOnlyhavenPostsLoading.value = true
-            _onlyhavenPosts.value = emptyList()
             loadOnlyhavenPosts(page = 1, append = false)
         }
     }
@@ -9119,6 +9135,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val myGeneration = if (!append) {
             onlyhavenPostsJob?.cancel()
+            onlyhavenPostsEmptyFilterStreak = 0
             _isOnlyhavenPostsLoadingMore.value = false
             _isOnlyhavenPostsLoading.value = true
             _onlyhavenPostsErrorMessage.value = null
@@ -9147,7 +9164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             try {
-                val results = OnlyhavenScraper.getGlobalPosts(
+                val (results, hasRawServerItems) = OnlyhavenScraper.getGlobalPostsPage(
                     page = page,
                     limit = 40,
                     query = query,
@@ -9163,11 +9180,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .distinctBy { onlyhavenGlobalPostKey(it) }
                         .filter { onlyhavenGlobalPostKey(it) !in existingKeys }
                     _onlyhavenPosts.value = _onlyhavenPosts.value + newUnique
-                    _onlyhavenPostsCanLoadMore.value = newUnique.isNotEmpty()
+                    if (newUnique.isEmpty() && hasRawServerItems) {
+                        onlyhavenPostsEmptyFilterStreak += 1
+                    } else if (newUnique.isNotEmpty()) {
+                        onlyhavenPostsEmptyFilterStreak = 0
+                    }
+                    _onlyhavenPostsCanLoadMore.value = hasRawServerItems && onlyhavenPostsEmptyFilterStreak < 3
                 } else {
                     val deduped = results.distinctBy { onlyhavenGlobalPostKey(it) }
                     _onlyhavenPosts.value = deduped
-                    _onlyhavenPostsCanLoadMore.value = deduped.isNotEmpty()
+                    onlyhavenPostsEmptyFilterStreak = if (deduped.isEmpty() && hasRawServerItems) 1 else 0
+                    _onlyhavenPostsCanLoadMore.value = hasRawServerItems
                 }
                 _onlyhavenPostsCurrentPage.value = page
                 _onlyhavenPostsErrorMessage.value = null
@@ -9178,11 +9201,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.e("MainViewModel", "Error fetching Onlyhaven posts", e)
                 if (!append) {
                     _onlyhavenPostsErrorMessage.value = e.message ?: "Failed to load Onlyhaven posts"
+                    _onlyhavenPostsCanLoadMore.value = _onlyhavenPosts.value.isNotEmpty()
                 } else {
                     _onlyhavenPostsLoadMoreError.value = e.message ?: "Failed to load more posts"
                 }
             } finally {
-                if (myGeneration == onlyhavenPostsGeneration.get() && onlyhavenPostsJob === currentJob) {
+                if (myGeneration == onlyhavenPostsGeneration.get() && (onlyhavenPostsJob === currentJob || onlyhavenPostsJob?.isActive != true)) {
                     _isOnlyhavenPostsLoading.value = false
                     _isOnlyhavenPostsLoadingMore.value = false
                 }
@@ -9247,7 +9271,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     videoCount = obj.optInt("videoCount", 0),
                     imageCount = obj.optInt("imageCount", 0),
                     favoritedCount = obj.optInt("favoritedCount", 0),
-                    savedAt = obj.optLong("savedAt", System.currentTimeMillis() - i * 1000L)
+                    savedAt = obj.optLong("savedAt", System.currentTimeMillis() - i * 1000L),
+                    gender = obj.optCleanString("gender")
                 )
             )
         }
@@ -9270,13 +9295,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             obj.put("imageCount", c.imageCount)
             obj.put("favoritedCount", c.favoritedCount)
             obj.put("savedAt", c.savedAt)
+            if (c.gender.isNotEmpty()) obj.put("gender", c.gender)
             jsonArray.put(obj)
         }
         return jsonArray.toString()
     }
 
     private fun creatorIdentityKey(creator: OnlyhavenCreator): String =
-        "${creator.service.lowercase()}_${creator.id.lowercase()}"
+        "${creator.service.trim().lowercase(Locale.US)}_${creator.id.trim().lowercase(Locale.US)}"
+
+    private fun buildSavedCreatorKeys(creators: List<OnlyhavenCreator>): Set<String> =
+        creators.map { creatorIdentityKey(it) }.toSet()
 
     private fun loadSavedOnlyhavenCreators() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -9303,7 +9332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }).distinctBy { creatorIdentityKey(it) }
                     preHydrationRemovedOnlyhavenCreatorKeys.clear()
                     _savedOnlyhavenCreators.value = combined
-                    _savedCreatorKeys.value = combined.map { "${it.service}_${it.id}" }.toSet()
+                    _savedCreatorKeys.value = buildSavedCreatorKeys(combined)
                     combined
                 }
 
@@ -9314,7 +9343,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }).distinctBy { creatorIdentityKey(it) }
                     preHydrationRemovedPawchiveCreatorKeys.clear()
                     _savedPawchiveCreators.value = combined
-                    _savedPawchiveCreatorKeys.value = combined.map { "${it.service}_${it.id}" }.toSet()
+                    _savedPawchiveCreatorKeys.value = buildSavedCreatorKeys(combined)
                     combined
                 }
 
@@ -9374,29 +9403,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun isCreatorSaved(creator: OnlyhavenCreator): Boolean {
-        val key = "${creator.service}_${creator.id}"
+        val idKey = creatorIdentityKey(creator)
         return if (com.example.network.PawchiveScraper.isPawchiveCreator(creator)) {
-            _savedPawchiveCreatorKeys.value.contains(key) ||
-                _savedPawchiveCreators.value.any {
-                    it.id == creator.id && it.service.equals(creator.service, ignoreCase = true)
-                }
+            _savedPawchiveCreatorKeys.value.contains(idKey) ||
+                _savedPawchiveCreators.value.any { creatorIdentityKey(it) == idKey }
         } else {
-            _savedCreatorKeys.value.contains(key) ||
-                _savedOnlyhavenCreators.value.any {
-                    it.id == creator.id && it.service.equals(creator.service, ignoreCase = true)
-                }
+            _savedCreatorKeys.value.contains(idKey) ||
+                _savedOnlyhavenCreators.value.any { creatorIdentityKey(it) == idKey }
         }
     }
 
+    fun refreshSavedOnlyhavenCreatorIfPresent(updated: OnlyhavenCreator) {
+        val idKey = creatorIdentityKey(updated)
+        if (com.example.network.PawchiveScraper.isPawchiveCreator(updated)) {
+            val changed = synchronized(pawchiveCreatorsLock) {
+                var anyChanged = false
+                val list = _savedPawchiveCreators.value.map { existing ->
+                    if (creatorIdentityKey(existing) == idKey) {
+                        val merged = existing.copy(
+                            name = updated.name.ifBlank { existing.name },
+                            displayName = updated.displayName.ifBlank { existing.displayName },
+                            avatarUrl = updated.avatarUrl.ifBlank { existing.avatarUrl },
+                            headerUrl = updated.headerUrl.ifBlank { existing.headerUrl },
+                            postCount = maxOf(existing.postCount, updated.postCount),
+                            videoCount = maxOf(existing.videoCount, updated.videoCount),
+                            imageCount = maxOf(existing.imageCount, updated.imageCount),
+                            favoritedCount = maxOf(existing.favoritedCount, updated.favoritedCount),
+                            gender = updated.gender.ifBlank { existing.gender }
+                        )
+                        if (merged != existing) {
+                            anyChanged = true
+                            merged
+                        } else existing
+                    } else existing
+                }
+                if (anyChanged) {
+                    _savedPawchiveCreators.value = list
+                    _savedPawchiveCreatorKeys.value = buildSavedCreatorKeys(list)
+                }
+                anyChanged
+            }
+            if (changed) persistSavedPawchiveCreators()
+            return
+        }
+        val changed = synchronized(onlyhavenCreatorsLock) {
+            var anyChanged = false
+            val list = _savedOnlyhavenCreators.value.map { existing ->
+                if (creatorIdentityKey(existing) == idKey) {
+                    val merged = existing.copy(
+                        name = updated.name.ifBlank { existing.name },
+                        displayName = updated.displayName.ifBlank { existing.displayName },
+                        avatarUrl = updated.avatarUrl.ifBlank { existing.avatarUrl },
+                        headerUrl = updated.headerUrl.ifBlank { existing.headerUrl },
+                        postCount = maxOf(existing.postCount, updated.postCount),
+                        videoCount = maxOf(existing.videoCount, updated.videoCount),
+                        imageCount = maxOf(existing.imageCount, updated.imageCount),
+                        favoritedCount = maxOf(existing.favoritedCount, updated.favoritedCount),
+                        gender = updated.gender.ifBlank { existing.gender }
+                    )
+                    if (merged != existing) {
+                        anyChanged = true
+                        merged
+                    } else existing
+                } else existing
+            }
+            if (anyChanged) {
+                _savedOnlyhavenCreators.value = list
+                _savedCreatorKeys.value = buildSavedCreatorKeys(list)
+            }
+            anyChanged
+        }
+        if (changed) persistSavedOnlyhavenCreators()
+    }
+
     fun toggleSavePawchiveCreator(creator: OnlyhavenCreator) {
-        val key = "${creator.service}_${creator.id}"
         val idKey = creatorIdentityKey(creator)
         val addedEntry: OnlyhavenCreator? = synchronized(pawchiveCreatorsLock) {
             val current = _savedPawchiveCreators.value
-            val exists = current.any {
-                "${it.service}_${it.id}" == key ||
-                    (it.id == creator.id && it.service.equals(creator.service, ignoreCase = true))
-            }
+            val exists = current.any { creatorIdentityKey(it) == idKey }
             val added = if (!exists) creator.copy(savedAt = System.currentTimeMillis()) else null
             if (!pawchiveCreatorsHydratedSignal.isCompleted) {
                 if (exists) {
@@ -9406,15 +9490,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val updated = if (exists) {
-                current.filterNot {
-                    "${it.service}_${it.id}" == key ||
-                        (it.id == creator.id && it.service.equals(creator.service, ignoreCase = true))
-                }
+                current.filterNot { creatorIdentityKey(it) == idKey }
             } else {
                 listOf(added!!) + current
             }
             _savedPawchiveCreators.value = updated
-            _savedPawchiveCreatorKeys.value = updated.map { "${it.service}_${it.id}" }.toSet()
+            _savedPawchiveCreatorKeys.value = buildSavedCreatorKeys(updated)
             added
         }
         persistSavedPawchiveCreators()
@@ -9438,14 +9519,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             toggleSavePawchiveCreator(creator)
             return
         }
-        val key = "${creator.service}_${creator.id}"
         val idKey = creatorIdentityKey(creator)
         val addedEntry: OnlyhavenCreator? = synchronized(onlyhavenCreatorsLock) {
             val current = _savedOnlyhavenCreators.value
-            val exists = current.any {
-                "${it.service}_${it.id}" == key ||
-                    (it.id == creator.id && it.service.equals(creator.service, ignoreCase = true))
-            }
+            val exists = current.any { creatorIdentityKey(it) == idKey }
             val added = if (!exists) creator.copy(savedAt = System.currentTimeMillis()) else null
             if (!onlyhavenCreatorsHydratedSignal.isCompleted) {
                 if (exists) {
@@ -9455,15 +9532,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val updated = if (exists) {
-                current.filterNot {
-                    "${it.service}_${it.id}" == key ||
-                        (it.id == creator.id && it.service.equals(creator.service, ignoreCase = true))
-                }
+                current.filterNot { creatorIdentityKey(it) == idKey }
             } else {
                 listOf(added!!) + current
             }
             _savedOnlyhavenCreators.value = updated
-            _savedCreatorKeys.value = updated.map { "${it.service}_${it.id}" }.toSet()
+            _savedCreatorKeys.value = buildSavedCreatorKeys(updated)
             added
         }
         persistSavedOnlyhavenCreators()
@@ -9484,15 +9558,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildSavedPostKeys(posts: List<OnlyhavenSavedPost>): Set<String> =
         posts.flatMap { post ->
-            val s = post.creatorService
-            val pid = post.mediaItem.postId.ifEmpty { post.mediaItem.id }
-            val id = post.mediaItem.id
+            val s = post.creatorService.trim().lowercase(Locale.US)
+            val pid = post.mediaItem.postId.ifEmpty { post.mediaItem.id }.trim().lowercase(Locale.US)
+            val id = post.mediaItem.id.trim().lowercase(Locale.US)
+            val entryId = post.id.trim().lowercase(Locale.US)
             listOfNotNull(
-                if (s.isNotEmpty()) "${s}_$pid" else null,
-                pid,
-                id,
-                if (s.isNotEmpty()) "${s}_$id" else null,
-                post.id
+                if (s.isNotEmpty() && pid.isNotEmpty()) "${s}_$pid" else null,
+                if (s.isNotEmpty() && id.isNotEmpty()) "${s}_$id" else null,
+                if (s.isEmpty() && pid.isNotEmpty()) pid else null,
+                if (s.isEmpty() && id.isNotEmpty()) id else null,
+                entryId.takeIf { it.isNotEmpty() }
             )
         }.toSet()
 
@@ -9538,19 +9613,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun savedPostIdentityKey(p: OnlyhavenSavedPost): String {
-        val s = p.creatorService.lowercase()
-        val pid = p.mediaItem.postId.ifEmpty { p.mediaItem.id }.lowercase()
-        return if (s.isNotEmpty()) "${s}_$pid" else pid.ifEmpty { p.id.lowercase() }
+        val s = p.creatorService.trim().lowercase(Locale.US)
+        val pid = p.mediaItem.postId.ifEmpty { p.mediaItem.id }.trim().lowercase(Locale.US)
+        return if (s.isNotEmpty()) "${s}_$pid" else pid.ifEmpty { p.id.trim().lowercase(Locale.US) }
     }
 
-    private fun doesSavedPostMatch(entry: OnlyhavenSavedPost, targetKey: String, postId: String): Boolean {
-        val s = entry.creatorService
-        val pid = entry.mediaItem.postId.ifEmpty { entry.mediaItem.id }
-        val k = if (s.isNotEmpty()) "${s}_$pid" else pid
+    private fun doesSavedPostMatch(
+        entry: OnlyhavenSavedPost,
+        targetKey: String,
+        postId: String,
+        targetService: String = ""
+    ): Boolean {
+        val entryService = entry.creatorService.trim().lowercase(Locale.US)
+        val cleanTargetService = targetService.trim().lowercase(Locale.US)
+        if (entryService.isNotEmpty() && cleanTargetService.isNotEmpty() && entryService != cleanTargetService) {
+            return false
+        }
+        val pid = entry.mediaItem.postId.ifEmpty { entry.mediaItem.id }.trim()
+        val k = if (entryService.isNotEmpty()) "${entryService}_$pid" else pid
         return k.equals(targetKey, ignoreCase = true) ||
-            pid.equals(postId, ignoreCase = true) ||
             entry.id.equals(targetKey, ignoreCase = true) ||
-            entry.id.equals(postId, ignoreCase = true)
+            (pid.equals(postId, ignoreCase = true) && (entryService.isEmpty() || cleanTargetService.isEmpty() || entryService == cleanTargetService)) ||
+            (entry.id.equals(postId, ignoreCase = true) && (entryService.isEmpty() || cleanTargetService.isEmpty() || entryService == cleanTargetService))
     }
 
     private fun loadSavedOnlyhavenPosts() {
@@ -9649,14 +9733,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleSavePawchivePost(mediaItem: OnlyhavenMediaItem, creator: OnlyhavenCreator? = null) {
-        val service = creator?.service ?: ""
-        val postId = mediaItem.postId.ifEmpty { mediaItem.id }
+        val service = creator?.service?.trim().orEmpty()
+        val postId = mediaItem.postId.ifEmpty { mediaItem.id }.trim()
         val targetKey = if (service.isNotEmpty()) "${service}_$postId" else postId
-        val identityKey = if (service.isNotEmpty()) "${service.lowercase()}_${postId.lowercase()}" else postId.lowercase()
+        val identityKey = if (service.isNotEmpty()) "${service.lowercase(Locale.US)}_${postId.lowercase(Locale.US)}" else postId.lowercase(Locale.US)
 
         val removedEntries = synchronized(pawchivePostsLock) {
             val current = _savedPawchivePosts.value
-            val matched = current.filter { doesSavedPostMatch(it, targetKey, postId) }
+            val matched = current.filter { doesSavedPostMatch(it, targetKey, postId, service) }
             val exists = matched.isNotEmpty()
             if (!pawchivePostsHydratedSignal.isCompleted) {
                 if (exists) {
@@ -9674,7 +9758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     creatorId = creator?.id ?: "",
                     creatorName = creator?.name ?: "",
                     creatorDisplayName = creator?.displayName ?: creator?.name ?: "",
-                    creatorService = creator?.service ?: "",
+                    creatorService = service,
                     creatorAvatarUrl = creator?.avatarUrl ?: "",
                     savedAt = System.currentTimeMillis()
                 )
@@ -9714,18 +9798,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleSaveOnlyhavenPost(mediaItem: OnlyhavenMediaItem, creator: OnlyhavenCreator? = null) {
-        val service = creator?.service ?: ""
+        val service = creator?.service?.trim().orEmpty()
         if (com.example.network.PawchiveScraper.isPawchiveMedia(mediaItem, service)) {
             toggleSavePawchivePost(mediaItem, creator)
             return
         }
-        val postId = mediaItem.postId.ifEmpty { mediaItem.id }
+        val postId = mediaItem.postId.ifEmpty { mediaItem.id }.trim()
         val targetKey = if (service.isNotEmpty()) "${service}_$postId" else postId
-        val identityKey = if (service.isNotEmpty()) "${service.lowercase()}_${postId.lowercase()}" else postId.lowercase()
+        val identityKey = if (service.isNotEmpty()) "${service.lowercase(Locale.US)}_${postId.lowercase(Locale.US)}" else postId.lowercase(Locale.US)
 
         synchronized(onlyhavenPostsLock) {
             val current = _savedOnlyhavenPosts.value
-            val exists = current.any { doesSavedPostMatch(it, targetKey, postId) }
+            val exists = current.any { doesSavedPostMatch(it, targetKey, postId, service) }
             if (!onlyhavenPostsHydratedSignal.isCompleted) {
                 if (exists) {
                     preHydrationRemovedOnlyhavenPostKeys.add(identityKey)
@@ -9734,7 +9818,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val updated = if (exists) {
-                current.filterNot { doesSavedPostMatch(it, targetKey, postId) }
+                current.filterNot { doesSavedPostMatch(it, targetKey, postId, service) }
             } else {
                 val newEntry = OnlyhavenSavedPost(
                     id = targetKey,
@@ -9742,7 +9826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     creatorId = creator?.id ?: "",
                     creatorName = creator?.name ?: "",
                     creatorDisplayName = creator?.displayName ?: creator?.name ?: "",
-                    creatorService = creator?.service ?: "",
+                    creatorService = service,
                     creatorAvatarUrl = creator?.avatarUrl ?: "",
                     savedAt = System.currentTimeMillis()
                 )
@@ -9760,14 +9844,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updatedMediaItem: OnlyhavenMediaItem,
         creator: OnlyhavenCreator? = null
     ) {
-        val service = creator?.service ?: ""
-        val postId = updatedMediaItem.postId.ifEmpty { updatedMediaItem.id }
+        val service = creator?.service?.trim().orEmpty()
+        val postId = updatedMediaItem.postId.ifEmpty { updatedMediaItem.id }.trim()
         val targetKey = if (service.isNotEmpty()) "${service}_$postId" else postId
         val changed = synchronized(pawchivePostsLock) {
             val current = _savedPawchivePosts.value
             var anyUpdated = false
             val updatedList = current.map { entry ->
-                if (doesSavedPostMatch(entry, targetKey, postId)) {
+                if (doesSavedPostMatch(entry, targetKey, postId, service)) {
                     anyUpdated = true
                     entry.copy(mediaItem = updatedMediaItem)
                 } else {
@@ -9789,18 +9873,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updatedMediaItem: OnlyhavenMediaItem,
         creator: OnlyhavenCreator? = null
     ) {
-        val service = creator?.service ?: ""
+        val service = creator?.service?.trim().orEmpty()
         if (com.example.network.PawchiveScraper.isPawchiveMedia(updatedMediaItem, service)) {
             refreshSavedPawchivePostIfPresent(updatedMediaItem, creator)
             return
         }
-        val postId = updatedMediaItem.postId.ifEmpty { updatedMediaItem.id }
+        val postId = updatedMediaItem.postId.ifEmpty { updatedMediaItem.id }.trim()
         val targetKey = if (service.isNotEmpty()) "${service}_$postId" else postId
         val changed = synchronized(onlyhavenPostsLock) {
             val current = _savedOnlyhavenPosts.value
             var anyUpdated = false
             val updatedList = current.map { entry ->
-                if (doesSavedPostMatch(entry, targetKey, postId)) {
+                if (doesSavedPostMatch(entry, targetKey, postId, service)) {
                     anyUpdated = true
                     entry.copy(mediaItem = updatedMediaItem)
                 } else {
@@ -10112,36 +10196,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun isPawchivePostSaved(mediaItem: OnlyhavenMediaItem, service: String = ""): Boolean {
-        val postId = mediaItem.postId.ifEmpty { mediaItem.id }
-        val key = if (service.isNotEmpty()) "${service}_$postId" else postId
-        val idKey = if (service.isNotEmpty()) "${service}_${mediaItem.id}" else mediaItem.id
+        val cleanService = service.trim().lowercase(Locale.US)
+        val postId = mediaItem.postId.ifEmpty { mediaItem.id }.trim().lowercase(Locale.US)
+        val itemId = mediaItem.id.trim().lowercase(Locale.US)
+        val key = if (cleanService.isNotEmpty()) "${cleanService}_$postId" else postId
+        val idKey = if (cleanService.isNotEmpty()) "${cleanService}_$itemId" else itemId
         return _savedPawchivePostKeys.value.contains(key) ||
-                _savedPawchivePostKeys.value.contains(postId) ||
                 _savedPawchivePostKeys.value.contains(idKey) ||
-                _savedPawchivePostKeys.value.contains(mediaItem.id) ||
-                _savedPawchivePosts.value.any {
-                    val s = it.creatorService
-                    val pid = it.mediaItem.postId.ifEmpty { it.mediaItem.id }
-                    (if (s.isNotEmpty()) "${s}_$pid" else pid) == key || pid == postId || it.mediaItem.id == mediaItem.id || it.id == key
-                }
+                (cleanService.isEmpty() && (_savedPawchivePostKeys.value.contains(postId) || _savedPawchivePostKeys.value.contains(itemId))) ||
+                _savedPawchivePosts.value.any { doesSavedPostMatch(it, key, postId, cleanService) }
     }
 
     fun isPostSaved(mediaItem: OnlyhavenMediaItem, service: String = ""): Boolean {
         if (com.example.network.PawchiveScraper.isPawchiveMedia(mediaItem, service)) {
             return isPawchivePostSaved(mediaItem, service)
         }
-        val postId = mediaItem.postId.ifEmpty { mediaItem.id }
-        val key = if (service.isNotEmpty()) "${service}_$postId" else postId
-        val idKey = if (service.isNotEmpty()) "${service}_${mediaItem.id}" else mediaItem.id
+        val cleanService = service.trim().lowercase(Locale.US)
+        val postId = mediaItem.postId.ifEmpty { mediaItem.id }.trim().lowercase(Locale.US)
+        val itemId = mediaItem.id.trim().lowercase(Locale.US)
+        val key = if (cleanService.isNotEmpty()) "${cleanService}_$postId" else postId
+        val idKey = if (cleanService.isNotEmpty()) "${cleanService}_$itemId" else itemId
         return _savedPostKeys.value.contains(key) ||
-                _savedPostKeys.value.contains(postId) ||
                 _savedPostKeys.value.contains(idKey) ||
-                _savedPostKeys.value.contains(mediaItem.id) ||
-                _savedOnlyhavenPosts.value.any {
-                    val s = it.creatorService
-                    val pid = it.mediaItem.postId.ifEmpty { it.mediaItem.id }
-                    (if (s.isNotEmpty()) "${s}_$pid" else pid) == key || pid == postId || it.mediaItem.id == mediaItem.id || it.id == key
-                }
+                (cleanService.isEmpty() && (_savedPostKeys.value.contains(postId) || _savedPostKeys.value.contains(itemId))) ||
+                _savedOnlyhavenPosts.value.any { doesSavedPostMatch(it, key, postId, cleanService) }
     }
 
     private fun mediaItemToJson(item: OnlyhavenMediaItem): JSONObject {
@@ -10173,6 +10251,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (att.durationMs != null) attObj.put("durationMs", att.durationMs)
                 attObj.put("thumbnailUrl", att.thumbnailUrl)
                 attObj.put("originalUrl", att.originalUrl)
+                if (att.postCaption != null) attObj.put("postCaption", att.postCaption)
+                if (att.postId.isNotEmpty()) attObj.put("postId", att.postId)
                 if (att.publishedAt > 0L) attObj.put("publishedAt", att.publishedAt)
                 arr.put(attObj)
             }
@@ -10183,11 +10263,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun jsonToMediaItem(obj: JSONObject): OnlyhavenMediaItem {
         val parentPublishedAt = obj.optLong("publishedAt", 0L)
+        val parentPostId = obj.optCleanString("postId")
+        val parentCaption = obj.optCleanString("postCaption").takeIf { it.isNotEmpty() }
         val attList = mutableListOf<OnlyhavenMediaItem>()
         val arr = obj.optJSONArray("postAttachments")
         if (arr != null) {
             for (i in 0 until arr.length()) {
                 val a = arr.optJSONObject(i) ?: continue
+                val attRawThumb = a.optCleanString("thumbnailUrl")
+                val attRawOriginal = a.optCleanString("originalUrl")
                 attList.add(
                     OnlyhavenMediaItem(
                         id = a.optCleanString("id"),
@@ -10198,13 +10282,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         width = a.optInt("width", 0),
                         height = a.optInt("height", 0),
                         durationMs = if (a.has("durationMs") && !a.isNull("durationMs")) a.optLong("durationMs") else null,
-                        thumbnailUrl = a.optCleanString("thumbnailUrl"),
-                        originalUrl = a.optCleanString("originalUrl").replace("e1.cum.st", "cdn.cum.st"),
+                        thumbnailUrl = if (attRawThumb.isNotBlank()) OnlyhavenScraper.normalizeMediaUrl(attRawThumb) else "",
+                        originalUrl = if (attRawOriginal.isNotBlank()) OnlyhavenScraper.normalizeMediaUrl(attRawOriginal) else "",
+                        postCaption = a.optCleanString("postCaption").takeIf { it.isNotEmpty() } ?: parentCaption,
+                        postId = a.optCleanString("postId").ifEmpty { parentPostId },
                         publishedAt = a.optLong("publishedAt", 0L).takeIf { it > 0L } ?: parentPublishedAt
                     )
                 )
             }
         }
+        val rawThumb = obj.optCleanString("thumbnailUrl")
+        val rawOriginal = obj.optCleanString("originalUrl")
         return OnlyhavenMediaItem(
             id = obj.optCleanString("id"),
             sha256 = obj.optCleanString("sha256"),
@@ -10214,10 +10302,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             width = obj.optInt("width", 0),
             height = obj.optInt("height", 0),
             durationMs = if (obj.has("durationMs") && !obj.isNull("durationMs")) obj.optLong("durationMs") else null,
-            thumbnailUrl = obj.optCleanString("thumbnailUrl"),
-            originalUrl = obj.optCleanString("originalUrl").replace("e1.cum.st", "cdn.cum.st"),
-            postCaption = obj.optCleanString("postCaption").takeIf { it.isNotEmpty() },
-            postId = obj.optCleanString("postId"),
+            thumbnailUrl = if (rawThumb.isNotBlank()) OnlyhavenScraper.normalizeMediaUrl(rawThumb) else "",
+            originalUrl = if (rawOriginal.isNotBlank()) OnlyhavenScraper.normalizeMediaUrl(rawOriginal) else "",
+            postCaption = parentCaption,
+            postId = parentPostId,
             postAttachments = attList,
             publishedAt = parentPublishedAt
         )
@@ -13524,15 +13612,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // Note: CATALOG_STASHDB_TRENDING / CATALOG_JAVSTASH_TRENDING intentionally query Latest scenes
+    // to match Hero Mode UI labels ("StashDB | Latest", "JAVStash | Latest") while preserving persisted IDs.
     private suspend fun loadTrendingScenesForHeroCatalog(
         catalogId: String,
         currentSettings: SettingsEntity,
         force: Boolean
     ): List<StashScene> {
+        val effectiveStashKey = currentSettings.stashDbApiKey.ifBlank { com.example.data.TestDefaults.STASHDB_KEY }
+        val effectiveJavKey = currentSettings.javstashApiKey.ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
         return when {
             catalogId == com.example.data.util.HeroModePolicy.CATALOG_STASHDB_TRENDING -> {
                 com.example.network.StashDbApiService.queryLatestScenes(
-                    apiKey = currentSettings.stashDbApiKey,
+                    apiKey = effectiveStashKey,
                     page = 1,
                     perPage = 20,
                     blockMalePerformers = currentSettings.blockMalePerformers,
@@ -13541,7 +13633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             catalogId == com.example.data.util.HeroModePolicy.CATALOG_JAVSTASH_TRENDING -> {
                 com.example.network.StashDbApiService.queryLatestScenes(
-                    apiKey = currentSettings.javstashApiKey,
+                    apiKey = effectiveJavKey,
                     page = 1,
                     perPage = 20,
                     blockMalePerformers = currentSettings.blockMalePerformers,
@@ -13594,7 +13686,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         forceRefresh = force
                     ).scenes.ifEmpty { _rawSavedActorCatalogs.value[actor.name].orEmpty() }
                 } else {
-                    val apiKey = if (actor.isJavStash) currentSettings.javstashApiKey else currentSettings.stashDbApiKey
+                    val apiKey = if (actor.isJavStash) effectiveJavKey else effectiveStashKey
                     val performerId = actor.stashDbId?.trim()?.takeIf { it.isNotEmpty() }
                         ?: com.example.network.StashDbApiService.searchPerformers(
                             query = actor.name,
@@ -13635,7 +13727,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val studio = repository.allStudios.first().firstOrNull {
                     it.name.equals(studioName, ignoreCase = true)
                 } ?: return emptyList()
-                val apiKey = if (studio.isJavStash) currentSettings.javstashApiKey else currentSettings.stashDbApiKey
+                val apiKey = if (studio.isJavStash) effectiveJavKey else effectiveStashKey
                 val studioId = studio.stashDbId?.trim()?.takeIf { it.isNotEmpty() }
                     ?: com.example.network.StashDbApiService.searchStudios(
                         query = studio.name,
@@ -14254,6 +14346,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _deletedCatalogIds = MutableStateFlow<Set<String>>(emptySet())
     val deletedCatalogIds: StateFlow<Set<String>> = _deletedCatalogIds.asStateFlow()
 
+    private val _pendingRemovingCatalogIds = MutableStateFlow<Set<String>>(emptySet())
+    val pendingRemovingCatalogIds: StateFlow<Set<String>> = _pendingRemovingCatalogIds.asStateFlow()
+
+    /**
+     * Runs animated collapse delay in [viewModelScope] so leaving Home mid-animation
+     * never cancels the actual catalogue deletion.
+     */
+    fun scheduleDeleteManagedCatalogue(catalogId: String, delayMs: Long = 400L) {
+        val cleanId = catalogId.trim()
+        if (cleanId.isEmpty() || cleanId in _pendingRemovingCatalogIds.value) return
+        _pendingRemovingCatalogIds.update { it + cleanId }
+        viewModelScope.launch {
+            delay(delayMs)
+            deleteManagedCatalogue(cleanId)
+            delay(180L)
+            _pendingRemovingCatalogIds.update { it - cleanId }
+        }
+    }
+
     /**
      * Permanently deletes ANY catalogue (custom Pornhub/xHamster, built-in, actor, or studio)
      * from Catalogues Management and Home without auto-restoring it on app restart.
@@ -14798,6 +14909,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _homeSearchJavScenesCanLoadMore = MutableStateFlow(false)
     val homeSearchJavScenesCanLoadMore: StateFlow<Boolean> = _homeSearchJavScenesCanLoadMore.asStateFlow()
 
+    private val _homeSearchScenesLoadMoreError = MutableStateFlow<String?>(null)
+    val homeSearchScenesLoadMoreError: StateFlow<String?> = _homeSearchScenesLoadMoreError.asStateFlow()
+
+    private val _homeSearchJavScenesLoadMoreError = MutableStateFlow<String?>(null)
+    val homeSearchJavScenesLoadMoreError: StateFlow<String?> = _homeSearchJavScenesLoadMoreError.asStateFlow()
+
     private var rawHomeSearchScenesServerCount = 0
     private var rawHomeSearchJavScenesServerCount = 0
     private var homeSearchScenePage = 1
@@ -15073,6 +15190,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (!isStashEnabled && !isJavEnabled && localMatches.isEmpty()) {
             homeSearchJob?.cancel()
+            homeSearchStashLoadMoreJob?.cancel()
+            homeSearchJavLoadMoreJob?.cancel()
+            _isHomeSearchScenesLoadingMore.value = false
+            _isHomeSearchJavScenesLoadingMore.value = false
+            _homeSearchScenesLoadMoreError.value = null
+            _homeSearchJavScenesLoadMoreError.value = null
             lastStartedHomeSearchSignature = requestSignature
             lastCompletedHomeSearchSignature = requestSignature
             lastExecutedHomeSearchNormalizedQuery = normalizedQueryKey
@@ -15103,6 +15226,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         homeSearchJavLoadMoreJob?.cancel()
         _isHomeSearchScenesLoadingMore.value = false
         _isHomeSearchJavScenesLoadingMore.value = false
+        _homeSearchScenesLoadMoreError.value = null
+        _homeSearchJavScenesLoadMoreError.value = null
         lastStartedHomeSearchSignature = requestSignature
         val isNewNormalizedQuery = !normalizedQueryKey.equals(lastExecutedHomeSearchNormalizedQuery, ignoreCase = true)
         lastExecutedHomeSearchNormalizedQuery = normalizedQueryKey
@@ -15208,43 +15333,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             lightweight = true
                         )
                         val queryResult = res.getOrNull()
-                        val fetched = queryResult?.scenes.orEmpty()
-                        val serverCount = queryResult?.count ?: 0
-                        val hasMorePages = fetched.isNotEmpty() && if (serverCount > 0) {
-                            homeSearchScenesPerPage < serverCount
-                        } else {
-                            fetched.size >= homeSearchScenesPerPage
-                        }
-                        if (isJav) {
-                            homeSearchJavScenePage = 1
-                            rawHomeSearchJavScenesServerCount = serverCount
-                        } else {
-                            homeSearchScenePage = 1
-                            rawHomeSearchScenesServerCount = serverCount
-                        }
-                        canLoadMoreTarget.value = hasMorePages
-
                         synchronized(statusLock) {
                             if (res.isSuccess) anySuccess = true else res.exceptionOrNull()?.message?.let { errors.add(it) }
                         }
+                        if (res.isSuccess) {
+                            val fetched = queryResult?.scenes.orEmpty()
+                            val serverCount = queryResult?.count ?: 0
+                            val hasMorePages = fetched.isNotEmpty() && if (serverCount > 0) {
+                                homeSearchScenesPerPage < serverCount
+                            } else {
+                                fetched.size >= homeSearchScenesPerPage
+                            }
+                            if (isJav) {
+                                homeSearchJavScenePage = 1
+                                rawHomeSearchJavScenesServerCount = serverCount
+                            } else {
+                                homeSearchScenePage = 1
+                                rawHomeSearchScenesServerCount = serverCount
+                            }
+                            canLoadMoreTarget.value = hasMorePages
 
-                        rawScenesTarget.value = fetched
-                        val latestSettings = settings.value
-                        val filtered = applyHomeSearchSceneFilters(
-                            rawScenes = fetched,
-                            isJav = isJav,
-                            currentSettings = latestSettings,
-                            hideCompilations = _hideJavCompilations.value,
-                            hideVr = _hideJavVr.value,
-                            isExplicitJavCodeQuery = isJavCodeQuery
-                        )
-                        scenesTarget.value = filtered
-                        scenesCountTarget.value = computeEffectiveSearchScenesCount(
-                            serverCount = serverCount,
-                            rawLoadedCount = fetched.size,
-                            filteredLoadedCount = filtered.size,
-                            canLoadMore = hasMorePages
-                        )
+                            rawScenesTarget.value = fetched
+                            val latestSettings = settings.value
+                            val filtered = applyHomeSearchSceneFilters(
+                                rawScenes = fetched,
+                                isJav = isJav,
+                                currentSettings = latestSettings,
+                                hideCompilations = _hideJavCompilations.value,
+                                hideVr = _hideJavVr.value,
+                                isExplicitJavCodeQuery = isJavCodeQuery
+                            )
+                            scenesTarget.value = filtered
+                            scenesCountTarget.value = computeEffectiveSearchScenesCount(
+                                serverCount = serverCount,
+                                rawLoadedCount = fetched.size,
+                                filteredLoadedCount = filtered.size,
+                                canLoadMore = hasMorePages
+                            )
+                        }
                     }
 
                     // 2. Direct Performer search (skipped for explicit JAV scene code lookups)
@@ -15259,16 +15385,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             synchronized(statusLock) {
                                 if (res.isSuccess) anySuccess = true else res.exceptionOrNull()?.message?.let { errors.add(it) }
                             }
-                            val rawActors = res.getOrDefault(emptyList())
-                            val sortedActors = rawActors
-                                .filter { StashDbApiService.isPerformerAllowed(it, settings.value.blockMalePerformers) }
-                                .sortedWith(
-                                    compareByDescending<StashPerformer> { scoreSearchMatch(it.name, it.aliases, q) }
-                                        .thenByDescending { if (!it.imageUrl.isNullOrBlank()) 1 else 0 }
-                                        .thenBy { it.name.lowercase() }
-                                )
-                            rawActorsTarget.value = sortedActors
-                            actorsTarget.value = sortedActors
+                            if (res.isSuccess) {
+                                val rawActors = res.getOrDefault(emptyList())
+                                val sortedActors = rawActors
+                                    .filter { StashDbApiService.isPerformerAllowed(it, settings.value.blockMalePerformers) }
+                                    .sortedWith(
+                                        compareByDescending<StashPerformer> { scoreSearchMatch(it.name, it.aliases, q) }
+                                            .thenByDescending { if (!it.imageUrl.isNullOrBlank()) 1 else 0 }
+                                            .thenBy { it.name.lowercase() }
+                                    )
+                                rawActorsTarget.value = sortedActors
+                                actorsTarget.value = sortedActors
+                            }
                         }
                     } else {
                         rawActorsTarget.value = emptyList()
@@ -15287,13 +15415,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             synchronized(statusLock) {
                                 if (res.isSuccess) anySuccess = true else res.exceptionOrNull()?.message?.let { errors.add(it) }
                             }
-                            val rawStudios = res.getOrDefault(emptyList())
-                            rawStudiosTarget.value = rawStudios
-                            studiosTarget.value = sortAndFilterHomeSearchStudios(
-                                rawStudios = rawStudios,
-                                query = q,
-                                currentSettings = settings.value
-                            )
+                            if (res.isSuccess) {
+                                val rawStudios = res.getOrDefault(emptyList())
+                                rawStudiosTarget.value = rawStudios
+                                studiosTarget.value = sortAndFilterHomeSearchStudios(
+                                    rawStudios = rawStudios,
+                                    query = q,
+                                    currentSettings = settings.value
+                                )
+                            }
                         }
                     } else {
                         rawStudiosTarget.value = emptyList()
@@ -15430,6 +15560,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (q.isEmpty() || _isHomeSearchLoading.value) return
         val loadingMoreFlow = if (isJav) _isHomeSearchJavScenesLoadingMore else _isHomeSearchScenesLoadingMore
         val canLoadMoreFlow = if (isJav) _homeSearchJavScenesCanLoadMore else _homeSearchScenesCanLoadMore
+        val loadMoreErrorFlow = if (isJav) _homeSearchJavScenesLoadMoreError else _homeSearchScenesLoadMoreError
         if (loadingMoreFlow.value || !canLoadMoreFlow.value) return
 
         val currentSettings = settings.value
@@ -15444,6 +15575,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         loadingMoreFlow.value = true
+        loadMoreErrorFlow.value = null
         val nextPage = if (isJav) homeSearchJavScenePage + 1 else homeSearchScenePage + 1
         val job = viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -15488,17 +15620,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         fetched.size >= homeSearchScenesPerPage
                     }
                     canLoadMoreFlow.value = hasMore
+                    loadMoreErrorFlow.value = null
                     totalCountTarget.value = computeEffectiveSearchScenesCount(
                         serverCount = serverCount,
                         rawLoadedCount = mergedRaw.size,
                         filteredLoadedCount = filtered.size,
                         canLoadMore = hasMore
                     )
-                }.onFailure {
-                    canLoadMoreFlow.value = false
+                }.onFailure { err ->
+                    // Keep canLoadMore true so user can retry without re-running the entire search
+                    loadMoreErrorFlow.value = err.message ?: "Failed to load more scenes"
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
+                loadMoreErrorFlow.value = e.message ?: "Failed to load more scenes"
             } finally {
                 loadingMoreFlow.value = false
             }
@@ -15527,6 +15662,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isHomeSearchJavScenesLoadingMore.value = false
         _homeSearchScenesCanLoadMore.value = false
         _homeSearchJavScenesCanLoadMore.value = false
+        _homeSearchScenesLoadMoreError.value = null
+        _homeSearchJavScenesLoadMoreError.value = null
         _rawHomeSearchActors.value = emptyList()
         _homeSearchActors.value = emptyList()
         _rawHomeSearchJavActors.value = emptyList()
@@ -15903,6 +16040,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (existing != null) {
                 repository.deleteStudioById(existing.id)
                 setOf(
+                    NotificationSyncEngine.studioBaselineKey(existing),
                     NotificationSyncEngine.studioBaselineKey(existing.name),
                     NotificationSyncEngine.studioBaselineKey(cleanName)
                 ).forEach { key ->
@@ -15944,8 +16082,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val catalogSyncSemaphore = kotlinx.coroutines.sync.Semaphore(3)
 
     private suspend fun fetchAndSyncSavedActorInternal(actor: ActorEntity): Int {
-        val errorKey = "ACTOR:${actor.name}"
-        _loadingCatalogIds.update { it + actor.name }
+        val loadingKey = "ACTOR:${actor.name}"
+        val errorKey = loadingKey
+        _loadingCatalogIds.update { it + loadingKey }
         _savedCatalogErrors.update { it - errorKey }
         return try {
             catalogSyncSemaphore.acquire()
@@ -15961,6 +16100,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _savedCatalogErrors.update { it - errorKey }
             } else if (delta < 0) {
                 _savedCatalogErrors.update { it + (errorKey to "Failed to load ${actor.name}") }
+            } else if (!_rawSavedActorCatalogs.value.containsKey(actor.name)) {
+                _rawSavedActorCatalogs.update { it + (actor.name to emptyList()) }
+                _savedActorCatalogs.update { it + (actor.name to emptyList()) }
             }
             maxOf(0, delta)
         } catch (e: Exception) {
@@ -15968,13 +16110,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _savedCatalogErrors.update { it + (errorKey to (e.message ?: "Failed to load ${actor.name}")) }
             0
         } finally {
-            _loadingCatalogIds.update { it - actor.name }
+            _loadingCatalogIds.update { it - loadingKey }
         }
     }
 
     private suspend fun fetchAndSyncSavedStudioInternal(studio: StudioEntity): Int {
-        val errorKey = "STUDIO:${studio.name}"
-        _loadingCatalogIds.update { it + studio.name }
+        val loadingKey = "STUDIO:${studio.name}"
+        val errorKey = loadingKey
+        _loadingCatalogIds.update { it + loadingKey }
         _savedCatalogErrors.update { it - errorKey }
         return try {
             catalogSyncSemaphore.acquire()
@@ -15990,6 +16133,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _savedCatalogErrors.update { it - errorKey }
             } else if (delta < 0) {
                 _savedCatalogErrors.update { it + (errorKey to "Failed to load ${studio.name}") }
+            } else if (!_rawSavedStudioCatalogs.value.containsKey(studio.name)) {
+                _rawSavedStudioCatalogs.update { it + (studio.name to emptyList()) }
+                _savedStudioCatalogs.update { it + (studio.name to emptyList()) }
             }
             maxOf(0, delta)
         } catch (e: Exception) {
@@ -15997,7 +16143,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _savedCatalogErrors.update { it + (errorKey to (e.message ?: "Failed to load ${studio.name}")) }
             0
         } finally {
-            _loadingCatalogIds.update { it - studio.name }
+            _loadingCatalogIds.update { it - loadingKey }
         }
     }
 
@@ -16014,12 +16160,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retrySavedActorCatalog(actor: ActorEntity) {
-        if (_loadingCatalogIds.value.contains(actor.name)) return
+        if (_loadingCatalogIds.value.contains("ACTOR:${actor.name}")) return
         loadScenesForSavedActor(actor)
     }
 
     fun retrySavedStudioCatalog(studio: StudioEntity) {
-        if (_loadingCatalogIds.value.contains(studio.name)) return
+        if (_loadingCatalogIds.value.contains("STUDIO:${studio.name}")) return
         loadScenesForSavedStudio(studio)
     }
 
@@ -16078,6 +16224,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isCatalogActive(cat.id, currentSettings, deleted) &&
                     _customXhamsterCatalogScenes.value[cat.id].isNullOrEmpty() &&
                     !_loadingCatalogIds.value.contains(cat.id)
+            }
+        ) {
+            return true
+        }
+        if (allActors.value.any { actor ->
+                val catId = "ACTOR:${actor.name}"
+                isCatalogActive(catId, currentSettings, deleted) &&
+                    !_rawSavedActorCatalogs.value.containsKey(actor.name) &&
+                    !_loadingCatalogIds.value.contains(catId)
+            }
+        ) {
+            return true
+        }
+        if (allStudios.value.any { studio ->
+                val catId = "STUDIO:${studio.name}"
+                isCatalogActive(catId, currentSettings, deleted) &&
+                    !_rawSavedStudioCatalogs.value.containsKey(studio.name) &&
+                    !_loadingCatalogIds.value.contains(catId)
             }
         ) {
             return true
@@ -16269,24 +16433,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun retryFailedHomeCatalogs() {
+    fun retryFailedHomeCatalogs(
+        onlyStashDb: Boolean = false,
+        onlyJavStash: Boolean = false
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             val currentSettings = repository.settings.first() ?: settings.value
             val deleted = _deletedCatalogIds.value
 
-            if (isCatalogActive("STASHDB_TRENDING", currentSettings, deleted) &&
-                _rawHomeStashScenes.value.isEmpty() &&
+            if (!onlyJavStash &&
+                isCatalogActive("STASHDB_TRENDING", currentSettings, deleted) &&
+                (_rawHomeStashScenes.value.isEmpty() || _homeStashError.value != null) &&
                 !_isHomeStashLoading.value
             ) {
                 refreshHomeStashSection(force = true)
             }
-            if (isCatalogActive("JAVSTASH_TRENDING", currentSettings, deleted) &&
-                _rawHomeJavStashScenes.value.isEmpty() &&
+            if (!onlyStashDb &&
+                isCatalogActive("JAVSTASH_TRENDING", currentSettings, deleted) &&
+                (_rawHomeJavStashScenes.value.isEmpty() || _homeJavStashError.value != null) &&
                 !_isHomeJavStashLoading.value
             ) {
                 refreshHomeJavStashSection(force = true)
             }
-            if (isCatalogActive("SEXMEX_LATEST", currentSettings, deleted) &&
+            if (!onlyStashDb && !onlyJavStash &&
+                isCatalogActive("SEXMEX_LATEST", currentSettings, deleted) &&
                 _rawHomeSexMexScenes.value.isEmpty() &&
                 !_isHomeSexMexLoading.value
             ) {
@@ -16295,9 +16465,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val actors = repository.allActors.first()
             actors.forEach { actor ->
-                if (isCatalogActive("ACTOR:${actor.name}", currentSettings, deleted) &&
-                    _savedActorCatalogs.value[actor.name].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(actor.name)
+                val catId = "ACTOR:${actor.name}"
+                val keyMatches = (!onlyStashDb && !onlyJavStash) ||
+                    (onlyStashDb && !actor.isJavStash) ||
+                    (onlyJavStash && actor.isJavStash)
+                if (keyMatches &&
+                    isCatalogActive(catId, currentSettings, deleted) &&
+                    (_savedActorCatalogs.value[actor.name].isNullOrEmpty() || _savedCatalogErrors.value.containsKey(catId)) &&
+                    !_loadingCatalogIds.value.contains(catId)
                 ) {
                     launch { fetchAndSyncSavedActorInternal(actor) }
                 }
@@ -16305,35 +16480,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val studios = repository.allStudios.first()
             studios.forEach { studio ->
-                if (isCatalogActive("STUDIO:${studio.name}", currentSettings, deleted) &&
-                    _savedStudioCatalogs.value[studio.name].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(studio.name)
+                val catId = "STUDIO:${studio.name}"
+                val keyMatches = (!onlyStashDb && !onlyJavStash) ||
+                    (onlyStashDb && !studio.isJavStash) ||
+                    (onlyJavStash && studio.isJavStash)
+                if (keyMatches &&
+                    isCatalogActive(catId, currentSettings, deleted) &&
+                    (_savedStudioCatalogs.value[studio.name].isNullOrEmpty() || _savedCatalogErrors.value.containsKey(catId)) &&
+                    !_loadingCatalogIds.value.contains(catId)
                 ) {
                     launch { fetchAndSyncSavedStudioInternal(studio) }
                 }
             }
 
-            _customPornhubCatalogues.value.forEach { phCat ->
-                if (isCatalogActive(phCat.id, currentSettings, deleted) &&
-                    _customPornhubCatalogScenes.value[phCat.id].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(phCat.id)
-                ) {
-                    launch {
-                        catalogSyncSemaphore.withPermit {
-                            fetchAndSyncCustomPornhubCatalogueInternal(phCat)
+            if (!onlyStashDb && !onlyJavStash) {
+                _customPornhubCatalogues.value.forEach { phCat ->
+                    if (isCatalogActive(phCat.id, currentSettings, deleted) &&
+                        _customPornhubCatalogScenes.value[phCat.id].isNullOrEmpty() &&
+                        !_loadingCatalogIds.value.contains(phCat.id)
+                    ) {
+                        launch {
+                            catalogSyncSemaphore.withPermit {
+                                fetchAndSyncCustomPornhubCatalogueInternal(phCat)
+                            }
                         }
                     }
                 }
-            }
 
-            _customXhamsterCatalogues.value.forEach { xhCat ->
-                if (isCatalogActive(xhCat.id, currentSettings, deleted) &&
-                    _customXhamsterCatalogScenes.value[xhCat.id].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(xhCat.id)
-                ) {
-                    launch {
-                        catalogSyncSemaphore.withPermit {
-                            fetchAndSyncCustomXhamsterCatalogueInternal(xhCat)
+                _customXhamsterCatalogues.value.forEach { xhCat ->
+                    if (isCatalogActive(xhCat.id, currentSettings, deleted) &&
+                        _customXhamsterCatalogScenes.value[xhCat.id].isNullOrEmpty() &&
+                        !_loadingCatalogIds.value.contains(xhCat.id)
+                    ) {
+                        launch {
+                            catalogSyncSemaphore.withPermit {
+                                fetchAndSyncCustomXhamsterCatalogueInternal(xhCat)
+                            }
                         }
                     }
                 }
@@ -16375,7 +16557,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (catId in reenabledIds &&
                     isCatalogActive(catId, currentSettings, deleted) &&
                     _rawSavedActorCatalogs.value[actor.name].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(actor.name)
+                    !_loadingCatalogIds.value.contains(catId)
                 ) {
                     loadScenesForSavedActor(actor)
                 }
@@ -16386,7 +16568,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (catId in reenabledIds &&
                     isCatalogActive(catId, currentSettings, deleted) &&
                     _rawSavedStudioCatalogs.value[studio.name].isNullOrEmpty() &&
-                    !_loadingCatalogIds.value.contains(studio.name)
+                    !_loadingCatalogIds.value.contains(catId)
                 ) {
                     loadScenesForSavedStudio(studio)
                 }
@@ -16459,8 +16641,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Pre-mark all queued catalogs as loading before spawning jobs so Home shows skeletons immediately
             val preLoadingIds = buildSet {
-                actorsToSync.forEach { add(it.name) }
-                studiosToSync.forEach { add(it.name) }
+                actorsToSync.forEach { add("ACTOR:${it.name}") }
+                studiosToSync.forEach { add("STUDIO:${it.name}") }
                 phToSync.forEach { add(it.id) }
                 xhToSync.forEach { add(it.id) }
             }
@@ -16469,21 +16651,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val totalStartupNew = java.util.concurrent.atomic.AtomicInteger(0)
-            // Bound concurrent startup catalog scrapes to 3 to prevent CPU/network/RAM spikes (AUD-006)
-            val syncPermits = kotlinx.coroutines.sync.Semaphore(3)
 
-            // Launch independent custom PornHub & xHamster catalogues in parallel with actors (actor-first still preserved before studios)
+            // Launch independent custom PornHub & xHamster catalogues using the single shared catalogSyncSemaphore
             val independentJobs = buildList {
                 phToSync.forEach { phCat ->
                     add(launch {
-                        syncPermits.withPermit {
+                        catalogSyncSemaphore.withPermit {
                             fetchAndSyncCustomPornhubCatalogueInternal(phCat)
                         }
                     })
                 }
                 xhToSync.forEach { xhCat ->
                     add(launch {
-                        syncPermits.withPermit {
+                        catalogSyncSemaphore.withPermit {
                             fetchAndSyncCustomXhamsterCatalogueInternal(xhCat)
                         }
                     })
@@ -16491,11 +16671,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Phase 1 (Actor-First): sync active saved actors before studios so shared scenes belong to the actress
+            // fetchAndSyncSavedActorInternal acquires catalogSyncSemaphore internally (no nested semaphore)
             val actorJobs = actorsToSync.map { actor ->
                 launch {
-                    syncPermits.withPermit {
-                        totalStartupNew.addAndGet(fetchAndSyncSavedActorInternal(actor))
-                    }
+                    totalStartupNew.addAndGet(fetchAndSyncSavedActorInternal(actor))
                 }
             }
             actorJobs.forEach { it.join() }
@@ -16503,9 +16682,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             // Phase 2: sync active saved studios
             val studioJobs = studiosToSync.map { studio ->
                 launch {
-                    syncPermits.withPermit {
-                        totalStartupNew.addAndGet(fetchAndSyncSavedStudioInternal(studio))
-                    }
+                    totalStartupNew.addAndGet(fetchAndSyncSavedStudioInternal(studio))
                 }
             }
             studioJobs.forEach { it.join() }
@@ -16527,7 +16704,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkNewScenesForNotifications(onComplete: ((Int) -> Unit)? = null) {
-        if (_isCheckingNotifications.value) return
+        if (_isCheckingNotifications.value) {
+            onComplete?.invoke(0)
+            return
+        }
         val isManualTrigger = onComplete != null
         viewModelScope.launch(Dispatchers.IO) {
             _isCheckingNotifications.value = true
@@ -16562,7 +16742,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(
                         distinctSexMex,
                         latestSettings,
-                        isLatestSorted = false
+                        isLatestSorted = true
                     )
                     _homeSexMexError.value = null
                 }
@@ -16602,8 +16782,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val blockReason = NotificationSyncMetadata.getPowerOrDataSaverBlockReason(getApplication())
                 if (blockReason == null) {
                     checkNewScenesForNotifications()
-                } else {
-                    NotificationSyncMetadata.recordSyncPaused(getApplication(), "FOREGROUND", blockReason)
                 }
             }
         }
@@ -16670,12 +16848,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (matchedStudio != null && matchedStudio.logoUrl.isNullOrBlank()) {
-                repository.insertStudio(
-                    matchedStudio.copy(
-                        logoUrl = cleanUrl,
-                        imageUrl = matchedStudio.imageUrl ?: cleanUrl
-                    )
-                )
+                repository.backfillStudioLogoIfBlank(matchedStudio.id, cleanUrl)
             }
         }
     }
@@ -16765,8 +16938,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 1. Collect from saved Actor catalogs
                 for ((actorName, scenes) in _savedActorCatalogs.value) {
-                    val actorEntity = actors.firstOrNull { it.name.equals(actorName, ignoreCase = true) }
                     for (s in scenes) {
+                        val actorEntity = actors.firstOrNull {
+                            it.isJavStash == s.isJavStash && it.name.equals(actorName, ignoreCase = true)
+                        } ?: actors.firstOrNull { it.name.equals(actorName, ignoreCase = true) }
                         candidates.add(
                             CandidateItem(
                                 scene = s,
@@ -16781,8 +16956,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 2. Collect from saved Studio catalogs
                 for ((studioName, scenes) in _savedStudioCatalogs.value) {
-                    val studioEntity = studios.firstOrNull { it.name.equals(studioName, ignoreCase = true) }
                     for (s in scenes) {
+                        val studioEntity = studios.firstOrNull {
+                            it.isJavStash == s.isJavStash && (
+                                (!s.studioId.isNullOrBlank() && it.stashDbId == s.studioId) ||
+                                    it.name.equals(studioName, ignoreCase = true)
+                                )
+                        } ?: studios.firstOrNull { it.name.equals(studioName, ignoreCase = true) }
                         candidates.add(
                             CandidateItem(
                                 scene = s,
@@ -17039,9 +17219,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _homeStashError.value = null
                 _isHomeStashLoading.value = false
             }.onFailure { err ->
-                _rawHomeStashScenes.value = emptyList()
-                _homeStashTrendingScenes.value = emptyList()
-                _homeStashCanLoadMore.value = false
+                // Preserve already displayed scenes on transient refresh failures
+                if (_rawHomeStashScenes.value.isEmpty()) {
+                    _homeStashTrendingScenes.value = emptyList()
+                    _homeStashCanLoadMore.value = false
+                }
                 _homeStashError.value = err.message ?: "Failed to load StashDB trending scenes"
                 _isHomeStashLoading.value = false
             }
@@ -17115,9 +17297,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _homeJavStashError.value = null
                 _isHomeJavStashLoading.value = false
             }.onFailure { err ->
-                _rawHomeJavStashScenes.value = emptyList()
-                _homeJavStashTrendingScenes.value = emptyList()
-                _homeJavStashCanLoadMore.value = false
+                // Preserve already displayed scenes on transient refresh failures
+                if (_rawHomeJavStashScenes.value.isEmpty()) {
+                    _homeJavStashTrendingScenes.value = emptyList()
+                    _homeJavStashCanLoadMore.value = false
+                }
                 _homeJavStashError.value = err.message ?: "Failed to load JAVStash trending scenes"
                 _isHomeJavStashLoading.value = false
             }
@@ -17168,7 +17352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val distinct = pageResult.scenes.distinctBy { it.id }
                 homeSexMexNextPageUrl = pageResult.nextPageUrl
                 _rawHomeSexMexScenes.value = distinct
-                _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(distinct, settings.value, isLatestSorted = false)
+                _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(distinct, settings.value, isLatestSorted = true)
                 _homeSexMexCanLoadMore.value = distinct.isNotEmpty() && !pageResult.nextPageUrl.isNullOrBlank()
                 _homeSexMexError.value = if (distinct.isEmpty()) "No SexMex scenes found" else null
                 _isHomeSexMexLoading.value = false
@@ -17179,7 +17363,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val enriched = StashDbApiService.enrichScenesPerformersFromStashDb(distinct, apiKey)
                     if (enriched != distinct) {
                         _rawHomeSexMexScenes.value = enriched
-                        _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(enriched, settings.value, isLatestSorted = false)
+                        _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(enriched, settings.value, isLatestSorted = true)
                     }
                     runCatching {
                         NotificationSyncEngine.syncBuiltInSexMexCatalogue(
@@ -17190,9 +17374,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                _rawHomeSexMexScenes.value = emptyList()
-                _homeSexMexLatestScenes.value = emptyList()
-                _homeSexMexCanLoadMore.value = false
+                // Preserve already displayed scenes on transient refresh failures
+                if (_rawHomeSexMexScenes.value.isEmpty()) {
+                    _homeSexMexLatestScenes.value = emptyList()
+                    _homeSexMexCanLoadMore.value = false
+                }
                 _homeSexMexError.value = e.message ?: "Failed to load SexMex latest scenes"
                 _isHomeSexMexLoading.value = false
             }
@@ -17210,7 +17396,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 homeSexMexNextPageUrl = pageResult.nextPageUrl
                 val mergedRaw = (_rawHomeSexMexScenes.value + pageResult.scenes).distinctBy { it.id }
                 _rawHomeSexMexScenes.value = mergedRaw
-                _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(mergedRaw, settings.value, isLatestSorted = false)
+                _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(mergedRaw, settings.value, isLatestSorted = true)
                 _homeSexMexCanLoadMore.value = pageResult.scenes.isNotEmpty() && !pageResult.nextPageUrl.isNullOrBlank()
                 _isHomeSexMexLoadingMore.value = false
 
@@ -17221,7 +17407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val enrichedById = enrichedNew.associateBy { it.id }
                         val updatedAll = _rawHomeSexMexScenes.value.map { enrichedById[it.id] ?: it }
                         _rawHomeSexMexScenes.value = updatedAll
-                        _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(updatedAll, settings.value, isLatestSorted = false)
+                        _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(updatedAll, settings.value, isLatestSorted = true)
                     }
                 }
             } catch (e: Exception) {
@@ -19120,6 +19306,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             weakVm.get()?.trimProfileScreenCaches(keepRatio)
         }
         loadUiPreferencesFromDisk()
+        hydrateHomeSkeletonBlueprintAsync()
         seedInitialDataIfEmpty()
         loadBookmarkedIds()
         loadSavedCatalogScenes()
@@ -20268,12 +20455,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openDownloadedSceneDetails(download: com.example.data.local.entity.DownloadEntity) {
         val scene = download.toStashScene()
         navigateTo(ScreenState.StashSceneDetails(scene))
-    }
-
-    fun setHideHomeCatalogSortLabels(hide: Boolean) {
-        updateSettings { current ->
-            if (current.hideHomeCatalogSortLabels == hide) current else current.copy(hideHomeCatalogSortLabels = hide)
-        }
     }
 
     fun updateCustomCatalogName(catalogId: String, customName: String?) {

@@ -198,6 +198,7 @@ data class XhamsterVideoItem(
     val rating: String = "",
     val uploadDateMillis: Long? = null,
     val formattedDate: String = "",
+    val uploadDateText: String = "",
     val qualityLabel: String = "",
     val studioName: String = "xHamster",
     val uploaderName: String = "xHamster",
@@ -1644,6 +1645,20 @@ object XhamsterCatalogScraper {
                 emptyList()
             }
 
+            val rawDomDate = listOf(
+                card.attr("data-created"),
+                card.attr("data-date"),
+                card.selectFirst("time")?.attr("datetime").orEmpty(),
+                card.selectFirst("time")?.text().orEmpty(),
+                card.selectFirst("[data-role=video-date], .video-thumb-info__date, .added, .date")?.text().orEmpty()
+            ).map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val epochFromAttr = rawDomDate.toLongOrNull()?.takeIf { it > 1_000_000_000L }
+                ?.let { if (it < 10_000_000_000L) it * 1000L else it }
+            val parsedDomMillis = epochFromAttr ?: rawDomDate.takeIf { it.isNotEmpty() }?.let {
+                VideoResolvers.parsePornhubDateToMillis(it)
+            }
+            val domFormattedDate = formatMillisToCardDate(parsedDomMillis)
+
             items.add(
                 XhamsterVideoItem(
                     id = id,
@@ -1653,6 +1668,9 @@ object XhamsterCatalogScraper {
                     previewVideoUrl = previewUrl,
                     duration = durText,
                     durationSeconds = durSec,
+                    uploadDateMillis = parsedDomMillis,
+                    formattedDate = domFormattedDate,
+                    uploadDateText = rawDomDate,
                     studioName = "xHamster",
                     uploaderName = uploaderName,
                     uploaderUrl = uploaderUrl,
@@ -2158,6 +2176,20 @@ object XhamsterCatalogScraper {
                 emptyList()
             }
 
+            val rawDomDate = listOf(
+                card.attr("data-created"),
+                card.attr("data-date"),
+                card.selectFirst("time")?.attr("datetime").orEmpty(),
+                card.selectFirst("time")?.text().orEmpty(),
+                card.selectFirst("[data-role=video-date], .video-thumb-info__date, .added, .date")?.text().orEmpty()
+            ).map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+            val epochFromAttr = rawDomDate.toLongOrNull()?.takeIf { it > 1_000_000_000L }
+                ?.let { if (it < 10_000_000_000L) it * 1000L else it }
+            val parsedDomMillis = epochFromAttr ?: rawDomDate.takeIf { it.isNotEmpty() }?.let {
+                VideoResolvers.parsePornhubDateToMillis(it)
+            }
+            val domFormattedDate = formatMillisToCardDate(parsedDomMillis)
+
             items.add(
                 XhamsterVideoItem(
                     id = id,
@@ -2167,6 +2199,9 @@ object XhamsterCatalogScraper {
                     previewVideoUrl = previewUrl,
                     duration = durText,
                     durationSeconds = durSec,
+                    uploadDateMillis = parsedDomMillis,
+                    formattedDate = domFormattedDate,
+                    uploadDateText = rawDomDate,
                     studioName = "xHamster",
                     uploaderName = profileName.ifBlank { "xHamster" },
                     uploaderUrl = profileUrl.takeIf { it.isNotBlank() },

@@ -25,17 +25,17 @@ object HomeSkeletonBlueprint {
         HomeSkeletonCatalogSlot(
             catalogId = "STASHDB_TRENDING",
             isJavRatio = false,
-            titleWidthFraction = estimateTitleWidthFraction("StashDB - Trending")
+            titleWidthFraction = estimateTitleWidthFraction("StashDB")
         ),
         HomeSkeletonCatalogSlot(
             catalogId = "JAVSTASH_TRENDING",
             isJavRatio = true,
-            titleWidthFraction = estimateTitleWidthFraction("JAVStash - Trending")
+            titleWidthFraction = estimateTitleWidthFraction("JAVStash")
         ),
         HomeSkeletonCatalogSlot(
             catalogId = "SEXMEX_LATEST",
             isJavRatio = false,
-            titleWidthFraction = estimateTitleWidthFraction("SexMex - Latest")
+            titleWidthFraction = estimateTitleWidthFraction("SexMex")
         )
     )
 

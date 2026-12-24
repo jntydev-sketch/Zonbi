@@ -49,6 +49,19 @@ class GoonyRepository(private val db: AppDatabase) {
     suspend fun insertStudio(studio: StudioEntity) = db.studioDao().insertStudio(studio)
     suspend fun insertStudios(studios: List<StudioEntity>) = db.studioDao().insertStudios(studios)
     suspend fun updateStudio(studio: StudioEntity) = db.studioDao().updateStudio(studio)
+    suspend fun backfillStudioLogoIfBlank(id: String, logoUrl: String): Int {
+        val clean = logoUrl.trim()
+        if (id.isBlank() || clean.isEmpty()) return 0
+        return db.studioDao().backfillStudioLogoIfBlank(id, clean)
+    }
+    suspend fun backfillStudioMetadataIfBlank(id: String, stashDbId: String?, logoUrl: String?): Int {
+        if (id.isBlank()) return 0
+        return db.studioDao().backfillStudioMetadataIfBlank(
+            id = id,
+            stashDbId = stashDbId?.trim().orEmpty(),
+            logoUrl = logoUrl?.trim().orEmpty()
+        )
+    }
     suspend fun deleteStudioById(id: String) = db.studioDao().deleteStudioById(id)
     suspend fun deleteAllStudios() = db.studioDao().deleteAllStudios()
 
@@ -62,13 +75,45 @@ class GoonyRepository(private val db: AppDatabase) {
     val unreadNotificationsCount: Flow<Int> = db.notificationDao().getUnreadCount()
     suspend fun getAllNotificationsOnce(): List<NotificationEntity> = db.notificationDao().getAllNotificationsOnce()
     suspend fun getNotificationById(id: String): NotificationEntity? = db.notificationDao().getNotificationById(id)
-    suspend fun getNotificationBySceneId(sceneId: String): NotificationEntity? = db.notificationDao().getNotificationBySceneId(sceneId)
-    suspend fun getNotificationsBySceneId(sceneId: String): List<NotificationEntity> = db.notificationDao().getNotificationsBySceneId(sceneId)
-    suspend fun getNotificationIdsForScene(sceneId: String): List<String> = db.notificationDao().getNotificationIdsForScene(sceneId)
+    private fun sceneIdLookupCandidates(rawSceneId: String): List<String> {
+        val trimmed = rawSceneId.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val canonical = com.example.notifications.NotificationSyncEngine.canonicalSceneId(trimmed)
+        return buildList {
+            add(trimmed)
+            if (canonical.isNotEmpty() && canonical != trimmed) add(canonical)
+            val strippedSlash = trimmed.trimEnd('/')
+            if (strippedSlash.isNotEmpty() && strippedSlash != trimmed) add(strippedSlash)
+        }.distinct()
+    }
+    suspend fun getNotificationBySceneId(sceneId: String): NotificationEntity? {
+        for (candidate in sceneIdLookupCandidates(sceneId)) {
+            db.notificationDao().getNotificationBySceneId(candidate)?.let { return it }
+        }
+        return null
+    }
+    suspend fun getNotificationsBySceneId(sceneId: String): List<NotificationEntity> {
+        val candidates = sceneIdLookupCandidates(sceneId)
+        if (candidates.size <= 1) {
+            return db.notificationDao().getNotificationsBySceneId(candidates.firstOrNull().orEmpty())
+        }
+        return candidates.flatMap { db.notificationDao().getNotificationsBySceneId(it) }.distinctBy { it.id }
+    }
+    suspend fun getNotificationIdsForScene(sceneId: String): List<String> {
+        val candidates = sceneIdLookupCandidates(sceneId)
+        if (candidates.size <= 1) {
+            return db.notificationDao().getNotificationIdsForScene(candidates.firstOrNull().orEmpty())
+        }
+        return candidates.flatMap { db.notificationDao().getNotificationIdsForScene(it) }.distinct()
+    }
     suspend fun insertNotification(notification: NotificationEntity): Long = db.notificationDao().insertNotification(notification)
     suspend fun upsertNotification(notification: NotificationEntity): Long = db.notificationDao().upsertNotification(notification)
     suspend fun markNotificationAsRead(id: String) = db.notificationDao().markAsRead(id)
-    suspend fun markSceneNotificationsAsRead(sceneId: String) = db.notificationDao().markSceneNotificationsAsRead(sceneId)
+    suspend fun markSceneNotificationsAsRead(sceneId: String) {
+        sceneIdLookupCandidates(sceneId).forEach { candidate ->
+            db.notificationDao().markSceneNotificationsAsRead(candidate)
+        }
+    }
     suspend fun markAllNotificationsAsRead() = db.notificationDao().markAllAsRead()
     suspend fun updateNotificationSourceImageUrl(id: String, imageUrl: String) =
         db.notificationDao().updateSourceImageUrl(id, imageUrl)

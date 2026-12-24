@@ -274,14 +274,14 @@ fun PawchiveVerticalPostPreview(
             }
 
             val isSaved = remember(savedPostKeys, post, creator.service) {
-                val pid = post.postId.ifEmpty { post.id }
-                val service = creator.service
+                val pid = post.postId.ifEmpty { post.id }.trim().lowercase(java.util.Locale.US)
+                val itemId = post.id.trim().lowercase(java.util.Locale.US)
+                val service = creator.service.trim().lowercase(java.util.Locale.US)
                 val k1 = if (service.isNotEmpty()) "${service}_$pid" else pid
-                val k2 = if (service.isNotEmpty()) "${service}_${post.id}" else post.id
+                val k2 = if (service.isNotEmpty()) "${service}_$itemId" else itemId
                 savedPostKeys.contains(k1) ||
                     savedPostKeys.contains(k2) ||
-                    savedPostKeys.contains(pid) ||
-                    savedPostKeys.contains(post.id) ||
+                    (service.isEmpty() && (savedPostKeys.contains(pid) || savedPostKeys.contains(itemId))) ||
                     viewModel.isPawchivePostSaved(post, service)
             }
 

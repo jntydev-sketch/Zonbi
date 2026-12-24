@@ -272,10 +272,7 @@ object PawchiveScraper {
         if (item.thumbnailUrl.contains("pawchive.pw", ignoreCase = true) ||
             item.originalUrl.contains("pawchive.pw", ignoreCase = true) ||
             (item.originalUrl.startsWith("file://") && item.originalUrl.contains("pawchive_saved_media")) ||
-            item.sha256.startsWith("pawchive_") ||
-            item.sha256.startsWith("temp_") ||
-            item.sha256.startsWith("deferred_") ||
-            item.sha256.startsWith("popular_stub_")
+            item.sha256.startsWith("pawchive_")
         ) {
             return true
         }
@@ -284,6 +281,12 @@ object PawchiveScraper {
             item.thumbnailUrl.contains("coomer.st", ignoreCase = true) ||
             item.originalUrl.contains("coomer.st", ignoreCase = true)
         if (isExplicitOnlyhavenHost) return false
+        if (item.sha256.startsWith("temp_") ||
+            item.sha256.startsWith("deferred_") ||
+            item.sha256.startsWith("popular_stub_")
+        ) {
+            return true
+        }
         return isPawchiveService(service)
     }
 

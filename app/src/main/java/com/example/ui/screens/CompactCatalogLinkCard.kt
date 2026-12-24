@@ -61,6 +61,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -91,11 +92,9 @@ import com.example.network.StashScene
 import com.example.network.XhamsterCatalogScraper
 import com.example.ui.components.AppMotion
 import com.example.ui.components.CardSwipeMutedTrailerPreview
-import com.example.ui.components.LocalCardEdgeEffectEnabled
 import com.example.ui.components.LocalHistorySceneLookup
 import com.example.ui.components.LocalSavedSceneLookup
 import com.example.ui.components.SceneCoverStatusBadges
-import com.example.ui.components.cardEdgeEffect
 import com.example.ui.components.formatDisplayDate
 import com.example.ui.components.isAppLightTheme
 import com.example.ui.components.rememberSceneCoverRevealState
@@ -256,7 +255,7 @@ fun CompactCatalogLinkCard(
             !triggeredRefreshForUrl
         ) {
             // Brief viewport debounce so fast flings only upgrade settled visible cards
-            kotlinx.coroutines.delay(90L)
+            kotlinx.coroutines.delay(200L)
             triggeredRefreshForUrl = true
             effectivePornhubRefreshCallback(scene)
         }
@@ -304,8 +303,6 @@ fun CompactCatalogLinkCard(
         wasMemoryCacheHit = wasMemoryCacheHit || hasCompletedInitialCoverLoad,
         label = "compact_link_card_reveal"
     )
-
-    val edgeEffectEnabled = LocalCardEdgeEffectEnabled.current
 
     val cardAspectRatio = if (scene.isJavStash) {
         StashDbApiService.JAVSTASH_COVER_ASPECT_RATIO
@@ -464,7 +461,7 @@ fun CompactCatalogLinkCard(
                     if (isMultiSelectMode && isSelectedInMultiSelect) {
                         Modifier.border(2.2.dp, accent, cardShape)
                     } else {
-                        Modifier.cardEdgeEffect(enabled = edgeEffectEnabled, cornerRadiusDp = 10f)
+                        Modifier
                     }
                 )
                 .then(
@@ -640,7 +637,7 @@ fun CompactCatalogLinkCard(
                     ) {
                         Icon(
                             imageVector = appIcon(AppIconRole.IMAGE),
-                            contentDescription = "No Cover Image",
+                            contentDescription = stringResource(R.string.home_card_no_cover_cd),
                             tint = palette.textSecondary.copy(alpha = 0.35f),
                             modifier = Modifier.size(36.dp)
                         )
@@ -726,7 +723,7 @@ fun CompactCatalogLinkCard(
                     if (isSelectedInMultiSelect) {
                         Icon(
                             imageVector = appIcon(AppIconRole.CHECK, isActive = true),
-                            contentDescription = "Selected",
+                            contentDescription = stringResource(R.string.home_card_selected_cd),
                             tint = Color.White,
                             modifier = Modifier.size(14.dp)
                         )

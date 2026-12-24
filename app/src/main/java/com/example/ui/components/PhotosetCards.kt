@@ -132,7 +132,8 @@ fun PhotosetEditorialCard(
     highQuality: Boolean = false,
     fallbackImageUrl: String? = null,
     useStageStyle: Boolean = false,
-    stageIsLight: Boolean = false
+    stageIsLight: Boolean = false,
+    onResolvedImageSuccess: ((AsyncImagePainter.State.Success, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val palette = LocalVaultPalette.current
@@ -218,6 +219,7 @@ fun PhotosetEditorialCard(
                     wasMemoryCacheHit = true
                 }
                 onImageSuccess(state)
+                onResolvedImageSuccess?.invoke(state, effectiveUrl)
             },
             onError = {
                 if (!useFallback &&

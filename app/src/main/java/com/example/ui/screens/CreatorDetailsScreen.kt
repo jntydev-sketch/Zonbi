@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -48,6 +51,7 @@ import com.example.ui.MainViewModel
 import com.example.ui.components.AppMotion
 import com.example.ui.components.GroupedCard
 import com.example.ui.components.HeaderActionIconButton
+import com.example.ui.components.LocalBottomSheetDismiss
 import com.example.ui.components.OnlyhavenMediaGridItem
 import com.example.ui.components.OnlyhavenPreviewOverlay
 import com.example.ui.components.ScrollToTopButton
@@ -93,7 +97,7 @@ fun CreatorDetailsScreen(
     var activeTab by rememberSaveable(creatorBaseKey) { mutableStateOf(CreatorMediaTab.ALL) }
     var sortMode by rememberSaveable(creatorBaseKey) { mutableStateOf(OnlyhavenCreatorPostSortMode.MOST_RECENT) }
     var displayMode by rememberSaveable(creatorBaseKey) { mutableStateOf(OnlyhavenDisplayMode.COLLAGES) }
-    var showSortSheet by remember { mutableStateOf(false) }
+    var showSortSheet by rememberSaveable { mutableStateOf(false) }
 
     val creatorCacheKey = remember(creatorBaseKey, sortMode, isPawchiveCreator) {
         if (isPawchiveCreator) creatorBaseKey else "${creatorBaseKey}_${sortMode.apiValue}"
@@ -103,12 +107,12 @@ fun CreatorDetailsScreen(
     var mediaItems by remember(creatorCacheKey) { mutableStateOf(cachedDetails?.mediaItems ?: emptyList()) }
     var isLoading by remember(creatorCacheKey) { mutableStateOf(cachedDetails == null || cachedDetails.mediaItems.isEmpty()) }
     var isLoadingMore by remember(creatorCacheKey) { mutableStateOf(false) }
-    var currentPage by rememberSaveable(creatorCacheKey) { mutableStateOf(cachedDetails?.currentPage ?: 1) }
-    var canLoadMore by rememberSaveable(creatorCacheKey) { mutableStateOf(cachedDetails?.canLoadMore ?: true) }
+    var currentPage by remember(creatorCacheKey) { mutableIntStateOf(cachedDetails?.currentPage ?: 1) }
+    var canLoadMore by remember(creatorCacheKey) { mutableStateOf(cachedDetails?.canLoadMore ?: true) }
     val onlyhavenSavedKeys by viewModel.savedCreatorKeys.collectAsStateWithLifecycle()
     val pawchiveSavedKeys by viewModel.savedPawchiveCreatorKeys.collectAsStateWithLifecycle()
     val creatorLookupKey = remember(creator.service, creator.id) {
-        "${creator.service.lowercase()}_${creator.id.lowercase()}"
+        "${creator.service.trim().lowercase(java.util.Locale.US)}_${creator.id.trim().lowercase(java.util.Locale.US)}"
     }
     val isSaved = remember(onlyhavenSavedKeys, pawchiveSavedKeys, isPawchiveCreator, creatorLookupKey) {
         val source = if (isPawchiveCreator) pawchiveSavedKeys else onlyhavenSavedKeys
@@ -116,6 +120,7 @@ fun CreatorDetailsScreen(
     }
     var errorMessage by remember(creatorCacheKey) { mutableStateOf<String?>(null) }
     var loadMoreError by remember(creatorCacheKey) { mutableStateOf<String?>(null) }
+    var isRefreshing by remember(creatorCacheKey) { mutableStateOf(false) }
 
     var selectedPreviewItem by remember { mutableStateOf<OnlyhavenMediaItem?>(null) }
     var initialPreviewIndex by remember { mutableIntStateOf(0) }
@@ -225,12 +230,14 @@ fun CreatorDetailsScreen(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val delta = available.y
-                val canCollapse = gridState.canScrollForward ||
-                    gridState.firstVisibleItemIndex > 0 ||
-                    gridState.firstVisibleItemScrollOffset > 0
-                if (delta < -12f && isModelHeaderVisible && canCollapse) {
+                val canCollapse = gridState.layoutInfo.totalItemsCount > 6 && (
+                    gridState.canScrollForward ||
+                        gridState.firstVisibleItemIndex > 0 ||
+                        gridState.firstVisibleItemScrollOffset > 0
+                    )
+                if (delta < -18f && isModelHeaderVisible && canCollapse) {
                     isModelHeaderVisible = false
-                } else if (delta > 12f && !isModelHeaderVisible) {
+                } else if (delta > 18f && !isModelHeaderVisible) {
                     isModelHeaderVisible = true
                 }
                 return Offset.Zero
@@ -255,14 +262,25 @@ fun CreatorDetailsScreen(
     }
 
     var loadMediaJob by remember { mutableStateOf<Job?>(null) }
+    val latestMediaItems by rememberUpdatedState(mediaItems)
+    val latestCreatorCacheKey by rememberUpdatedState(creatorCacheKey)
 
-    fun loadMedia(page: Int, append: Boolean = false, targetSort: OnlyhavenCreatorPostSortMode = sortMode) {
+    fun loadMedia(
+        page: Int,
+        append: Boolean = false,
+        targetSort: OnlyhavenCreatorPostSortMode = sortMode,
+        manualRefresh: Boolean = false
+    ) {
         if (append && (isLoading || isLoadingMore || !canLoadMore || loadMediaJob?.isActive == true)) return
         val targetCacheKey = if (isPawchiveCreator) creatorBaseKey else "${creatorBaseKey}_${targetSort.apiValue}"
         if (!append) {
             loadMediaJob?.cancel()
             isLoadingMore = false
-            isLoading = true
+            if (manualRefresh && latestMediaItems.isNotEmpty()) {
+                isRefreshing = true
+            } else {
+                isLoading = true
+            }
             errorMessage = null
             loadMoreError = null
         } else {
@@ -281,19 +299,24 @@ fun CreatorDetailsScreen(
                     sort = targetSort.apiValue,
                     profileUrl = creator.profileUrl
                 )
+                val baseItems = if (targetCacheKey == latestCreatorCacheKey) {
+                    latestMediaItems
+                } else {
+                    viewModel.getCachedOnlyhavenCreatorDetails(targetCacheKey)?.mediaItems.orEmpty()
+                }
                 val updated = if (append) {
-                    val existingIds = mediaItems.map { it.postId.ifEmpty { it.id } }.toSet()
+                    val existingIds = baseItems.map { it.postId.ifEmpty { it.id } }.toSet()
                     val newUnique = fetched.filter { it.postId.ifEmpty { it.id } !in existingIds }
-                    mediaItems + newUnique
+                    baseItems + newUnique
                 } else {
                     fetched.distinctBy { it.postId.ifEmpty { it.id } }
                 }
                 val hasMore = if (append) {
-                    fetched.isNotEmpty() && updated.size > mediaItems.size
+                    fetched.isNotEmpty() && updated.size > baseItems.size
                 } else {
                     fetched.isNotEmpty()
                 }
-                if (targetCacheKey == creatorCacheKey) {
+                if (targetCacheKey == latestCreatorCacheKey) {
                     mediaItems = updated
                     currentPage = page
                     canLoadMore = hasMore
@@ -308,20 +331,24 @@ fun CreatorDetailsScreen(
                         currentPage = page,
                         canLoadMore = hasMore
                     )
+                    if (!append) {
+                        viewModel.refreshSavedOnlyhavenCreatorIfPresent(creator)
+                    }
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                if (targetCacheKey == creatorCacheKey) {
-                    if (!append && mediaItems.isEmpty()) {
+                if (targetCacheKey == latestCreatorCacheKey) {
+                    if (!append && latestMediaItems.isEmpty()) {
                         errorMessage = e.message ?: "Failed to load creator media"
                     } else if (append) {
                         loadMoreError = e.message ?: "Failed to load more media"
                     }
                 }
             } finally {
-                if (loadMediaJob === jobRef && targetCacheKey == creatorCacheKey) {
+                if ((loadMediaJob === jobRef || loadMediaJob?.isActive != true) && targetCacheKey == latestCreatorCacheKey) {
                     isLoading = false
                     isLoadingMore = false
+                    isRefreshing = false
                 }
             }
         }
@@ -525,7 +552,7 @@ fun CreatorDetailsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                             val displayTitle = creator.displayName.ifBlank { creator.name }.ifBlank { "Creator" }
-                            val initials = displayTitle.take(2).uppercase()
+                            val initials = displayTitle.take(2).uppercase(java.util.Locale.US)
 
                             // Circular Avatar
                             if (creator.avatarUrl.isNotEmpty()) {
@@ -796,128 +823,148 @@ fun CreatorDetailsScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = errorMessage ?: "Failed to load media",
-                                    color = palette.textSecondary,
-                                    fontSize = 15.sp
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Button(
-                                    onClick = { loadMedia(1) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = accent)
-                                ) {
-                                    Text("Retry", color = Color.White)
-                                }
-                            }
+                            DirectoryEmptyStateCard(
+                                icon = appIcon(AppIconRole.ERROR),
+                                title = "Connection issue",
+                                subtitle = errorMessage ?: "Failed to load media",
+                                actionLabel = "Retry",
+                                onActionClick = { loadMedia(1) },
+                                colors = settingsColors,
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .testTag("creator_details_error_card")
+                            )
                         }
                     } else if (displayedCells.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = com.example.ui.components.SettingsTokens.PageGutter, vertical = 20.dp),
+                            contentAlignment = Alignment.TopCenter
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    text = creatorDetailsEmptyStateTitle(activeTab),
-                                    color = palette.textSecondary,
-                                    fontSize = 15.sp,
-                                    modifier = Modifier.testTag("creator_details_empty_text")
-                                )
-                                if (activeTab != CreatorMediaTab.ALL &&
-                                    mediaItems.isNotEmpty() &&
-                                    canLoadMore &&
-                                    !isLoadingMore
-                                ) {
-                                    Button(
-                                        onClick = { loadMedia(currentPage + 1, append = true, targetSort = sortMode) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = accent)
-                                    ) {
-                                        Text("Load more posts", color = Color.White)
+                            val showLoadMore = activeTab != CreatorMediaTab.ALL &&
+                                mediaItems.isNotEmpty() &&
+                                canLoadMore &&
+                                !isLoadingMore
+                            DirectoryEmptyStateCard(
+                                icon = appIcon(
+                                    when (activeTab) {
+                                        CreatorMediaTab.ALL -> AppIconRole.GALLERY
+                                        CreatorMediaTab.IMAGES -> AppIconRole.GALLERY
+                                        CreatorMediaTab.VIDEOS -> AppIconRole.VIDEOCAM
                                     }
-                                }
-                            }
+                                ),
+                                title = creatorDetailsEmptyStateTitle(activeTab),
+                                subtitle = if (showLoadMore) {
+                                    "Nothing on loaded pages yet. Load more posts to keep searching."
+                                } else {
+                                    "This creator has no matching media to display."
+                                },
+                                actionLabel = if (showLoadMore) "Load more posts" else null,
+                                onActionClick = if (showLoadMore) {
+                                    { loadMedia(currentPage + 1, append = true, targetSort = sortMode) }
+                                } else null,
+                                colors = settingsColors,
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .testTag("creator_details_empty_text")
+                            )
                         }
                     } else {
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(3),
-                            contentPadding = PaddingValues(
-                                start = 2.dp,
-                                end = 2.dp,
-                                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
-                                top = 0.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(nestedScrollConnection)
-                                .testTag("creator_details_grid")
-                        ) {
-                            items(
-                                items = displayedCells,
-                                key = { cell ->
-                                    "${displayMode.apiValue}_${cell.parentPost.postId}_${cell.targetAttachment.id}_${cell.targetAttachment.sha256}_${cell.attachmentIndex}"
-                                }
-                            ) { cell ->
-                                OnlyhavenMediaGridItem(
-                                    mediaItem = cell.parentPost,
-                                    targetAttachment = cell.targetAttachment,
-                                    showMultiBadge = cell.showMultiBadge,
-                                    palette = palette,
-                                    onClick = {
-                                        initialPreviewIndex = cell.attachmentIndex
-                                        selectedPreviewItem = cell.parentPost
-                                    }
+                        val pullRefreshState = rememberPullToRefreshState()
+                        PullToRefreshBox(
+                            state = pullRefreshState,
+                            isRefreshing = isRefreshing,
+                            onRefresh = {
+                                loadMedia(1, append = false, targetSort = sortMode, manualRefresh = true)
+                            },
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = pullRefreshState,
+                                    isRefreshing = isRefreshing,
+                                    containerColor = settingsColors.cardContainer,
+                                    color = settingsColors.textPrimary,
+                                    modifier = Modifier.align(Alignment.TopCenter)
                                 )
-                            }
-
-                            if (isLoadingMore) {
-                                items(
-                                    count = 3,
-                                    key = { idx -> "creator_media_load_more_skeleton_$idx" }
-                                ) { idx ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(4f / 5f)
-                                            .clip(RoundedCornerShape(3.dp))
-                                            .sharedShimmerBackground(staggerIndex = idx)
-                                            .testTag("creator_details_load_more_skeleton")
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(3),
+                                contentPadding = PaddingValues(
+                                    start = 2.dp,
+                                    end = 2.dp,
+                                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp,
+                                    top = 0.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .nestedScroll(nestedScrollConnection)
+                                    .testTag("creator_details_grid")
+                            ) {
+                                itemsIndexed(
+                                    items = displayedCells,
+                                    key = { idx, cell ->
+                                        "${displayMode.apiValue}_${cell.parentPost.postId.ifEmpty { cell.parentPost.id }}_${cell.targetAttachment.id}_${cell.targetAttachment.sha256}_${cell.attachmentIndex}_$idx"
+                                    }
+                                ) { _, cell ->
+                                    OnlyhavenMediaGridItem(
+                                        mediaItem = cell.parentPost,
+                                        targetAttachment = cell.targetAttachment,
+                                        showMultiBadge = cell.showMultiBadge,
+                                        palette = palette,
+                                        onClick = {
+                                            initialPreviewIndex = cell.attachmentIndex
+                                            selectedPreviewItem = cell.parentPost
+                                        }
                                     )
                                 }
-                            } else if (loadMoreError != null) {
-                                item(
-                                    key = "creator_media_load_more_error",
-                                    span = { GridItemSpan(maxLineSpan) }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        DirectoryEmptyStateCard(
-                                            icon = appIcon(AppIconRole.ERROR),
-                                            title = "Couldn't load more posts",
-                                            subtitle = loadMoreError ?: "Tap retry to continue.",
-                                            actionLabel = "Retry",
-                                            onActionClick = {
-                                                loadMedia(currentPage + 1, append = true, targetSort = sortMode)
-                                            },
-                                            colors = settingsColors,
+
+                                if (isLoadingMore) {
+                                    items(
+                                        count = 3,
+                                        key = { idx -> "creator_media_load_more_skeleton_$idx" }
+                                    ) { idx ->
+                                        Box(
                                             modifier = Modifier
-                                                .widthIn(max = 600.dp)
-                                                .testTag("creator_details_load_more_error")
+                                                .fillMaxWidth()
+                                                .aspectRatio(4f / 5f)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .sharedShimmerBackground(staggerIndex = idx)
+                                                .testTag("creator_details_load_more_skeleton")
                                         )
+                                    }
+                                } else if (loadMoreError != null) {
+                                    item(
+                                        key = "creator_media_load_more_error",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            DirectoryEmptyStateCard(
+                                                icon = appIcon(AppIconRole.ERROR),
+                                                title = "Couldn't load more posts",
+                                                subtitle = loadMoreError ?: "Tap retry to continue.",
+                                                actionLabel = "Retry",
+                                                onActionClick = {
+                                                    loadMedia(currentPage + 1, append = true, targetSort = sortMode)
+                                                },
+                                                colors = settingsColors,
+                                                modifier = Modifier
+                                                    .widthIn(max = 600.dp)
+                                                    .testTag("creator_details_load_more_error")
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -971,6 +1018,7 @@ fun CreatorDetailsScreen(
             colors = settingsColors,
             trailingAction = if (isCustomized) {
                 {
+                    val animatedDismiss = LocalBottomSheetDismiss.current ?: { showSortSheet = false }
                     Box(
                         modifier = Modifier
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -978,7 +1026,7 @@ fun CreatorDetailsScreen(
                             .clickable {
                                 sortMode = OnlyhavenCreatorPostSortMode.MOST_RECENT
                                 displayMode = OnlyhavenDisplayMode.COLLAGES
-                                showSortSheet = false
+                                animatedDismiss()
                             }
                             .testTag("creator_details_sort_reset_button"),
                         contentAlignment = Alignment.Center
@@ -1004,6 +1052,19 @@ fun CreatorDetailsScreen(
                 null
             }
         ) {
+            val animatedDismiss = LocalBottomSheetDismiss.current ?: { showSortSheet = false }
+            val availableSortModes = remember(isPawchiveCreator) {
+                if (isPawchiveCreator) {
+                    listOf(
+                        OnlyhavenCreatorPostSortMode.MOST_RECENT,
+                        OnlyhavenCreatorPostSortMode.OLDEST,
+                        OnlyhavenCreatorPostSortMode.MOST_ATTACHMENTS,
+                        OnlyhavenCreatorPostSortMode.VIDEO_LENGTH
+                    )
+                } else {
+                    OnlyhavenCreatorPostSortMode.entries
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1039,9 +1100,9 @@ fun CreatorDetailsScreen(
                                     )
                                     .clickable {
                                         displayMode = mode
-                                        showSortSheet = false
+                                        animatedDismiss()
                                     }
-                                    .defaultMinSize(minHeight = 44.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("creator_display_mode_${mode.apiValue}"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1069,7 +1130,7 @@ fun CreatorDetailsScreen(
                     )
 
                     GroupedCard(colors = settingsColors) {
-                        OnlyhavenCreatorPostSortMode.entries.forEachIndexed { index, mode ->
+                        availableSortModes.forEachIndexed { index, mode ->
                             if (index > 0) {
                                 SettingsDivider(colors = settingsColors)
                             }
@@ -1081,7 +1142,7 @@ fun CreatorDetailsScreen(
                                 modifier = Modifier.testTag("creator_sort_option_${mode.apiValue}"),
                                 onClick = {
                                     sortMode = mode
-                                    showSortSheet = false
+                                    animatedDismiss()
                                 }
                             )
                         }

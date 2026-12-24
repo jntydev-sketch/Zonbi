@@ -9,11 +9,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -127,12 +131,12 @@ fun OnlyhavenScreen(
 
     val savedCreators by viewModel.savedOnlyhavenCreators.collectAsStateWithLifecycle()
     val savedCreatorKeys = remember(savedCreators) {
-        savedCreators.map { "${it.service.lowercase()}_${it.id.lowercase()}" }.toSet()
+        savedCreators.map { "${it.service.trim().lowercase(java.util.Locale.US)}_${it.id.trim().lowercase(java.util.Locale.US)}" }.toSet()
     }
 
     val currentSearchQuery = if (displayTab == 0) creatorSearchQuery else postSearchQuery
-    var showSortMenu by remember { mutableStateOf(false) }
-    var isSearchExpanded by remember { mutableStateOf(currentSearchQuery.isNotEmpty()) }
+    var showSortMenu by rememberSaveable { mutableStateOf(false) }
+    var isSearchExpanded by rememberSaveable { mutableStateOf(currentSearchQuery.isNotEmpty()) }
     var selectedPreviewPost by remember { mutableStateOf<OnlyhavenGlobalPost?>(null) }
     var lastPreviewCreator by remember { mutableStateOf<com.example.network.OnlyhavenCreator?>(null) }
     LaunchedEffect(selectedPreviewPost) {
@@ -240,9 +244,10 @@ fun OnlyhavenScreen(
         }
     }
 
-    // Sync search bar expansion when switching tabs
-    LaunchedEffect(displayTab) {
-        val tabQuery = if (displayTab == 0) creatorSearchQuery else postSearchQuery
+    // Sync search bar expansion when settling on a different tab
+    LaunchedEffect(pagerState.settledPage) {
+        val settledTab = pagerState.settledPage
+        val tabQuery = if (settledTab == 0) creatorSearchQuery else postSearchQuery
         isSearchExpanded = tabQuery.isNotEmpty()
     }
 
@@ -306,7 +311,7 @@ fun OnlyhavenScreen(
     }
 
     LaunchedEffect(
-        activeTab,
+        pagerState.currentPage,
         shouldLoadMoreCreators.value,
         creatorsCanLoadMore,
         isCreatorsLoading,
@@ -316,7 +321,7 @@ fun OnlyhavenScreen(
         creatorsCurrentPage,
         creators.size
     ) {
-        if (activeTab == 0 &&
+        if (pagerState.currentPage == 0 &&
             shouldLoadMoreCreators.value &&
             creatorsCanLoadMore &&
             !isCreatorsLoading &&
@@ -362,7 +367,7 @@ fun OnlyhavenScreen(
     }
 
     LaunchedEffect(
-        activeTab,
+        pagerState.currentPage,
         shouldLoadMorePosts.value,
         postsCanLoadMore,
         isPostsLoading,
@@ -372,7 +377,7 @@ fun OnlyhavenScreen(
         postsCurrentPage,
         posts.size
     ) {
-        if (activeTab == 1 &&
+        if (pagerState.currentPage == 1 &&
             shouldLoadMorePosts.value &&
             postsCanLoadMore &&
             !isPostsLoading &&
@@ -396,6 +401,9 @@ fun OnlyhavenScreen(
     }
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottomInset = LocalNavBarBottomInset.current
+    val listBottomPadding = navBarBottomInset + 16.dp
+    val scrollToTopBottomPadding = navBarBottomInset + 8.dp
 
     Box(modifier = Modifier.fillMaxSize().appScreenBackground(settingsColors.background)) {
         Scaffold(
@@ -489,7 +497,7 @@ fun OnlyhavenScreen(
                                                 start = SettingsTokens.PageGutter,
                                                 end = SettingsTokens.PageGutter,
                                                 top = 4.dp,
-                                                bottom = 116.dp
+                                                bottom = listBottomPadding
                                             ),
                                             userScrollEnabled = false,
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -596,93 +604,121 @@ fun OnlyhavenScreen(
                                             parts.joinToString(" · ")
                                         }
 
-                                        LazyColumn(
-                                            state = creatorsListState,
-                                            contentPadding = PaddingValues(
-                                                start = SettingsTokens.PageGutter,
-                                                end = SettingsTokens.PageGutter,
-                                                top = 4.dp,
-                                                bottom = 116.dp
-                                            ),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .testTag("onlyhaven_creators_list")
-                                        ) {
-                                            item(key = "onlyhaven_section_header") {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .widthIn(max = 600.dp)
-                                                ) {
-                                                    SettingsSectionHeader(text = creatorsHeaderText)
-                                                }
-                                            }
-
-                                            itemsIndexed(
-                                                items = creators,
-                                                key = { _, creator -> "creator_row_${creator.service.lowercase()}_${creator.id.lowercase()}" },
-                                                contentType = { _, _ -> "onlyhaven_creator_row" }
-                                            ) { index, creator ->
-                                                val isSaved = savedCreatorKeys.contains("${creator.service.lowercase()}_${creator.id.lowercase()}")
-                                                OnlyhavenModelRow(
-                                                    creator = creator,
-                                                    palette = palette,
-                                                    accent = accent,
-                                                    circleBorderColor = settingsColors.divider,
-                                                    isSaved = isSaved,
-                                                    onToggleSave = { viewModel.toggleSaveOnlyhavenCreator(creator) },
-                                                    onClick = { viewModel.navigateTo(ScreenState.OnlyhavenCreatorDetails(creator)) },
-                                                    itemShape = directoryGroupedItemShape(index, totalGroupedRows),
-                                                    colors = settingsColors,
-                                                    showDivider = index < totalGroupedRows - 1,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .widthIn(max = 600.dp)
-                                                        .animateItem(
-                                                            fadeInSpec = AppMotion.DefaultFloatSpec,
-                                                            placementSpec = AppMotion.DefaultIntOffsetSpec,
-                                                            fadeOutSpec = AppMotion.DefaultFloatSpec
-                                                        )
+                                        val creatorsRefreshState = rememberPullToRefreshState()
+                                        val isCreatorsRefreshing = isCreatorsLoading && creators.isNotEmpty()
+                                        PullToRefreshBox(
+                                            state = creatorsRefreshState,
+                                            isRefreshing = isCreatorsRefreshing,
+                                            onRefresh = {
+                                                viewModel.loadOnlyhavenCreators(
+                                                    query = creatorSearchQuery,
+                                                    page = 1,
+                                                    append = false
                                                 )
-                                            }
-
-                                            if (isCreatorsLoadingMore) {
-                                                items(
-                                                    count = 2,
-                                                    key = { "creator_loading_more_skeleton_$it" },
-                                                    contentType = { "onlyhaven_skeleton_row" }
-                                                ) { idx ->
-                                                    val rowIndex = creators.size + idx
-                                                    OnlyhavenModelRowSkeleton(
-                                                        palette = palette,
-                                                        index = rowIndex,
-                                                        itemShape = directoryGroupedItemShape(rowIndex, totalGroupedRows),
-                                                        colors = settingsColors,
-                                                        showDivider = rowIndex < totalGroupedRows - 1,
+                                            },
+                                            indicator = {
+                                                PullToRefreshDefaults.Indicator(
+                                                    state = creatorsRefreshState,
+                                                    isRefreshing = isCreatorsRefreshing,
+                                                    containerColor = settingsColors.cardContainer,
+                                                    color = settingsColors.textPrimary,
+                                                    modifier = Modifier.align(Alignment.TopCenter)
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            LazyColumn(
+                                                state = creatorsListState,
+                                                contentPadding = PaddingValues(
+                                                    start = SettingsTokens.PageGutter,
+                                                    end = SettingsTokens.PageGutter,
+                                                    top = 4.dp,
+                                                    bottom = listBottomPadding
+                                                ),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .testTag("onlyhaven_creators_list")
+                                            ) {
+                                                item(key = "onlyhaven_section_header") {
+                                                    Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .widthIn(max = 600.dp)
+                                                    ) {
+                                                        SettingsSectionHeader(text = creatorsHeaderText)
+                                                    }
+                                                }
+
+                                                itemsIndexed(
+                                                    items = creators,
+                                                    key = { idx, creator ->
+                                                        val s = creator.service.trim().lowercase(java.util.Locale.US)
+                                                        val id = creator.id.trim().lowercase(java.util.Locale.US)
+                                                        if (id.isNotEmpty()) "creator_row_${s}_$id" else "creator_row_${s}_idx_$idx"
+                                                    },
+                                                    contentType = { _, _ -> "onlyhaven_creator_row" }
+                                                ) { index, creator ->
+                                                    val isSaved = savedCreatorKeys.contains("${creator.service.trim().lowercase(java.util.Locale.US)}_${creator.id.trim().lowercase(java.util.Locale.US)}")
+                                                    OnlyhavenModelRow(
+                                                        creator = creator,
+                                                        palette = palette,
+                                                        accent = accent,
+                                                        circleBorderColor = settingsColors.divider,
+                                                        isSaved = isSaved,
+                                                        onToggleSave = { viewModel.toggleSaveOnlyhavenCreator(creator) },
+                                                        onClick = { viewModel.navigateTo(ScreenState.OnlyhavenCreatorDetails(creator)) },
+                                                        itemShape = directoryGroupedItemShape(index, totalGroupedRows),
+                                                        colors = settingsColors,
+                                                        showDivider = index < totalGroupedRows - 1,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .widthIn(max = 600.dp)
+                                                            .animateItem(
+                                                                fadeInSpec = AppMotion.DefaultFloatSpec,
+                                                                placementSpec = AppMotion.DefaultIntOffsetSpec,
+                                                                fadeOutSpec = AppMotion.DefaultFloatSpec
+                                                            )
                                                     )
                                                 }
-                                            } else if (creatorsLoadMoreError != null) {
-                                                item(
-                                                    key = "creator_load_more_error",
-                                                    contentType = "onlyhaven_load_more_error"
-                                                ) {
-                                                    Spacer(modifier = Modifier.height(10.dp))
-                                                    DirectoryEmptyStateCard(
-                                                        icon = appIcon(AppIconRole.ERROR),
-                                                        title = "Couldn't load more creators",
-                                                        subtitle = creatorsLoadMoreError ?: "Tap retry to continue.",
-                                                        actionLabel = "Retry",
-                                                        onActionClick = { viewModel.retryLoadMoreOnlyhavenCreators() },
-                                                        colors = settingsColors,
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .widthIn(max = 600.dp)
-                                                            .testTag("onlyhaven_creators_load_more_error")
-                                                    )
+
+                                                if (isCreatorsLoadingMore) {
+                                                    items(
+                                                        count = 2,
+                                                        key = { "creator_loading_more_skeleton_$it" },
+                                                        contentType = { "onlyhaven_skeleton_row" }
+                                                    ) { idx ->
+                                                        val rowIndex = creators.size + idx
+                                                        OnlyhavenModelRowSkeleton(
+                                                            palette = palette,
+                                                            index = rowIndex,
+                                                            itemShape = directoryGroupedItemShape(rowIndex, totalGroupedRows),
+                                                            colors = settingsColors,
+                                                            showDivider = rowIndex < totalGroupedRows - 1,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .widthIn(max = 600.dp)
+                                                        )
+                                                    }
+                                                } else if (creatorsLoadMoreError != null) {
+                                                    item(
+                                                        key = "creator_load_more_error",
+                                                        contentType = "onlyhaven_load_more_error"
+                                                    ) {
+                                                        Spacer(modifier = Modifier.height(10.dp))
+                                                        DirectoryEmptyStateCard(
+                                                            icon = appIcon(AppIconRole.ERROR),
+                                                            title = "Couldn't load more creators",
+                                                            subtitle = creatorsLoadMoreError ?: "Tap retry to continue.",
+                                                            actionLabel = "Retry",
+                                                            onActionClick = { viewModel.retryLoadMoreOnlyhavenCreators() },
+                                                            colors = settingsColors,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .widthIn(max = 600.dp)
+                                                                .testTag("onlyhaven_creators_load_more_error")
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -755,7 +791,7 @@ fun OnlyhavenScreen(
                                                 start = gridSpacing,
                                                 end = gridSpacing,
                                                 top = 4.dp,
-                                                bottom = 116.dp
+                                                bottom = listBottomPadding
                                             ),
                                             horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                                             verticalArrangement = Arrangement.spacedBy(gridSpacing),
@@ -835,95 +871,121 @@ fun OnlyhavenScreen(
                                     }
 
                                     else -> {
-                                        LazyVerticalGrid(
-                                            state = postsGridState,
-                                            columns = GridCells.Fixed(postGridColumns),
-                                            contentPadding = PaddingValues(
-                                                start = gridSpacing,
-                                                end = gridSpacing,
-                                                top = 4.dp,
-                                                bottom = 116.dp
-                                            ),
-                                            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
-                                            verticalArrangement = Arrangement.spacedBy(gridSpacing),
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .testTag("onlyhaven_posts_grid")
-                                        ) {
-                                            item(
-                                                key = "onlyhaven_posts_header",
-                                                span = { GridItemSpan(maxLineSpan) }
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(
-                                                        horizontal = (SettingsTokens.PageGutter - gridSpacing).coerceAtLeast(0.dp)
-                                                    )
-                                                ) {
-                                                    SettingsSectionHeader(text = postsHeaderText)
-                                                }
-                                            }
-
-                                            items(
-                                                items = posts,
-                                                key = { entry -> "onlyhaven_post_${entry.creatorService.lowercase()}_${entry.postId}_${entry.mediaItem.sha256}" },
-                                                contentType = { "onlyhaven_post_grid_card" }
-                                            ) { entry ->
-                                                OnlyhavenPostGridCard(
-                                                    entry = entry,
-                                                    gridColumns = postGridColumns,
-                                                    cornerRadius = cardCornerRadius,
-                                                    accent = accent,
-                                                    onOpenCreator = {
-                                                        if (entry.creatorId.isNotBlank()) {
-                                                            viewModel.navigateTo(ScreenState.OnlyhavenCreatorDetails(entry.toCreator()))
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        selectedPreviewPost = entry
-                                                    },
-                                                    colors = settingsColors
+                                        val postsRefreshState = rememberPullToRefreshState()
+                                        val isPostsRefreshing = isPostsLoading && posts.isNotEmpty()
+                                        PullToRefreshBox(
+                                            state = postsRefreshState,
+                                            isRefreshing = isPostsRefreshing,
+                                            onRefresh = {
+                                                viewModel.loadOnlyhavenPosts(
+                                                    query = postSearchQuery,
+                                                    page = 1,
+                                                    append = false
                                                 )
-                                            }
+                                            },
+                                            indicator = {
+                                                PullToRefreshDefaults.Indicator(
+                                                    state = postsRefreshState,
+                                                    isRefreshing = isPostsRefreshing,
+                                                    containerColor = settingsColors.cardContainer,
+                                                    color = settingsColors.textPrimary,
+                                                    modifier = Modifier.align(Alignment.TopCenter)
+                                                )
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            LazyVerticalGrid(
+                                                state = postsGridState,
+                                                columns = GridCells.Fixed(postGridColumns),
+                                                contentPadding = PaddingValues(
+                                                    start = gridSpacing,
+                                                    end = gridSpacing,
+                                                    top = 4.dp,
+                                                    bottom = listBottomPadding
+                                                ),
+                                                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                                                verticalArrangement = Arrangement.spacedBy(gridSpacing),
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .testTag("onlyhaven_posts_grid")
+                                            ) {
+                                                item(
+                                                    key = "onlyhaven_posts_header",
+                                                    span = { GridItemSpan(maxLineSpan) }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier.padding(
+                                                            horizontal = (SettingsTokens.PageGutter - gridSpacing).coerceAtLeast(0.dp)
+                                                        )
+                                                    ) {
+                                                        SettingsSectionHeader(text = postsHeaderText)
+                                                    }
+                                                }
 
-                                            if (isPostsLoadingMore) {
-                                                items(
-                                                    count = postGridColumns * 2,
-                                                    key = { "onlyhaven_post_more_skeleton_$it" },
-                                                    contentType = { "onlyhaven_post_skeleton" }
-                                                ) { idx ->
-                                                    OnlyhavenPostGridCardSkeleton(
-                                                        index = idx,
+                                                itemsIndexed(
+                                                    items = posts,
+                                                    key = { idx, entry ->
+                                                        "onlyhaven_post_${entry.creatorService.trim().lowercase(java.util.Locale.US)}_${entry.postId}_${entry.mediaItem.sha256}_${entry.mediaItem.id}_$idx"
+                                                    },
+                                                    contentType = { _, _ -> "onlyhaven_post_grid_card" }
+                                                ) { _, entry ->
+                                                    OnlyhavenPostGridCard(
+                                                        entry = entry,
                                                         gridColumns = postGridColumns,
                                                         cornerRadius = cardCornerRadius,
+                                                        accent = accent,
+                                                        onOpenCreator = {
+                                                            if (entry.creatorId.isNotBlank()) {
+                                                                viewModel.navigateTo(ScreenState.OnlyhavenCreatorDetails(entry.toCreator()))
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            selectedPreviewPost = entry
+                                                        },
                                                         colors = settingsColors
                                                     )
                                                 }
-                                            } else if (postsLoadMoreError != null) {
-                                                item(
-                                                    key = "onlyhaven_post_load_more_error",
-                                                    span = { GridItemSpan(maxLineSpan) },
-                                                    contentType = "onlyhaven_post_load_more_error"
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(
-                                                                horizontal = (SettingsTokens.PageGutter - gridSpacing).coerceAtLeast(0.dp),
-                                                                vertical = 8.dp
-                                                            ),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        DirectoryEmptyStateCard(
-                                                            icon = appIcon(AppIconRole.ERROR),
-                                                            title = "Couldn't load more posts",
-                                                            subtitle = postsLoadMoreError ?: "Tap retry to continue.",
-                                                            actionLabel = "Retry",
-                                                            onActionClick = { viewModel.retryLoadMoreOnlyhavenPosts() },
-                                                            colors = settingsColors,
-                                                            modifier = Modifier
-                                                                .widthIn(max = 600.dp)
-                                                                .testTag("onlyhaven_posts_load_more_error")
+
+                                                if (isPostsLoadingMore) {
+                                                    items(
+                                                        count = postGridColumns * 2,
+                                                        key = { "onlyhaven_post_more_skeleton_$it" },
+                                                        contentType = { "onlyhaven_post_skeleton" }
+                                                    ) { idx ->
+                                                        OnlyhavenPostGridCardSkeleton(
+                                                            index = idx,
+                                                            gridColumns = postGridColumns,
+                                                            cornerRadius = cardCornerRadius,
+                                                            colors = settingsColors
                                                         )
+                                                    }
+                                                } else if (postsLoadMoreError != null) {
+                                                    item(
+                                                        key = "onlyhaven_post_load_more_error",
+                                                        span = { GridItemSpan(maxLineSpan) },
+                                                        contentType = "onlyhaven_post_load_more_error"
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(
+                                                                    horizontal = (SettingsTokens.PageGutter - gridSpacing).coerceAtLeast(0.dp),
+                                                                    vertical = 8.dp
+                                                                ),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            DirectoryEmptyStateCard(
+                                                                icon = appIcon(AppIconRole.ERROR),
+                                                                title = "Couldn't load more posts",
+                                                                subtitle = postsLoadMoreError ?: "Tap retry to continue.",
+                                                                actionLabel = "Retry",
+                                                                onActionClick = { viewModel.retryLoadMoreOnlyhavenPosts() },
+                                                                colors = settingsColors,
+                                                                modifier = Modifier
+                                                                    .widthIn(max = 600.dp)
+                                                                    .testTag("onlyhaven_posts_load_more_error")
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -951,7 +1013,7 @@ fun OnlyhavenScreen(
                         visible = showScrollToTop,
                         onClick = {
                             coroutineScope.launch {
-                                if (displayTab == 0) {
+                                if (pagerState.currentPage == 0) {
                                     creatorsListState.scrollToTopAndReset(creatorsScrollKey, viewModel)
                                 } else {
                                     postsGridState.scrollToTopAndReset(postsScrollKey, viewModel)
@@ -960,7 +1022,7 @@ fun OnlyhavenScreen(
                         },
                         modifier = Modifier.align(Alignment.BottomEnd),
                         size = 42.dp,
-                        bottomPadding = 104.dp,
+                        bottomPadding = scrollToTopBottomPadding,
                         endPadding = 18.dp
                     )
                 }

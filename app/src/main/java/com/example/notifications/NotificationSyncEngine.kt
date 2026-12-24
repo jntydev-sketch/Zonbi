@@ -85,10 +85,11 @@ data class FullNotificationSyncResult(
 object NotificationSyncEngine {
     private const val TAG = "NotificationSyncEngine"
     private const val MIN_SYNC_COOLDOWN_MS = 20_000L
-    private const val MICRO_PROBE_ACTOR_PER_PAGE = 5
-    private const val MICRO_PROBE_STUDIO_PER_PAGE = 8
-    private const val MICRO_PROBE_PER_PAGE = 5
-    private const val ONLYHAVEN_PROBE_LIMIT = 5
+    private const val MICRO_PROBE_ACTOR_PER_PAGE = 12
+    private const val MICRO_PROBE_STUDIO_PER_PAGE = 16
+    private const val MICRO_PROBE_PER_PAGE = 12
+    private const val ONLYHAVEN_PROBE_LIMIT = 12
+    private const val MAX_KNOWN_SCENE_IDS = 600
     internal const val MAX_STORED_NOTIFICATIONS = 250
     const val SEXMEX_CATALOG_ID = "SEXMEX_LATEST"
     private const val VAULT_PREFS_NAME = "vault_prefs"
@@ -119,36 +120,51 @@ object NotificationSyncEngine {
     }
 
     fun actorBaselineKey(actorName: String): String =
-        "ACTOR:${cleanPerformerName(actorName).ifBlank { actorName.trim() }.lowercase()}"
+        "ACTOR:${cleanPerformerName(actorName).ifBlank { actorName.trim() }.lowercase(Locale.US)}"
 
     fun actorBaselineKey(actor: ActorEntity): String {
-        return if (SexMexScraper.isSexMexActorId(actor.stashDbId)) {
-            val stripped = SexMexScraper.stripSexMexCatalogSuffix(actor.name)
-            val clean = cleanPerformerName(stripped).ifBlank { stripped.trim() }.lowercase()
-            "SEXMEX_ACTOR:$clean"
-        } else {
-            actorBaselineKey(actor.name)
+        return when {
+            SexMexScraper.isSexMexActorId(actor.stashDbId) -> {
+                val stripped = SexMexScraper.stripSexMexCatalogSuffix(actor.name)
+                val clean = cleanPerformerName(stripped).ifBlank { stripped.trim() }.lowercase(Locale.US)
+                val idSuffix = actor.id.trim().lowercase(Locale.US)
+                if (idSuffix.isNotEmpty()) "SEXMEX_ACTOR:${clean}_$idSuffix" else "SEXMEX_ACTOR:$clean"
+            }
+            actor.isJavStash -> {
+                val clean = cleanPerformerName(actor.name).ifBlank { actor.name.trim() }.lowercase(Locale.US)
+                "JAV_ACTOR:$clean"
+            }
+            else -> actorBaselineKey(actor.name)
         }
     }
 
     fun studioBaselineKey(studioName: String): String =
-        "STUDIO:${studioName.trim().lowercase()}"
+        "STUDIO:${studioName.trim().lowercase(Locale.US)}"
+
+    fun studioBaselineKey(studio: StudioEntity): String {
+        val clean = studio.name.trim().lowercase(Locale.US)
+        return if (studio.isJavStash) "JAV_STUDIO:$clean" else "STUDIO:$clean"
+    }
 
     fun catalogueBaselineKey(catalogId: String): String =
-        "CATALOGUE:${catalogId.trim().lowercase()}"
+        "CATALOGUE:${catalogId.trim().lowercase(Locale.US)}"
 
     fun onlyhavenCreatorBaselineKey(creator: OnlyhavenCreator): String =
-        "ONLYHAVEN_CREATOR:${creator.service.trim().lowercase()}_${creator.id.trim().lowercase()}"
+        "ONLYHAVEN_CREATOR:${creator.service.trim().lowercase(Locale.US)}_${creator.id.trim().lowercase(Locale.US)}"
 
     internal fun canonicalSceneId(rawId: String): String {
         val trimmed = rawId.trim()
         if (trimmed.isEmpty()) return ""
-        return if (trimmed.contains("sexmex.xxx", ignoreCase = true) ||
-            trimmed.startsWith("/tour/updates/", ignoreCase = true)
-        ) {
-            SexMexScraper.canonicalizeSceneUrl(trimmed) ?: trimmed
-        } else {
-            trimmed
+        return when {
+            trimmed.contains("sexmex.xxx", ignoreCase = true) ||
+                trimmed.startsWith("/tour/updates/", ignoreCase = true) -> {
+                SexMexScraper.canonicalizeSceneUrl(trimmed) ?: trimmed
+            }
+            trimmed.startsWith("ph_", ignoreCase = true) -> "ph_${trimmed.substring(3).trim()}"
+            trimmed.startsWith("xh_", ignoreCase = true) -> "xh_${trimmed.substring(3).trim()}"
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed.trimEnd('/')
+            else -> trimmed
         }
     }
 
@@ -630,10 +646,44 @@ object NotificationSyncEngine {
                     }
                 }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to parse saved creators from $prefsName", err)
         }.getOrDefault(emptyList())
 
         return (readFromPrefs(ONLYHAVEN_SAVED_CREATORS_PREFS) + readFromPrefs(PAWCHIVE_SAVED_CREATORS_PREFS))
-            .distinctBy { "${it.service.trim().lowercase()}_${it.id.trim().lowercase()}" }
+            .distinctBy { "${it.service.trim().lowercase(Locale.US)}_${it.id.trim().lowercase(Locale.US)}" }
+    }
+
+    private fun persistCustomCatalogueAvatarIfBlank(
+        context: Context,
+        prefsKey: String,
+        catalogueId: String,
+        avatarUrl: String
+    ) {
+        val cleanAvatar = avatarUrl.trim()
+        if (cleanAvatar.isEmpty() || catalogueId.isBlank()) return
+        runCatching {
+            val prefs = context.getSharedPreferences(VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+            val raw = prefs.getString(prefsKey, null).orEmpty()
+            if (raw.isBlank()) return@runCatching
+            val arr = JSONArray(raw)
+            var changed = false
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("id").trim().equals(catalogueId.trim(), ignoreCase = true)) {
+                    if (obj.optString("avatarUrl").trim().isEmpty()) {
+                        obj.put("avatarUrl", cleanAvatar)
+                        changed = true
+                    }
+                    break
+                }
+            }
+            if (changed) {
+                prefs.edit().putString(prefsKey, arr.toString()).apply()
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to persist resolved catalogue avatar for $catalogueId", err)
+        }
     }
 
     private fun formatEpochMillisToLocalIsoDate(millis: Long?): String? {
@@ -661,7 +711,7 @@ object NotificationSyncEngine {
                 return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
             }
         }
-        val rel = rawRelativeText?.trim()?.lowercase().orEmpty()
+        val rel = rawRelativeText?.trim()?.lowercase(Locale.US).orEmpty()
         if (rel.isNotEmpty()) {
             val parsedMillis = PornhubScraper.formatRawPornhubDate(rel).first
             formatEpochMillisToLocalIsoDate(parsedMillis)?.let { return it }
@@ -676,7 +726,9 @@ object NotificationSyncEngine {
         item: PornhubVideoItem,
         catalogue: CustomPornhubCatalogue
     ): StashScene {
-        val sceneId = if (item.id.startsWith("ph_", ignoreCase = true)) item.id.trim() else "ph_${item.id.trim()}"
+        val sceneId = canonicalSceneId(
+            if (item.id.startsWith("ph_", ignoreCase = true)) item.id.trim() else "ph_${item.id.trim()}"
+        )
         val verifiedDate = resolveVerifiedDateIsoFromMillisOrLabel(
             uploadDateMillis = item.uploadDateMillis,
             formattedDate = item.formattedDate,
@@ -693,9 +745,9 @@ object NotificationSyncEngine {
                 StashPerformer(
                     id = chip.profileUrl?.takeIf { it.isNotBlank() }?.let {
                         PornhubScraper.buildActorProfilePerformerId(it)
-                    } ?: "ph_performer_${chip.name.lowercase()}",
+                    } ?: "ph_performer_${chip.name.lowercase(Locale.US)}",
                     name = chip.name,
-                    gender = "FEMALE",
+                    gender = "",
                     imageUrl = chip.avatarUrl?.takeIf { it.isNotBlank() }
                         ?: if (chip.name.equals(catalogue.modelName, ignoreCase = true)) catalogue.avatarUrl.takeIf { it.isNotBlank() } else null
                 )
@@ -705,7 +757,7 @@ object NotificationSyncEngine {
                 StashPerformer(
                     id = PornhubScraper.buildActorProfilePerformerId(catalogue.profileUrl),
                     name = catalogue.modelName,
-                    gender = "FEMALE",
+                    gender = "",
                     imageUrl = catalogue.avatarUrl.takeIf { it.isNotBlank() }
                 )
             )
@@ -733,19 +785,22 @@ object NotificationSyncEngine {
         item: XhamsterVideoItem,
         catalogue: CustomXhamsterCatalogue
     ): StashScene {
-        val sceneId = if (item.id.startsWith("xh_", ignoreCase = true)) item.id.trim() else "xh_${item.id.trim()}"
+        val sceneId = canonicalSceneId(
+            if (item.id.startsWith("xh_", ignoreCase = true)) item.id.trim() else "xh_${item.id.trim()}"
+        )
         val verifiedDate = resolveVerifiedDateIsoFromMillisOrLabel(
             uploadDateMillis = item.uploadDateMillis,
-            formattedDate = item.formattedDate
+            formattedDate = item.formattedDate,
+            rawRelativeText = item.uploadDateText
         )
         val performers = if (item.performers.isNotEmpty()) {
             item.performers.map { chip ->
                 StashPerformer(
                     id = chip.profileUrl?.takeIf { it.isNotBlank() }?.let {
                         XhamsterCatalogScraper.buildActorProfilePerformerId(it)
-                    } ?: "xh_performer_${chip.name.lowercase()}",
+                    } ?: "xh_performer_${chip.name.lowercase(Locale.US)}",
                     name = chip.name,
-                    gender = "FEMALE",
+                    gender = "",
                     imageUrl = chip.avatarUrl?.takeIf { it.isNotBlank() }
                         ?: if (chip.name.equals(catalogue.modelName, ignoreCase = true)) catalogue.avatarUrl.takeIf { it.isNotBlank() } else null
                 )
@@ -755,7 +810,7 @@ object NotificationSyncEngine {
                 StashPerformer(
                     id = XhamsterCatalogScraper.buildActorProfilePerformerId(catalogue.profileUrl),
                     name = catalogue.modelName,
-                    gender = "FEMALE",
+                    gender = "",
                     imageUrl = catalogue.avatarUrl.takeIf { it.isNotBlank() }
                 )
             )
@@ -894,7 +949,7 @@ object NotificationSyncEngine {
             clean.startsWith("xh_", ignoreCase = true) ||
             clean.startsWith("http", ignoreCase = true)
         ) return false
-        return clean.matches(UUID_REGEX) || clean.length >= 32
+        return clean.matches(UUID_REGEX)
     }
 
     fun isStudioBlocked(
@@ -955,46 +1010,46 @@ object NotificationSyncEngine {
         val prefs = appContext.getSharedPreferences(DEDUP_PREFS_NAME, Context.MODE_PRIVATE)
 
         sceneDedupMutex.withLock {
-            if (!prefs.getBoolean(KEY_INBOX_DEDUP_V2_DONE, false)) {
-                runCatching {
-                    val all = repository.getAllNotificationsOnce()
-                    if (all.size > 1) {
-                        val grouped = all.groupBy { canonicalSceneId(it.sceneId) }
-                        val idsToDelete = mutableListOf<String>()
-                        val toUpgradeReadState = mutableListOf<NotificationEntity>()
+            runCatching {
+                val all = repository.getAllNotificationsOnce()
+                if (all.size > 1) {
+                    val grouped = all.groupBy { canonicalSceneId(it.sceneId) }
+                    val idsToDelete = mutableListOf<String>()
+                    val toUpgradeReadState = mutableListOf<NotificationEntity>()
 
-                        for ((_, group) in grouped) {
-                            if (group.size <= 1) continue
-                            val sorted = group.sortedWith(
-                                compareByDescending<NotificationEntity> { sourcePriorityRank(it) }
-                                    .thenByDescending { it.sourceImageUrl.isNotBlank() }
-                                    .thenByDescending { it.createdAt }
-                            )
-                            val winner = sorted.first()
-                            val losers = sorted.drop(1)
-                            idsToDelete.addAll(losers.map { it.id })
+                    for ((_, group) in grouped) {
+                        if (group.size <= 1) continue
+                        val sorted = group.sortedWith(
+                            compareByDescending<NotificationEntity> { sourcePriorityRank(it) }
+                                .thenByDescending { it.sourceImageUrl.isNotBlank() }
+                                .thenByDescending { it.createdAt }
+                        )
+                        val winner = sorted.first()
+                        val losers = sorted.drop(1)
+                        idsToDelete.addAll(losers.map { it.id })
 
-                            val allWereRead = group.all { it.isRead }
-                            if (allWereRead && !winner.isRead) {
-                                toUpgradeReadState.add(winner.copy(isRead = true))
-                            }
-                        }
-
-                        if (idsToDelete.isNotEmpty()) {
-                            repository.deleteNotificationsByIds(idsToDelete)
-                            SceneNotificationHelper.cancelSystemNotifications(appContext, idsToDelete)
-                        }
-                        toUpgradeReadState.forEach { entity ->
-                            repository.upsertNotification(entity)
+                        val allWereRead = group.all { it.isRead }
+                        if (allWereRead && !winner.isRead) {
+                            toUpgradeReadState.add(winner.copy(isRead = true))
                         }
                     }
+
+                    if (idsToDelete.isNotEmpty()) {
+                        repository.deleteNotificationsByIds(idsToDelete)
+                        SceneNotificationHelper.cancelSystemNotifications(appContext, idsToDelete)
+                    }
+                    toUpgradeReadState.forEach { entity ->
+                        repository.upsertNotification(entity)
+                    }
+                }
+                if (!prefs.getBoolean(KEY_INBOX_DEDUP_V2_DONE, false)) {
                     prefs.edit()
                         .putBoolean(KEY_INBOX_DEDUP_V1_DONE, true)
                         .putBoolean(KEY_INBOX_DEDUP_V2_DONE, true)
                         .apply()
-                }.onFailure { err ->
-                    Log.w(TAG, "Inbox deduplication failed", err)
                 }
+            }.onFailure { err ->
+                Log.w(TAG, "Inbox deduplication failed", err)
             }
 
             reconcileUnreadSubStudioNotificationsLocked(appContext, repository)
@@ -1028,6 +1083,9 @@ object NotificationSyncEngine {
             val redactLockScreen = shouldRedactLockScreen(settings)
             val silentOsReplacements = mutableListOf<PendingSystemNotification>()
 
+            val deletedCatalogIds = readDeletedCatalogIds(appContext)
+            val isSexMexCatalogueEnabled = NotificationSyncMetadata.isSexMexNotificationEnabled(appContext, deletedCatalogIds)
+
             for (notif in all) {
                 val isSexMexCatalogue = notif.sourceType.equals("CATALOGUE", ignoreCase = true) &&
                     notif.sourceId.equals(SEXMEX_CATALOG_ID, ignoreCase = true)
@@ -1058,7 +1116,7 @@ object NotificationSyncEngine {
                         }
                     }
 
-                    val cleanKey = cleanActorName.trim().lowercase().replace(WHITESPACE_REGEX, "_")
+                    val cleanKey = cleanActorName.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, "_")
                     val upgradedId = "ACTOR_${cleanKey}_${canonicalSceneId(notif.sceneId)}"
                     val needsUpdate = !isSexMexActorRow ||
                         notif.id != upgradedId ||
@@ -1095,6 +1153,13 @@ object NotificationSyncEngine {
                         }
                     }
                 } else if (isSexMexActorRow) {
+                    if (!isSexMexCatalogueEnabled) {
+                        if (!notif.isRead) {
+                            repository.deleteNotificationsByIds(listOf(notif.id))
+                            SceneNotificationHelper.cancelSystemNotifications(appContext, listOf(notif.id))
+                        }
+                        continue
+                    }
                     val downgradedId = "CATALOGUE_sexmex_${canonicalSceneId(notif.sceneId)}"
                     val needsDowngrade = notif.id != downgradedId ||
                         !notif.sourceType.equals("CATALOGUE", ignoreCase = true) ||
@@ -1258,7 +1323,8 @@ object NotificationSyncEngine {
         SceneNotificationHelper.ensureChannelCreated(appContext)
 
         val now = System.currentTimeMillis()
-        if (!force && lastCompletedFullSyncMs > 0L && (now - lastCompletedFullSyncMs) < MIN_SYNC_COOLDOWN_MS) {
+        val isBackgroundTrigger = triggerSource.equals("WORKMANAGER", ignoreCase = true)
+        if (!force && !isBackgroundTrigger && lastCompletedFullSyncMs > 0L && (now - lastCompletedFullSyncMs) < MIN_SYNC_COOLDOWN_MS) {
             return@withLock FullNotificationSyncResult(
                 newNotificationsCount = 0,
                 actorCatalogUpdates = emptyMap(),
@@ -1293,10 +1359,11 @@ object NotificationSyncEngine {
 
         val pendingSystemNotifications = Collections.synchronizedList(mutableListOf<PendingSystemNotification>())
         val failedSourceKeys = Collections.synchronizedSet(mutableSetOf<String>())
-        val semaphore = Semaphore(4)
+        val stashSemaphore = Semaphore(4)
+        val webSemaphore = Semaphore(3)
         val todayDateKey = SceneReleasePolicy.currentLocalDateKey()
 
-        // Phase 1 Pre-Pass: Batched Multi-Source GraphQL Alias Micro-Probe (5 scenes/actor, 8 scenes/studio, 20 aliases/batch)
+        // Phase 1 Pre-Pass: Batched Multi-Source GraphQL Alias Micro-Probe (12 scenes/actor, 16 scenes/studio)
         val stashBatchRequests = mutableListOf<BatchProbeSourceRequest>()
         val javBatchRequests = mutableListOf<BatchProbeSourceRequest>()
 
@@ -1317,7 +1384,7 @@ object NotificationSyncEngine {
         }
         for (studio in studios) {
             val targetId = studio.stashDbId?.trim()?.takeIf { isStashUuidFormat(it) } ?: continue
-            val sourceKey = studioBaselineKey(studio.name)
+            val sourceKey = studioBaselineKey(studio)
             val baseline = repository.getBaselineByKey(sourceKey)
             if (baseline != null && baseline.isBaselineInitialized) {
                 val req = BatchProbeSourceRequest(
@@ -1360,8 +1427,9 @@ object NotificationSyncEngine {
         val actorResults = coroutineScope {
             actors.map { actor ->
                 async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        onSourceStarted?.invoke(actor.name)
+                    val actorPermit = if (SexMexScraper.isSexMexActorId(actor.stashDbId)) webSemaphore else stashSemaphore
+                    actorPermit.withPermit {
+                        onSourceStarted?.invoke("ACTOR:${actor.name}")
                         val sourceKey = actorBaselineKey(actor)
                         try {
                             val res = syncSavedActorInternal(
@@ -1377,7 +1445,7 @@ object NotificationSyncEngine {
                             if (res.first < 0) failedSourceKeys.add(sourceKey)
                             actor.name to res
                         } finally {
-                            onSourceFinished?.invoke(actor.name)
+                            onSourceFinished?.invoke("ACTOR:${actor.name}")
                         }
                     }
                 }
@@ -1388,7 +1456,7 @@ object NotificationSyncEngine {
         val (pornhubResults, xhamsterResults, onlyhavenResults) = coroutineScope {
             val phJobs = enabledPornhubCatalogues.map { cat ->
                 async(Dispatchers.IO) {
-                    semaphore.withPermit {
+                    webSemaphore.withPermit {
                         onSourceStarted?.invoke(cat.id)
                         val sourceKey = catalogueBaselineKey(cat.id)
                         try {
@@ -1410,7 +1478,7 @@ object NotificationSyncEngine {
             }
             val xhJobs = enabledXhamsterCatalogues.map { cat ->
                 async(Dispatchers.IO) {
-                    semaphore.withPermit {
+                    webSemaphore.withPermit {
                         onSourceStarted?.invoke(cat.id)
                         val sourceKey = catalogueBaselineKey(cat.id)
                         try {
@@ -1432,8 +1500,8 @@ object NotificationSyncEngine {
             }
             val ohJobs = savedOnlyhavenCreators.map { creator ->
                 async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        val label = creator.displayName.ifBlank { creator.name }
+                    webSemaphore.withPermit {
+                        val label = "ONLYHAVEN:${creator.displayName.ifBlank { creator.name }}"
                         onSourceStarted?.invoke(label)
                         val sourceKey = onlyhavenCreatorBaselineKey(creator)
                         try {
@@ -1459,9 +1527,9 @@ object NotificationSyncEngine {
         val (studioResults, sexMexResult) = coroutineScope {
             val studioJobs = studios.map { studio ->
                 async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        onSourceStarted?.invoke(studio.name)
-                        val sourceKey = studioBaselineKey(studio.name)
+                    stashSemaphore.withPermit {
+                        onSourceStarted?.invoke("STUDIO:${studio.name}")
+                        val sourceKey = studioBaselineKey(studio)
                         try {
                             val res = syncSavedStudioInternal(
                                 context = appContext,
@@ -1477,14 +1545,14 @@ object NotificationSyncEngine {
                             if (res.first < 0) failedSourceKeys.add(sourceKey)
                             studio.name to res
                         } finally {
-                            onSourceFinished?.invoke(studio.name)
+                            onSourceFinished?.invoke("STUDIO:${studio.name}")
                         }
                     }
                 }
             }
             val sexMexJob = async(Dispatchers.IO) {
                 if (isSexMexEnabled) {
-                    semaphore.withPermit {
+                    webSemaphore.withPermit {
                         onSourceStarted?.invoke(SEXMEX_CATALOG_ID)
                         val sourceKey = catalogueBaselineKey(SEXMEX_CATALOG_ID)
                         try {
@@ -1594,7 +1662,7 @@ object NotificationSyncEngine {
         }
 
         val completedAt = System.currentTimeMillis()
-        val overallSuccess = anyStepSucceeded || !hasAnySources
+        val overallSuccess = !hasAnySources || failedSourceKeys.isEmpty()
         if (overallSuccess) {
             lastCompletedFullSyncMs = completedAt
         }
@@ -1672,7 +1740,7 @@ object NotificationSyncEngine {
         deduplicateExistingNotificationsIfNeeded(appContext, repository)
         val settings = repository.getSettingsOnce()
         val pendingAlerts = mutableListOf<PendingSystemNotification>()
-        val sourceKey = studioBaselineKey(studio.name)
+        val sourceKey = studioBaselineKey(studio)
         val (delta, scenes) = syncSavedStudioInternal(
             context = appContext,
             repository = repository,
@@ -1851,7 +1919,8 @@ object NotificationSyncEngine {
     ): Int {
         val cleanId = creator.id.trim()
         if (cleanId.isEmpty()) return 0
-        val cleanService = creator.service.trim().lowercase().ifEmpty { "onlyfans" }
+        val cleanService = creator.service.trim().lowercase(Locale.US).ifEmpty { "onlyfans" }
+        val isPawchiveCreator = PawchiveScraper.isPawchiveService(cleanService)
         val sourceKey = onlyhavenCreatorBaselineKey(creator)
         val sourceId = "${cleanService}_${cleanId}"
         val sourceName = creator.displayName.trim().ifBlank { creator.name.trim() }.ifBlank { cleanId }
@@ -1865,7 +1934,9 @@ object NotificationSyncEngine {
                 limit = ONLYHAVEN_PROBE_LIMIT,
                 sort = com.example.network.OnlyhavenCreatorPostSortMode.IMPORT_DATE.apiValue
             )
-            if (fetchedItems.isEmpty()) return 0
+            if (fetchedItems.isEmpty()) {
+                return if (creator.postCount > 0) -1 else 0
+            }
 
             val uniquePosts = fetchedItems
                 .mapNotNull { item ->
@@ -1906,7 +1977,7 @@ object NotificationSyncEngine {
                 val updatedKnownIds = (fetchedKeys.map { canonicalSceneId(it) } + existingBaseline.knownSceneIds.map { canonicalSceneId(it) })
                     .filter { it.isNotEmpty() }
                     .distinct()
-                    .take(300)
+                    .take(MAX_KNOWN_SCENE_IDS)
 
                 if (newlyDiscovered.isNotEmpty() || updatedKnownIds != existingBaseline.knownSceneIds) {
                     repository.upsertBaseline(
@@ -1923,12 +1994,24 @@ object NotificationSyncEngine {
                 val hidePreview = settings.blurCovers || settings.betaTestPrivacy
                 val redactLockScreen = shouldRedactLockScreen(settings)
                 val dateFormatter = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                val todayDateKey = SceneReleasePolicy.currentLocalDateKey()
 
                 for ((postKey, mediaItem) in newlyDiscovered.reversed()) {
+                    val dateStr = if (mediaItem.publishedAt > 0L) {
+                        runCatching { dateFormatter.format(java.util.Date(mediaItem.publishedAt)) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    // Strict Same-Day Gate for Onlyhaven/Pawchive: skip historical or undated imported posts
+                    val postDateKey = dateStr?.let { SceneReleasePolicy.parseDateKey(it) }
+                    if (postDateKey == null || postDateKey < todayDateKey) {
+                        continue
+                    }
+
                     val canonicalPostKey = canonicalSceneId(postKey)
-                    val notificationId = "ONLYHAVEN_CREATOR_${sourceId}_$canonicalPostKey"
+                    val notificationId = "ONLYHAVEN_CREATOR_$canonicalPostKey"
                     val attachmentCount = mediaItem.totalAttachmentsCount
-                    val kindLabel = when (mediaItem.kind.lowercase()) {
+                    val kindLabel = when (mediaItem.kind.lowercase(Locale.US)) {
                         "video" -> if (attachmentCount > 1) "New Video Post ($attachmentCount files)" else "New Video Post"
                         "gif" -> if (attachmentCount > 1) "New GIF Post ($attachmentCount files)" else "New GIF Post"
                         else -> if (attachmentCount > 1) "New Photo Set ($attachmentCount photos)" else "New Photo Post"
@@ -1938,11 +2021,6 @@ object NotificationSyncEngine {
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
                     val sceneTitle = cleanCaption ?: kindLabel
-                    val dateStr = if (mediaItem.publishedAt > 0L) {
-                        runCatching { dateFormatter.format(java.util.Date(mediaItem.publishedAt)) }.getOrNull()
-                    } else {
-                        runCatching { dateFormatter.format(java.util.Date()) }.getOrNull()
-                    }
                     val durationSec = mediaItem.durationMs?.let { (it / 1000L).toInt().takeIf { s -> s > 0 } }
 
                     val entity = NotificationEntity(
@@ -1953,7 +2031,7 @@ object NotificationSyncEngine {
                         sceneCoverUrl = mediaItem.thumbnailUrl.ifBlank { creator.avatarUrl },
                         sceneDate = dateStr,
                         studioId = "onlyhaven_$cleanService",
-                        studioName = "Onlyhaven",
+                        studioName = if (isPawchiveCreator) "Pawchive" else "Onlyhaven",
                         studioLogo = creator.avatarUrl.takeIf { it.isNotBlank() },
                         durationSeconds = durationSec,
                         sourceType = "ONLYHAVEN_CREATOR",
@@ -2029,6 +2107,7 @@ object NotificationSyncEngine {
                     )
                     cleanSexMexScenePerformers(blockedApplied)
                 }
+            if (rawScenes.isEmpty() && fetchedScenesOverride == null) return -1 to emptyList()
             if (fetched.isEmpty()) return 0 to emptyList()
 
             val savedActors = repository.allActors.first()
@@ -2127,57 +2206,79 @@ object NotificationSyncEngine {
                             todayDateKey = todayDateKey
                         )
                     } else if (catalogBaselineSnapshot != null && catalogBaselineSnapshot.isBaselineInitialized) {
-                        val releasedNewToday = actorScenes.filter { scene ->
-                            val sid = canonicalSceneId(scene.id)
-                            val dateKey = SceneReleasePolicy.parseDateKey(scene.date)
-                            sid.isNotEmpty() && sid !in catalogKnownSet && dateKey != null && dateKey == todayDateKey
-                        }
-                        for (scene in releasedNewToday.reversed()) {
-                            val sid = canonicalSceneId(scene.id)
-                            val cleanKey = cleanActorName.trim().lowercase().replace(WHITESPACE_REGEX, "_")
-                            val entity = NotificationEntity(
-                                id = "ACTOR_${cleanKey}_$sid",
-                                sceneId = sid,
-                                sceneTitle = scene.title.ifBlank { scene.code ?: "New Scene" },
-                                sceneCode = scene.code,
-                                sceneCoverUrl = scene.coverUrl.orEmpty(),
-                                sceneDate = scene.date,
-                                studioId = scene.studioId ?: "sexmex",
-                                studioName = scene.studioName ?: "SexMex",
-                                studioLogo = scene.studioLogo ?: SexMexScraper.SEXMEX_LOGO_URL,
-                                durationSeconds = scene.durationSeconds,
-                                sourceType = "ACTOR",
-                                sourceId = effectiveSourceId,
-                                sourceName = cleanActorName,
-                                sourceImageUrl = resolvedAvatar,
-                                isJavStash = false,
-                                isRead = false,
-                                createdAt = System.currentTimeMillis(),
-                                sceneJson = com.example.data.local.entity.serializeStashSceneForNotification(scene)
-                            )
-                            val (shouldAlert, finalEntity) = insertOrUpgradeNotificationWithDeduplication(
-                                context = context,
-                                repository = repository,
-                                entity = entity
-                            )
-                            if (shouldAlert) {
-                                totalInserted++
-                                val pending = PendingSystemNotification(
-                                    notification = finalEntity,
-                                    actorPositionX = matchedActor.imagePositionX,
-                                    actorPositionY = matchedActor.imagePositionY,
-                                    actorZoom = matchedActor.imageZoom
+                        sourceMutexFor(actorKey).withLock {
+                            val releasedNewToday = actorScenes.filter { scene ->
+                                val sid = canonicalSceneId(scene.id)
+                                val dateKey = SceneReleasePolicy.parseDateKey(scene.date)
+                                val isHiddenComp = settings.hideStashCompilations &&
+                                    StashDbApiService.isStashDbCompilationTitleScene(scene, settings.compilationExcludedKeywords)
+                                sid.isNotEmpty() && !isHiddenComp && sid !in catalogKnownSet && dateKey != null && dateKey == todayDateKey
+                            }
+                            for (scene in releasedNewToday.reversed()) {
+                                val sid = canonicalSceneId(scene.id)
+                                val cleanKey = cleanActorName.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, "_")
+                                val entity = NotificationEntity(
+                                    id = "ACTOR_${cleanKey}_$sid",
+                                    sceneId = sid,
+                                    sceneTitle = scene.title.ifBlank { scene.code ?: "New Scene" },
+                                    sceneCode = scene.code,
+                                    sceneCoverUrl = scene.coverUrl.orEmpty(),
+                                    sceneDate = scene.date,
+                                    studioId = scene.studioId ?: "sexmex",
+                                    studioName = scene.studioName ?: "SexMex",
+                                    studioLogo = scene.studioLogo ?: SexMexScraper.SEXMEX_LOGO_URL,
+                                    durationSeconds = scene.durationSeconds,
+                                    sourceType = "ACTOR",
+                                    sourceId = effectiveSourceId,
+                                    sourceName = cleanActorName,
+                                    sourceImageUrl = resolvedAvatar,
+                                    isJavStash = false,
+                                    isRead = false,
+                                    createdAt = System.currentTimeMillis(),
+                                    sceneJson = com.example.data.local.entity.serializeStashSceneForNotification(scene)
                                 )
-                                if (pendingAlertsOut != null) {
-                                    pendingAlertsOut.add(pending)
-                                } else {
-                                    SceneNotificationHelper.postNotificationBatch(
-                                        context = context,
-                                        items = listOf(pending),
-                                        hidePreviewImage = hidePreview,
-                                        redactLockScreen = redactLockScreen
+                                val (shouldAlert, finalEntity) = insertOrUpgradeNotificationWithDeduplication(
+                                    context = context,
+                                    repository = repository,
+                                    entity = entity
+                                )
+                                if (shouldAlert) {
+                                    totalInserted++
+                                    val pending = PendingSystemNotification(
+                                        notification = finalEntity,
+                                        actorPositionX = matchedActor.imagePositionX,
+                                        actorPositionY = matchedActor.imagePositionY,
+                                        actorZoom = matchedActor.imageZoom
                                     )
+                                    if (pendingAlertsOut != null) {
+                                        pendingAlertsOut.add(pending)
+                                    } else {
+                                        SceneNotificationHelper.postNotificationBatch(
+                                            context = context,
+                                            items = listOf(pending),
+                                            hidePreviewImage = hidePreview,
+                                            redactLockScreen = redactLockScreen
+                                        )
+                                    }
                                 }
+                            }
+                            val releasedActorIds = actorScenes
+                                .filterNot { SceneReleasePolicy.isUpcomingScene(it, todayDateKey) }
+                                .map { canonicalSceneId(it.id) }
+                                .filter { it.isNotEmpty() }
+                                .distinct()
+                                .take(MAX_KNOWN_SCENE_IDS)
+                            if (releasedActorIds.isNotEmpty()) {
+                                repository.upsertBaseline(
+                                    SavedCatalogBaselineEntity(
+                                        sourceKey = actorKey,
+                                        sourceType = "ACTOR",
+                                        sourceName = cleanActorName,
+                                        knownSceneIds = releasedActorIds,
+                                        isBaselineInitialized = true,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                )
                             }
                         }
                     }
@@ -2243,11 +2344,21 @@ object NotificationSyncEngine {
                 )
             }
             val rawItems = fetchedItemsOverride ?: pageData?.items.orEmpty()
-            if (rawItems.isEmpty()) return 0 to emptyList()
+            if (rawItems.isEmpty()) {
+                return if (fetchedItemsOverride == null) (-1 to emptyList()) else (0 to emptyList())
+            }
 
+            val fetchedProfileAvatar = pageData?.profileDetails?.avatarUrl?.trim().orEmpty()
+            if (catalogue.avatarUrl.isBlank() && fetchedProfileAvatar.isNotBlank()) {
+                persistCustomCatalogueAvatarIfBlank(
+                    context = context,
+                    prefsKey = "custom_pornhub_catalogues_json",
+                    catalogueId = catalogue.id,
+                    avatarUrl = fetchedProfileAvatar
+                )
+            }
             val resolvedAvatar = catalogue.avatarUrl.trim()
-                .ifBlank { pageData?.profileDetails?.avatarUrl?.trim().orEmpty() }
-                .ifBlank { PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL }
+                .ifBlank { fetchedProfileAvatar }
 
             val mapped = rawItems.map { item ->
                 mapPornhubItemForNotification(
@@ -2300,11 +2411,21 @@ object NotificationSyncEngine {
                 )
             }
             val rawItems = fetchedItemsOverride ?: pageData?.items.orEmpty()
-            if (rawItems.isEmpty()) return 0 to emptyList()
+            if (rawItems.isEmpty()) {
+                return if (fetchedItemsOverride == null) (-1 to emptyList()) else (0 to emptyList())
+            }
 
+            val fetchedProfileAvatar = pageData?.profileDetails?.avatarUrl?.trim().orEmpty()
+            if (catalogue.avatarUrl.isBlank() && fetchedProfileAvatar.isNotBlank()) {
+                persistCustomCatalogueAvatarIfBlank(
+                    context = context,
+                    prefsKey = "custom_xhamster_catalogues_json",
+                    catalogueId = catalogue.id,
+                    avatarUrl = fetchedProfileAvatar
+                )
+            }
             val resolvedAvatar = catalogue.avatarUrl.trim()
-                .ifBlank { pageData?.profileDetails?.avatarUrl?.trim().orEmpty() }
-                .ifBlank { XhamsterCatalogScraper.XHAMSTER_LOGO_URL }
+                .ifBlank { fetchedProfileAvatar }
 
             val mapped = rawItems.map { item ->
                 mapXhamsterItemForNotification(
@@ -2412,7 +2533,7 @@ object NotificationSyncEngine {
                     )
                     inserted to fetched
                 } else {
-                    0 to emptyList()
+                    if (page.scenes.isEmpty()) -1 to emptyList() else 0 to emptyList()
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -2435,13 +2556,14 @@ object NotificationSyncEngine {
                 val searchRes = StashDbApiService.searchPerformers(
                     query = cleanName,
                     apiKey = apiKey,
-                    blockMalePerformers = false,
+                    blockMalePerformers = settings.blockMalePerformers,
                     isJavStash = isJav
                 ).getOrNull()
                 val matched = searchRes?.firstOrNull {
                     it.name.equals(cleanName, ignoreCase = true) ||
+                        cleanPerformerName(it.name).equals(cleanName, ignoreCase = true) ||
                         it.aliases.any { al -> al.equals(cleanName, ignoreCase = true) }
-                } ?: searchRes?.firstOrNull()
+                }
                 if (matched != null) {
                     targetId = matched.id
                     if (resolvedImageUrl.isBlank()) resolvedImageUrl = matched.imageUrl.orEmpty().trim()
@@ -2454,101 +2576,114 @@ object NotificationSyncEngine {
                 }
             }
 
-            if (targetId.isNotBlank()) {
-                val sourceKey = actorBaselineKey(actor)
-                val existingBaseline = repository.getBaselineByKey(sourceKey)
-                val existingPending = repository.getPendingUpcomingBySourceKey(sourceKey)
+            if (targetId.isBlank()) {
+                return -1 to emptyList()
+            }
 
-                val rawScenes: List<StashScene> = if (useMicroProbe && existingBaseline != null && existingBaseline.isBaselineInitialized) {
-                    val probeData = preFetchedProbe ?: StashDbApiService.probePerformerSceneIds(
-                        performerId = targetId,
-                        apiKey = apiKey,
-                        perPage = MICRO_PROBE_ACTOR_PER_PAGE,
-                        isJavStash = isJav
-                    ).getOrNull() ?: return -1 to emptyList()
-                    val actionableIds = extractActionableProbeSceneIds(
-                        entries = probeData.entries,
-                        existingBaseline = existingBaseline,
-                        existingPending = existingPending,
-                        todayDateKey = todayDateKey
-                    )
-                    if (actionableIds.isEmpty()) {
-                        return 0 to emptyList()
-                    }
-                    StashDbApiService.fetchScenesByIdsBatch(
-                        ids = actionableIds,
-                        apiKey = apiKey,
-                        isJavStash = isJav,
-                        blockMalePerformers = settings.blockMalePerformers
-                    ).getOrNull() ?: StashDbApiService.queryPerformerScenes(
-                        performerId = targetId,
-                        apiKey = apiKey,
-                        page = 1,
-                        perPage = actionableIds.size.coerceIn(4, 15),
-                        blockMalePerformers = settings.blockMalePerformers,
-                        isJavStash = isJav,
-                        bypassCache = true
-                    ).getOrNull()?.scenes ?: return -1 to emptyList()
-                } else {
-                    StashDbApiService.queryPerformerScenes(
-                        performerId = targetId,
-                        apiKey = apiKey,
-                        page = 1,
-                        perPage = 20,
-                        blockMalePerformers = settings.blockMalePerformers,
-                        isJavStash = isJav,
-                        bypassCache = true
-                    ).getOrNull()?.scenes ?: return -1 to emptyList()
-                }
+            val sourceKey = actorBaselineKey(actor)
+            val existingBaseline = repository.getBaselineByKey(sourceKey)
+                ?: if (!actor.isJavStash) repository.getBaselineByKey(actorBaselineKey(actor.name)) else null
+            val existingPending = repository.getPendingUpcomingBySourceKey(sourceKey)
 
-                val fetched = rawScenes.filterNot { scene ->
-                    isStudioBlocked(scene.studioId, scene.studioName, settings) ||
-                        isStudioBlocked(scene.parentStudioId, scene.parentStudioName, settings)
-                }.map { scene ->
-                    StashDbApiService.applyBlockMalePerformersToScene(scene, settings.blockMalePerformers)
-                }
-
-                if (resolvedImageUrl.isBlank() && fetched.isNotEmpty()) {
-                    val scenePerfImg = fetched.asSequence()
-                        .flatMap { (it.allPerformers + it.femalePerformers).asSequence() }
-                        .firstOrNull { perf ->
-                            perf.id == targetId ||
-                                perf.name.equals(cleanName, ignoreCase = true) ||
-                                cleanPerformerName(perf.name).equals(cleanName, ignoreCase = true)
-                        }?.imageUrl?.trim().orEmpty()
-                    val fallbackImg = scenePerfImg.ifBlank {
-                        StashDbApiService.resolvePerformerAvatarFromStashDb(
+            val rawScenes: List<StashScene> = if (useMicroProbe && existingBaseline != null && existingBaseline.isBaselineInitialized) {
+                val probeData = preFetchedProbe ?: StashDbApiService.probePerformerSceneIds(
+                    performerId = targetId,
+                    apiKey = apiKey,
+                    perPage = MICRO_PROBE_ACTOR_PER_PAGE,
+                    isJavStash = isJav
+                ).getOrNull() ?: return -1 to emptyList()
+                val actionableIds = extractActionableProbeSceneIds(
+                    entries = probeData.entries,
+                    existingBaseline = existingBaseline,
+                    existingPending = existingPending,
+                    todayDateKey = todayDateKey
+                )
+                if (actionableIds.isEmpty()) {
+                    if (resolvedImageUrl.isBlank() && cleanName.isNotBlank()) {
+                        val fallbackImg = StashDbApiService.resolvePerformerAvatarFromStashDb(
                             performerName = cleanName,
                             apiKey = apiKey,
                             isJavStash = isJav
                         ).orEmpty().trim()
+                        if (fallbackImg.isNotBlank()) {
+                            repository.backfillActorImageIfBlank(actor.id, fallbackImg)
+                        }
                     }
-                    if (fallbackImg.isNotBlank()) {
-                        resolvedImageUrl = fallbackImg
-                        repository.backfillActorImageIfBlank(actor.id, resolvedImageUrl)
-                    }
+                    return 0 to emptyList()
                 }
+                StashDbApiService.fetchScenesByIdsBatch(
+                    ids = actionableIds,
+                    apiKey = apiKey,
+                    isJavStash = isJav,
+                    blockMalePerformers = settings.blockMalePerformers
+                ).getOrNull() ?: StashDbApiService.queryPerformerScenes(
+                    performerId = targetId,
+                    apiKey = apiKey,
+                    page = 1,
+                    perPage = actionableIds.size.coerceIn(10, 25),
+                    blockMalePerformers = settings.blockMalePerformers,
+                    isJavStash = isJav,
+                    bypassCache = true
+                ).getOrNull()?.scenes ?: return -1 to emptyList()
+            } else {
+                StashDbApiService.queryPerformerScenes(
+                    performerId = targetId,
+                    apiKey = apiKey,
+                    page = 1,
+                    perPage = 20,
+                    blockMalePerformers = settings.blockMalePerformers,
+                    isJavStash = isJav,
+                    bypassCache = true
+                ).getOrNull()?.scenes ?: return -1 to emptyList()
+            }
 
-                if (fetched.isNotEmpty()) {
-                    val inserted = processFetchedScenesForSavedSource(
-                        context = context,
-                        repository = repository,
-                        settings = settings,
-                        sourceKey = sourceKey,
-                        sourceType = "ACTOR",
-                        sourceId = targetId,
-                        sourceName = actor.name,
-                        sourceImageUrl = resolvedImageUrl,
-                        isJavStash = isJav,
-                        fetchedScenes = fetched,
-                        actorPositionX = actor.imagePositionX,
-                        actorPositionY = actor.imagePositionY,
-                        actorZoom = actor.imageZoom,
-                        pendingAlertsOut = pendingAlertsOut,
-                        todayDateKey = todayDateKey
-                    )
-                    return inserted to fetched
+            val fetched = rawScenes.filterNot { scene ->
+                isStudioBlocked(scene.studioId, scene.studioName, settings) ||
+                    isStudioBlocked(scene.parentStudioId, scene.parentStudioName, settings)
+            }.map { scene ->
+                StashDbApiService.applyBlockMalePerformersToScene(scene, settings.blockMalePerformers)
+            }
+
+            if (resolvedImageUrl.isBlank() && fetched.isNotEmpty()) {
+                val scenePerfImg = fetched.asSequence()
+                    .flatMap { (it.allPerformers + it.femalePerformers).asSequence() }
+                    .firstOrNull { perf ->
+                        perf.id == targetId ||
+                            perf.name.equals(cleanName, ignoreCase = true) ||
+                            cleanPerformerName(perf.name).equals(cleanName, ignoreCase = true)
+                    }?.imageUrl?.trim().orEmpty()
+                val fallbackImg = scenePerfImg.ifBlank {
+                    StashDbApiService.resolvePerformerAvatarFromStashDb(
+                        performerName = cleanName,
+                        apiKey = apiKey,
+                        isJavStash = isJav
+                    ).orEmpty().trim()
                 }
+                if (fallbackImg.isNotBlank()) {
+                    resolvedImageUrl = fallbackImg
+                    repository.backfillActorImageIfBlank(actor.id, resolvedImageUrl)
+                }
+            }
+
+            if (fetched.isNotEmpty()) {
+                val inserted = processFetchedScenesForSavedSource(
+                    context = context,
+                    repository = repository,
+                    settings = settings,
+                    sourceKey = sourceKey,
+                    sourceType = "ACTOR",
+                    sourceId = targetId,
+                    sourceName = actor.name,
+                    sourceImageUrl = resolvedImageUrl,
+                    isJavStash = isJav,
+                    fetchedScenes = fetched,
+                    actorPositionX = actor.imagePositionX,
+                    actorPositionY = actor.imagePositionY,
+                    actorZoom = actor.imageZoom,
+                    pendingAlertsOut = pendingAlertsOut,
+                    todayDateKey = todayDateKey
+                )
+                return inserted to fetched
             }
             0 to emptyList()
         } catch (e: Exception) {
@@ -2583,7 +2718,7 @@ object NotificationSyncEngine {
                 val studiosRes = StashDbApiService.searchStudios(studio.name.trim(), apiKey, isJavStash = isJav).getOrNull()
                 val matched = studiosRes?.firstOrNull {
                     it.name.equals(studio.name.trim(), ignoreCase = true)
-                } ?: studiosRes?.firstOrNull()
+                }
                 if (matched != null) {
                     targetId = matched.id
                     childIds = matched.childIds
@@ -2591,114 +2726,120 @@ object NotificationSyncEngine {
                         resolvedLogoUrl = matched.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
                     }
                     if (targetId != studio.stashDbId || resolvedLogoUrl != studio.logoUrl) {
-                        repository.insertStudio(
-                            studio.copy(
-                                stashDbId = targetId.ifBlank { studio.stashDbId },
-                                logoUrl = resolvedLogoUrl ?: studio.logoUrl,
-                                imageUrl = studio.imageUrl ?: resolvedLogoUrl
-                            )
+                        repository.backfillStudioMetadataIfBlank(
+                            id = studio.id,
+                            stashDbId = targetId,
+                            logoUrl = resolvedLogoUrl
                         )
                     }
                 }
             }
 
-            if (targetId.isNotBlank()) {
-                val sourceKey = studioBaselineKey(studio.name)
-                val existingBaseline = repository.getBaselineByKey(sourceKey)
-                val existingPending = repository.getPendingUpcomingBySourceKey(sourceKey)
+            if (targetId.isBlank()) {
+                return -1 to emptyList()
+            }
 
-                val rawScenes: List<StashScene> = if (useMicroProbe && existingBaseline != null && existingBaseline.isBaselineInitialized) {
-                    val probeData = preFetchedProbe ?: StashDbApiService.probeStudioSceneIds(
-                        studioId = targetId,
-                        apiKey = apiKey,
-                        perPage = MICRO_PROBE_STUDIO_PER_PAGE,
-                        providedChildIds = childIds,
-                        isJavStash = isJav
-                    ).getOrNull() ?: return -1 to emptyList()
-                    val actionableIds = extractActionableProbeSceneIds(
-                        entries = probeData.entries,
-                        existingBaseline = existingBaseline,
-                        existingPending = existingPending,
-                        todayDateKey = todayDateKey
+            val sourceKey = studioBaselineKey(studio)
+            val existingBaseline = repository.getBaselineByKey(sourceKey)
+            val existingPending = repository.getPendingUpcomingBySourceKey(sourceKey)
+
+            val rawScenes: List<StashScene> = if (useMicroProbe && existingBaseline != null && existingBaseline.isBaselineInitialized) {
+                val probeData = preFetchedProbe ?: StashDbApiService.probeStudioSceneIds(
+                    studioId = targetId,
+                    apiKey = apiKey,
+                    perPage = MICRO_PROBE_STUDIO_PER_PAGE,
+                    providedChildIds = childIds,
+                    isJavStash = isJav
+                ).getOrNull() ?: return -1 to emptyList()
+                val actionableIds = extractActionableProbeSceneIds(
+                    entries = probeData.entries,
+                    existingBaseline = existingBaseline,
+                    existingPending = existingPending,
+                    todayDateKey = todayDateKey
+                )
+                if (actionableIds.isEmpty()) {
+                    if (resolvedLogoUrl.isNullOrBlank()) {
+                        val fallbackLogo = StashDbApiService.getCachedStudioLogo(studio.name)
+                            ?: StashDbApiService.findStudio(targetId, apiKey, isJavStash = isJav)?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: StashDbApiService.resolveStudioLogoFromStashDb(studio.name, apiKey, isJavStash = isJav)
+                        if (!fallbackLogo.isNullOrBlank()) {
+                            repository.backfillStudioLogoIfBlank(studio.id, fallbackLogo)
+                        }
+                    }
+                    return 0 to emptyList()
+                }
+                StashDbApiService.fetchScenesByIdsBatch(
+                    ids = actionableIds,
+                    apiKey = apiKey,
+                    isJavStash = isJav,
+                    blockMalePerformers = settings.blockMalePerformers
+                ).getOrNull() ?: StashDbApiService.queryStudioScenes(
+                    studioId = targetId,
+                    apiKey = apiKey,
+                    page = 1,
+                    perPage = actionableIds.size.coerceIn(10, 25),
+                    providedChildIds = childIds,
+                    blockMalePerformers = settings.blockMalePerformers,
+                    isJavStash = isJav,
+                    bypassCache = true
+                ).getOrNull()?.scenes ?: return -1 to emptyList()
+            } else {
+                StashDbApiService.queryStudioScenes(
+                    studioId = targetId,
+                    apiKey = apiKey,
+                    page = 1,
+                    perPage = 20,
+                    providedChildIds = childIds,
+                    blockMalePerformers = settings.blockMalePerformers,
+                    isJavStash = isJav,
+                    bypassCache = true
+                ).getOrNull()?.scenes ?: return -1 to emptyList()
+            }
+
+            val fetched = rawScenes.filterNot { scene ->
+                isStudioBlocked(scene.studioId, scene.studioName, settings) ||
+                    isStudioBlocked(scene.parentStudioId, scene.parentStudioName, settings)
+            }.map { scene ->
+                StashDbApiService.applyBlockMalePerformersToScene(scene, settings.blockMalePerformers)
+            }
+
+            if (resolvedLogoUrl.isNullOrBlank()) {
+                val ownSceneStudioLogo = fetched.firstOrNull { s ->
+                    s.studioId == targetId || s.studioName.equals(studio.name, ignoreCase = true)
+                }?.studioLogo?.trim()?.takeIf { it.isNotEmpty() }
+                val fallbackLogo = ownSceneStudioLogo
+                    ?: StashDbApiService.getCachedStudioLogo(studio.name)
+                    ?: StashDbApiService.findStudio(targetId, apiKey, isJavStash = isJav)?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: StashDbApiService.resolveStudioLogoFromStashDb(studio.name, apiKey, isJavStash = isJav)
+                if (!fallbackLogo.isNullOrBlank()) {
+                    resolvedLogoUrl = fallbackLogo
+                    repository.backfillStudioMetadataIfBlank(
+                        id = studio.id,
+                        stashDbId = targetId,
+                        logoUrl = resolvedLogoUrl
                     )
-                    if (actionableIds.isEmpty()) {
-                        return 0 to emptyList()
-                    }
-                    StashDbApiService.fetchScenesByIdsBatch(
-                        ids = actionableIds,
-                        apiKey = apiKey,
-                        isJavStash = isJav,
-                        blockMalePerformers = settings.blockMalePerformers
-                    ).getOrNull() ?: StashDbApiService.queryStudioScenes(
-                        studioId = targetId,
-                        apiKey = apiKey,
-                        page = 1,
-                        perPage = actionableIds.size.coerceIn(4, 15),
-                        providedChildIds = childIds,
-                        blockMalePerformers = settings.blockMalePerformers,
-                        isJavStash = isJav,
-                        bypassCache = true
-                    ).getOrNull()?.scenes ?: return -1 to emptyList()
-                } else {
-                    StashDbApiService.queryStudioScenes(
-                        studioId = targetId,
-                        apiKey = apiKey,
-                        page = 1,
-                        perPage = 20,
-                        providedChildIds = childIds,
-                        blockMalePerformers = settings.blockMalePerformers,
-                        isJavStash = isJav,
-                        bypassCache = true
-                    ).getOrNull()?.scenes ?: return -1 to emptyList()
                 }
+            }
 
-                val fetched = rawScenes.filterNot { scene ->
-                    isStudioBlocked(scene.studioId, scene.studioName, settings) ||
-                        isStudioBlocked(scene.parentStudioId, scene.parentStudioName, settings)
-                }.map { scene ->
-                    StashDbApiService.applyBlockMalePerformersToScene(scene, settings.blockMalePerformers)
-                }
-
-                if (resolvedLogoUrl.isNullOrBlank()) {
-                    val sceneStudioLogo = fetched.firstNotNullOfOrNull { s ->
-                        s.studioLogo?.trim()?.takeIf { it.isNotEmpty() }
-                    }
-                    val fallbackLogo = sceneStudioLogo
-                        ?: StashDbApiService.getCachedStudioLogo(studio.name)
-                        ?: StashDbApiService.findStudio(targetId, apiKey, isJavStash = isJav)?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: StashDbApiService.resolveStudioLogoFromStashDb(studio.name, apiKey, isJavStash = isJav)
-                    if (!fallbackLogo.isNullOrBlank()) {
-                        resolvedLogoUrl = fallbackLogo
-                        repository.insertStudio(
-                            studio.copy(
-                                stashDbId = targetId,
-                                logoUrl = resolvedLogoUrl,
-                                imageUrl = studio.imageUrl ?: resolvedLogoUrl
-                            )
-                        )
-                    }
-                }
-
-                if (fetched.isNotEmpty()) {
-                    val effectiveSavedStudios = savedStudios ?: repository.allStudios.first()
-                    val inserted = processFetchedScenesForSavedSource(
-                        context = context,
-                        repository = repository,
-                        settings = settings,
-                        sourceKey = sourceKey,
-                        sourceType = "STUDIO",
-                        sourceId = targetId,
-                        sourceName = studio.name,
-                        sourceImageUrl = resolvedLogoUrl.orEmpty(),
-                        isJavStash = isJav,
-                        fetchedScenes = fetched,
-                        studioBgColorHex = studio.logoBgColor,
-                        pendingAlertsOut = pendingAlertsOut,
-                        todayDateKey = todayDateKey,
-                        savedStudios = effectiveSavedStudios
-                    )
-                    return inserted to fetched
-                }
+            if (fetched.isNotEmpty()) {
+                val effectiveSavedStudios = savedStudios ?: repository.allStudios.first()
+                val inserted = processFetchedScenesForSavedSource(
+                    context = context,
+                    repository = repository,
+                    settings = settings,
+                    sourceKey = sourceKey,
+                    sourceType = "STUDIO",
+                    sourceId = targetId,
+                    sourceName = studio.name,
+                    sourceImageUrl = resolvedLogoUrl.orEmpty(),
+                    isJavStash = isJav,
+                    fetchedScenes = fetched,
+                    studioBgColorHex = studio.logoBgColor,
+                    pendingAlertsOut = pendingAlertsOut,
+                    todayDateKey = todayDateKey,
+                    savedStudios = effectiveSavedStudios
+                )
+                return inserted to fetched
             }
             0 to emptyList()
         } catch (e: Exception) {
@@ -2728,11 +2869,15 @@ object NotificationSyncEngine {
         if (existingForScene.isNotEmpty()) {
             val highestExistingPriority = existingForScene.maxOf { sourcePriorityRank(it) }
             if (highestExistingPriority >= incomingPriority) {
-                return@withLock false to normalizedEntity
+                val winner = existingForScene.maxByOrNull { sourcePriorityRank(it) }
+                if (winner != null && winner.sourceImageUrl.isBlank() && normalizedEntity.sourceImageUrl.isNotBlank()) {
+                    repository.updateNotificationSourceImageUrl(winner.id, normalizedEntity.sourceImageUrl)
+                }
+                return@withLock false to (winner ?: normalizedEntity)
             }
 
             // Upgrade lower-priority parent-studio/catalogue alert to Sub-Studio/Model/Actor alert in-place
-            val preserveRead = existingForScene.any { it.isRead }
+            val preserveRead = existingForScene.all { it.isRead }
             val upgraded = normalizedEntity.copy(isRead = preserveRead)
             val loserIds = existingForScene.map { it.id }
             repository.deleteNotificationsByIds(loserIds)
@@ -2786,7 +2931,7 @@ object NotificationSyncEngine {
             return sourceImageUrl.ifBlank { sceneFallbackImageUrl }
         }
 
-        val cleanSourceKey = sourceName.trim().lowercase().replace(WHITESPACE_REGEX, "_")
+        val cleanSourceKey = sourceName.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, "_")
 
         fun buildPendingEntity(
             scene: StashScene,
@@ -2944,7 +3089,7 @@ object NotificationSyncEngine {
         val updatedKnownIds = (releasedOrUnknownFetchedIds + existingBaseline.knownSceneIds.map { canonicalSceneId(it) })
             .filter { it.isNotEmpty() }
             .distinct()
-            .take(300)
+            .take(MAX_KNOWN_SCENE_IDS)
 
         if (readyToNotify.isNotEmpty() || updatedKnownIds != existingBaseline.knownSceneIds) {
             repository.upsertBaseline(
@@ -2979,7 +3124,7 @@ object NotificationSyncEngine {
                 sourceId
             }
             val effectiveSourceName = matchedSubStudio?.name ?: sourceName
-            val effectiveCleanKey = effectiveSourceName.trim().lowercase().replace(WHITESPACE_REGEX, "_")
+            val effectiveCleanKey = effectiveSourceName.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, "_")
             val notificationId = "${sourceType}_${effectiveCleanKey}_$sceneIdClean"
             val finalSourceImageUrl = if (matchedSubStudio != null) {
                 resolveStudioLogoUrl(matchedSubStudio, scene.studioLogo)
@@ -3073,8 +3218,14 @@ object NotificationSyncEngine {
             }
         }
         val allSavedStudios = repository.allStudios.first()
-        val activeStudiosByKey = allSavedStudios
-            .associateBy { studioBaselineKey(it.name) }
+        val activeStudiosByKey = buildMap<String, StudioEntity> {
+            for (savedStudio in allSavedStudios) {
+                put(studioBaselineKey(savedStudio), savedStudio)
+                if (!savedStudio.isJavStash) {
+                    put(studioBaselineKey(savedStudio.name), savedStudio)
+                }
+            }
+        }
 
         // Sort Actor promotions first, then Direct/Sub-Studio promotions before Parent-Studio promotions
         val prioritizedDueItems = dueItems.sortedByDescending {
@@ -3126,7 +3277,7 @@ object NotificationSyncEngine {
                     val updatedKnown = (listOf(canonicalId) + baseline.knownSceneIds.map { canonicalSceneId(it) })
                         .filter { it.isNotBlank() }
                         .distinct()
-                        .take(300)
+                        .take(MAX_KNOWN_SCENE_IDS)
                     if (updatedKnown != baseline.knownSceneIds) {
                         repository.upsertBaseline(
                             baseline.copy(
@@ -3169,7 +3320,7 @@ object NotificationSyncEngine {
                 }
                 val effectiveSourceName = matchedSubStudio?.name ?: item.sourceName
                 val effectiveNotificationId = if (matchedSubStudio != null) {
-                    val cleanSubKey = matchedSubStudio.name.trim().lowercase().replace(WHITESPACE_REGEX, "_")
+                    val cleanSubKey = matchedSubStudio.name.trim().lowercase(Locale.US).replace(WHITESPACE_REGEX, "_")
                     "${item.sourceType}_${cleanSubKey}_$canonicalId"
                 } else {
                     item.id

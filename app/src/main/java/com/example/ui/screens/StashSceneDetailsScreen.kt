@@ -35,6 +35,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,6 +88,7 @@ import com.example.ui.components.SettingsBottomSheetOptionRow
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsModalBottomSheet
 import com.example.ui.components.StreamLinksSheetContent
+import com.example.ui.components.isAppLightTheme
 import com.example.ui.components.rememberSettingsColors
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalBetaTestPrivacy
@@ -95,6 +98,7 @@ import com.example.ui.theme.icons.appIcon
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -121,6 +125,7 @@ fun StashSceneDetailsScreen(
     LaunchedEffect(scene) {
         currentScene = mergeEnrichedSceneMetadata(currentScene, sanitizeDetailsScene(scene))
     }
+    val latestCurrentScene by rememberUpdatedState(currentScene)
 
     val currentSettings by viewModel.settings.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(currentSettings)
@@ -130,15 +135,27 @@ fun StashSceneDetailsScreen(
     val savedCatalogScenes by viewModel.savedCatalogScenes.collectAsStateWithLifecycle()
     val sessionSceneStreams by viewModel.sessionSceneStreams.collectAsStateWithLifecycle()
 
-    var showDownloadQualitySheet by remember(currentScene.id) { mutableStateOf(false) }
-    var showCompletedDownloadSheet by remember(currentScene.id) { mutableStateOf(false) }
-    var showStreamLinksSheet by remember(currentScene.id) { mutableStateOf(false) }
-    var pendingUnfollowPerformer by remember(currentScene.id) { mutableStateOf<StashPerformer?>(null) }
-    var pendingUnfollowStudio by remember(currentScene.id) { mutableStateOf<String?>(null) }
-    var selectedSexMexPerformerForBrowse by remember(currentScene.id) {
-        mutableStateOf<SexMexPerformerBrowseTarget?>(null)
+    var showDownloadQualitySheet by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var showCompletedDownloadSheet by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var showStreamLinksSheet by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var pendingUnfollowPerformerKey by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
+    var pendingUnfollowStudioName by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
+    var pendingUnfollowStudioId by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
+    var pendingUnfollowStudioIsJav by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var selectedSexMexPerformerKey by rememberSaveable(currentScene.id) { mutableStateOf<String?>(null) }
+    var directPreviewPhotoIndex by rememberSaveable(currentScene.id) { mutableStateOf<Int?>(null) }
+
+    val activeSceneDownload by remember(viewModel, currentScene.id) {
+        viewModel.downloadsBySceneId
+            .map { it[currentScene.id] }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = viewModel.downloadsBySceneId.value[currentScene.id])
+
+    LaunchedEffect(showCompletedDownloadSheet, activeSceneDownload) {
+        if (showCompletedDownloadSheet && activeSceneDownload == null) {
+            showCompletedDownloadSheet = false
+        }
     }
-    var directPreviewPhotoIndex by remember(currentScene.id) { mutableStateOf<Int?>(null) }
 
     // Shared studio logo state resolved once across hero badge & studio hierarchy section
     var sharedResolvedPrimaryLogoUrl by remember(currentScene.id) { mutableStateOf<String?>(null) }
@@ -148,9 +165,9 @@ fun StashSceneDetailsScreen(
     }
 
     val manualLinkForScene = remember(allLinks, currentScene.id, scene.id) {
-        val idsToCheck = setOf(currentScene.id.trim().lowercase(), scene.id.trim().lowercase()).filter { it.isNotEmpty() }
+        val idsToCheck = setOf(currentScene.id.trim().lowercase(Locale.US), scene.id.trim().lowercase(Locale.US)).filter { it.isNotEmpty() }
         allLinks.firstOrNull { link ->
-            link.stashDbId.isNullOrBlank() && link.id.trim().lowercase() in idsToCheck
+            link.stashDbId.isNullOrBlank() && link.id.trim().lowercase(Locale.US) in idsToCheck
         }
     }
     val latestManualLink by rememberUpdatedState(manualLinkForScene)
@@ -161,7 +178,7 @@ fun StashSceneDetailsScreen(
                 it.id.trim().equals(manualLinkForScene.id.trim(), ignoreCase = true)
             }
             if (updated != null && updated != currentScene) {
-                currentScene = updated
+                currentScene = mergeEnrichedSceneMetadata(currentScene, updated)
             }
         }
     }
@@ -208,58 +225,65 @@ fun StashSceneDetailsScreen(
             .joinToString(",")
     }
 
-    LaunchedEffect(scene.id, effectivePerformerNamesKey) {
+    LaunchedEffect(scene.id) {
         com.example.ui.components.awaitScreenTransitionSettled(transitionSettledState)
         viewModel.markSceneNotificationsAsRead(scene.id)
+    }
+
+    LaunchedEffect(scene.id, effectivePerformerNamesKey) {
+        com.example.ui.components.awaitScreenTransitionSettled(transitionSettledState)
         val activeSettings = latestSettings
+        val baseScene = latestCurrentScene
         if (isCatalogueNativeAvatarScene) {
             photosetResult = null
             if (isPornhubScene) {
-                val phUrl = com.example.util.PornhubCoverCache.resolveVideoPageUrl(currentScene)
-                val cachedHd = viewModel.getCachedPornhubHdCover(currentScene)
-                if (!cachedHd.isNullOrBlank() && cachedHd != currentScene.coverUrl) {
-                    val prevCover = currentScene.coverUrl?.takeIf { it.isNotBlank() && it != cachedHd }
-                    currentScene = currentScene.copy(
+                val phUrl = com.example.util.PornhubCoverCache.resolveVideoPageUrl(baseScene)
+                val cachedHd = viewModel.getCachedPornhubHdCover(baseScene)
+                if (!cachedHd.isNullOrBlank() && cachedHd != latestCurrentScene.coverUrl) {
+                    val prevCover = latestCurrentScene.coverUrl?.takeIf { it.isNotBlank() && it != cachedHd }
+                    currentScene = latestCurrentScene.copy(
                         coverUrl = cachedHd,
-                        fallbackCoverUrl = prevCover ?: currentScene.fallbackCoverUrl
+                        fallbackCoverUrl = prevCover ?: latestCurrentScene.fallbackCoverUrl
                     )
                 }
+                val snapshotBeforeFetch = latestCurrentScene
                 val needsWatchPageMeta = cachedHd.isNullOrBlank() ||
-                    currentScene.durationSeconds == null ||
-                    currentScene.previewVideoUrl.isNullOrBlank()
+                    snapshotBeforeFetch.durationSeconds == null ||
+                    snapshotBeforeFetch.previewVideoUrl.isNullOrBlank()
                 if (!phUrl.isNullOrBlank() && needsWatchPageMeta) {
                     val meta = runCatching {
                         com.example.network.VideoResolvers.extractPornhubMetadata(phUrl)
                     }.getOrNull()
-                    if (meta != null) {
-                        viewModel.cacheResolvedPornhubWatchMetadata(currentScene, meta)
+                    if (meta != null && isActive) {
+                        val currentSnap = latestCurrentScene
+                        viewModel.cacheResolvedPornhubWatchMetadata(currentSnap, meta)
                         val hdCover = meta.coverUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
                         val resolvedDur = meta.durationSeconds?.takeIf { it > 0 }
                         val resolvedPreview = meta.previewVideoUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
-                        val resolvedFallback = currentScene.coverUrl?.takeIf {
+                        val resolvedFallback = currentSnap.coverUrl?.takeIf {
                             !hdCover.isNullOrBlank() && it.isNotBlank() && it != hdCover
-                        } ?: currentScene.fallbackCoverUrl
-                        currentScene = currentScene.copy(
-                            coverUrl = hdCover ?: currentScene.coverUrl,
+                        } ?: currentSnap.fallbackCoverUrl
+                        currentScene = currentSnap.copy(
+                            coverUrl = hdCover ?: currentSnap.coverUrl,
                             fallbackCoverUrl = resolvedFallback,
-                            durationSeconds = currentScene.durationSeconds ?: resolvedDur,
-                            previewVideoUrl = currentScene.previewVideoUrl?.takeIf { it.isNotBlank() } ?: resolvedPreview
+                            durationSeconds = currentSnap.durationSeconds ?: resolvedDur,
+                            previewVideoUrl = currentSnap.previewVideoUrl?.takeIf { it.isNotBlank() } ?: resolvedPreview
                         )
                     }
                 }
             }
             return@LaunchedEffect
         }
-        val isJavStash = currentScene.isJavStash
+        val isJavStash = baseScene.isJavStash
         val key = if (isJavStash) {
             activeSettings.javstashApiKey.ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
         } else {
             activeSettings.stashDbApiKey.ifBlank { com.example.data.TestDefaults.STASHDB_KEY }
         }
         val isSexMexScene = !isJavStash && (
-            currentScene.studioId.equals("sexmex", ignoreCase = true) ||
-                currentScene.studioName.equals("SexMex", ignoreCase = true) ||
-                currentScene.id.contains("sexmex", ignoreCase = true)
+            baseScene.studioId.equals("sexmex", ignoreCase = true) ||
+                baseScene.studioName.equals("SexMex", ignoreCase = true) ||
+                baseScene.id.contains("sexmex", ignoreCase = true)
             )
 
         if (isSexMexScene) {
@@ -272,28 +296,29 @@ fun StashSceneDetailsScreen(
                     com.example.network.Vipercrape.extractPhotosetForScene(
                         scene = initialSnapshot,
                         preferOriginalDirect = activeSettings.highQualityJavPhotoset
-                    )?.also { extracted ->
-                        if (extracted.items.isNotEmpty()) {
-                            photosetResult = extracted
-                        }
-                    }
+                    )
                 }
             } else {
                 null
             }
 
-            val enrichedSexMex = com.example.network.StashDbApiService.enrichScenePerformersFromStashDb(currentScene, key)
-            currentScene = mergeEnrichedSceneMetadata(currentScene, enrichedSexMex)
+            val enrichedSexMex = com.example.network.StashDbApiService.enrichScenePerformersFromStashDb(latestCurrentScene, key)
+            if (isActive) {
+                currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, enrichedSexMex)
+            }
             val updatedEffectiveScene = latestEffectiveScene
-            initialPhotosetDeferred?.await()
-            val needsRetry = photosetResult == null &&
+            val initialExtracted = initialPhotosetDeferred?.await()
+            if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
+                photosetResult = initialExtracted
+            }
+            val needsRetry = isActive && photosetResult == null &&
                 (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
             if (needsRetry) {
                 val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
                     scene = updatedEffectiveScene,
                     preferOriginalDirect = latestSettings.highQualityJavPhotoset
                 )
-                if (extracted != null && extracted.items.isNotEmpty()) {
+                if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
                     photosetResult = extracted
                 }
             }
@@ -315,24 +340,21 @@ fun StashSceneDetailsScreen(
                     com.example.network.Vipercrape.extractPhotosetForScene(
                         scene = initialSnapshot,
                         preferOriginalDirect = activeSettings.highQualityJavPhotoset
-                    )?.also { extracted ->
-                        if (extracted.items.isNotEmpty()) {
-                            photosetResult = extracted
-                        }
-                    }
+                    )
                 }
             } else {
                 null
             }
 
+            val snapForFetch = latestCurrentScene
             if (latestManualLink == null && (
-                    currentScene.studioUrl.isNullOrBlank() ||
-                        currentScene.director.isNullOrBlank() ||
-                        currentScene.details.isNullOrBlank() ||
-                        currentScene.parentStudioName.isNullOrBlank() ||
-                        currentScene.code.isNullOrBlank() ||
-                        currentScene.tagNames.isEmpty() ||
-                        currentScene.durationSeconds == null
+                    snapForFetch.studioUrl.isNullOrBlank() ||
+                        snapForFetch.director.isNullOrBlank() ||
+                        snapForFetch.details.isNullOrBlank() ||
+                        snapForFetch.parentStudioName.isNullOrBlank() ||
+                        snapForFetch.code.isNullOrBlank() ||
+                        snapForFetch.tagNames.isEmpty() ||
+                        snapForFetch.durationSeconds == null
                     )
             ) {
                 val res = com.example.network.StashDbApiService.fetchSceneById(
@@ -342,21 +364,24 @@ fun StashSceneDetailsScreen(
                     blockMalePerformers = latestSettings.blockMalePerformers
                 )
                 val full = res.getOrNull()
-                if (full != null) {
-                    currentScene = mergeEnrichedSceneMetadata(currentScene, full)
+                if (full != null && isActive) {
+                    currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, full)
                 }
             }
 
             val updatedEffectiveScene = latestEffectiveScene
-            initialPhotosetDeferred?.await()
-            val needsRetry = photosetResult == null &&
+            val initialExtracted = initialPhotosetDeferred?.await()
+            if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
+                photosetResult = initialExtracted
+            }
+            val needsRetry = isActive && photosetResult == null &&
                 (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
             if (needsRetry) {
                 val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
                     scene = updatedEffectiveScene,
                     preferOriginalDirect = latestSettings.highQualityJavPhotoset
                 )
-                if (extracted != null && extracted.items.isNotEmpty()) {
+                if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
                     photosetResult = extracted
                 }
             }
@@ -376,22 +401,33 @@ fun StashSceneDetailsScreen(
         viewModel.getEmbeddedStreamsForScene(currentScene, allLinks, sessionSceneStreams)
     }
 
-    var showStreamSaveModeDialog by remember(currentScene.id) { mutableStateOf(false) }
-    var draftMagnetHD by remember(currentScene.id) { mutableStateOf(embeddedStreams.magnetHD) }
-    var draftMagnet4K by remember(currentScene.id) { mutableStateOf(embeddedStreams.magnet4K) }
-    var draftUrlHD by remember(currentScene.id) { mutableStateOf(embeddedStreams.urlHD) }
-    var draftUrl4K by remember(currentScene.id) { mutableStateOf(embeddedStreams.url4K) }
-    var draftMagnetVR by remember(currentScene.id) { mutableStateOf(embeddedStreams.magnetVR) }
-    var draftUrlVR by remember(currentScene.id) { mutableStateOf(embeddedStreams.urlVR) }
+    val latestEmbeddedStreams by rememberUpdatedState(embeddedStreams)
 
-    LaunchedEffect(showStreamLinksSheet, currentScene.id) {
+    var showStreamSaveModeDialog by rememberSaveable(currentScene.id) { mutableStateOf(false) }
+    var draftMagnetHD by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.magnetHD) }
+    var draftMagnet4K by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.magnet4K) }
+    var draftUrlHD by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.urlHD) }
+    var draftUrl4K by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.url4K) }
+    var draftMagnetVR by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.magnetVR) }
+    var draftUrlVR by rememberSaveable(currentScene.id) { mutableStateOf(embeddedStreams.urlVR) }
+    var seededDraftForSheet by remember(currentScene.id) { mutableStateOf(false) }
+
+    LaunchedEffect(showStreamLinksSheet, currentScene.id, embeddedStreams) {
         if (showStreamLinksSheet) {
-            draftMagnetHD = embeddedStreams.magnetHD
-            draftMagnet4K = embeddedStreams.magnet4K
-            draftUrlHD = embeddedStreams.urlHD
-            draftUrl4K = embeddedStreams.url4K
-            draftMagnetVR = embeddedStreams.magnetVR
-            draftUrlVR = embeddedStreams.urlVR
+            val isDraftEmpty = draftMagnetHD.isBlank() && draftMagnet4K.isBlank() &&
+                draftUrlHD.isBlank() && draftUrl4K.isBlank() &&
+                draftMagnetVR.isBlank() && draftUrlVR.isBlank()
+            if (!seededDraftForSheet || isDraftEmpty) {
+                draftMagnetHD = embeddedStreams.magnetHD
+                draftMagnet4K = embeddedStreams.magnet4K
+                draftUrlHD = embeddedStreams.urlHD
+                draftUrl4K = embeddedStreams.url4K
+                draftMagnetVR = embeddedStreams.magnetVR
+                draftUrlVR = embeddedStreams.urlVR
+                seededDraftForSheet = true
+            }
+        } else {
+            seededDraftForSheet = false
         }
     }
 
@@ -440,8 +476,8 @@ fun StashSceneDetailsScreen(
         )
         val settingsColors = rememberSettingsColors()
         SettingsModalBottomSheet(
-            title = "Save Stream Links",
-            subtitle = "Choose how to save these streams",
+            title = stringResource(R.string.scene_details_save_streams_title),
+            subtitle = stringResource(R.string.scene_details_save_streams_subtitle),
             onDismissRequest = { showStreamSaveModeDialog = false },
             colors = settingsColors
         ) {
@@ -450,7 +486,7 @@ fun StashSceneDetailsScreen(
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Text(
-                    text = "Would you like to also save this scene to Saved, or attach these links for watching only?",
+                    text = stringResource(R.string.scene_details_save_streams_message),
                     color = settingsColors.textSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp
@@ -458,7 +494,7 @@ fun StashSceneDetailsScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
             SettingsBottomSheetActionRow(
-                secondaryLabel = "Watch Only",
+                secondaryLabel = stringResource(R.string.scene_details_watch_only),
                 onSecondaryClick = {
                     viewModel.attachStreamsForWatchOnly(currentScene, pendingStreams)
                     showStreamSaveModeDialog = false
@@ -467,11 +503,11 @@ fun StashSceneDetailsScreen(
                     viewModel.cancelDownloadPreparation()
                     Toast.makeText(
                         context,
-                        "Stream links attached for watching only",
+                        context.getString(R.string.scene_details_streams_attached_toast),
                         Toast.LENGTH_SHORT
                     ).show()
                 },
-                primaryLabel = "Save Scene & Links",
+                primaryLabel = stringResource(R.string.scene_details_save_scene_and_links),
                 onPrimaryClick = {
                     viewModel.saveSceneWithEmbeddedStreams(currentScene, pendingStreams)
                     showStreamSaveModeDialog = false
@@ -480,7 +516,7 @@ fun StashSceneDetailsScreen(
                     viewModel.cancelDownloadPreparation()
                     Toast.makeText(
                         context,
-                        "Scene & stream links saved to Saved",
+                        context.getString(R.string.scene_details_streams_saved_toast),
                         Toast.LENGTH_SHORT
                     ).show()
                 },
@@ -528,10 +564,14 @@ fun StashSceneDetailsScreen(
                         selectedOption.qualityKey
                     }
                     val msg = when (outcome) {
-                        MainViewModel.EnqueueDownloadOutcome.QUEUED -> "Queued $label download"
-                        MainViewModel.EnqueueDownloadOutcome.REQUEUED -> "Resumed $label download"
-                        MainViewModel.EnqueueDownloadOutcome.ALREADY_IN_QUEUE -> "Already in Downloads queue"
-                        MainViewModel.EnqueueDownloadOutcome.ALREADY_COMPLETED -> "Already downloaded offline"
+                        MainViewModel.EnqueueDownloadOutcome.QUEUED ->
+                            context.getString(R.string.scene_details_download_queued_toast, label)
+                        MainViewModel.EnqueueDownloadOutcome.REQUEUED ->
+                            context.getString(R.string.scene_details_download_requeued_toast, label)
+                        MainViewModel.EnqueueDownloadOutcome.ALREADY_IN_QUEUE ->
+                            context.getString(R.string.scene_details_download_already_queued_toast)
+                        MainViewModel.EnqueueDownloadOutcome.ALREADY_COMPLETED ->
+                            context.getString(R.string.scene_details_download_already_completed_toast)
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -545,22 +585,27 @@ fun StashSceneDetailsScreen(
                     selectedClips = selectedClips
                 ) { queuedCount, skippedCount ->
                     val msg = when {
-                        queuedCount == 0 -> "Selected clips are already in Downloads"
-                        queuedCount == 1 && skippedCount == 0 -> "Queued 1 clip for sequential download"
-                        skippedCount > 0 -> "Queued $queuedCount clip(s) ($skippedCount already in Downloads)"
-                        else -> "Queued $queuedCount clips sequentially"
+                        queuedCount == 0 ->
+                            context.getString(R.string.scene_details_clips_already_queued_toast)
+                        queuedCount == 1 && skippedCount == 0 ->
+                            context.getString(R.string.scene_details_clips_queued_one_toast)
+                        skippedCount > 0 ->
+                            context.getString(R.string.scene_details_clips_queued_partial_toast, queuedCount, skippedCount)
+                        else ->
+                            context.getString(R.string.scene_details_clips_queued_all_toast, queuedCount)
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 }
             },
             inlineStreamLinksContent = { onClose ->
-                LaunchedEffect(Unit) {
-                    draftMagnetHD = embeddedStreams.magnetHD
-                    draftMagnet4K = embeddedStreams.magnet4K
-                    draftUrlHD = embeddedStreams.urlHD
-                    draftUrl4K = embeddedStreams.url4K
-                    draftMagnetVR = embeddedStreams.magnetVR
-                    draftUrlVR = embeddedStreams.urlVR
+                LaunchedEffect(currentScene.id) {
+                    val fresh = latestEmbeddedStreams
+                    draftMagnetHD = fresh.magnetHD
+                    draftMagnet4K = fresh.magnet4K
+                    draftUrlHD = fresh.urlHD
+                    draftUrl4K = fresh.url4K
+                    draftMagnetVR = fresh.magnetVR
+                    draftUrlVR = fresh.urlVR
                 }
                 StreamLinksSheetContent(
                     magnetHD = draftMagnetHD,
@@ -583,15 +628,11 @@ fun StashSceneDetailsScreen(
     }
 
     if (showCompletedDownloadSheet) {
-        val sceneDownload by remember(viewModel, currentScene.id) {
-            viewModel.downloadsBySceneId.map { it[currentScene.id] }.distinctUntilChanged()
-        }.collectAsStateWithLifecycle(initialValue = viewModel.downloadsBySceneId.value[currentScene.id])
-
-        sceneDownload?.let { activeDownload ->
+        activeSceneDownload?.let { activeDownload ->
             val settingsColors = rememberSettingsColors()
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             SettingsModalBottomSheet(
-                title = "Offline Download Ready",
+                title = stringResource(R.string.scene_details_offline_ready_title),
                 subtitle = com.example.downloads.DownloadStorage.formatBytes(activeDownload.totalBytes),
                 onDismissRequest = { showCompletedDownloadSheet = false },
                 sheetState = sheetState,
@@ -599,7 +640,7 @@ fun StashSceneDetailsScreen(
             ) {
                 GroupedCard(colors = settingsColors) {
                     SettingsBottomSheetOptionRow(
-                        title = "Play Offline",
+                        title = stringResource(R.string.scene_details_play_offline),
                         subtitle = com.example.downloads.DownloadStorage.formatBytes(activeDownload.totalBytes),
                         iconRole = AppIconRole.PLAY,
                         selected = true,
@@ -608,14 +649,18 @@ fun StashSceneDetailsScreen(
                         onClick = {
                             showCompletedDownloadSheet = false
                             viewModel.playDownloadedScene(activeDownload) {
-                                Toast.makeText(context, "Offline file not found. Re-queueing download...", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.scene_details_offline_missing_toast),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                                 viewModel.retryDownload(activeDownload.id)
                             }
                         }
                     )
                     SettingsDivider(colors = settingsColors)
                     SettingsBottomSheetOptionRow(
-                        title = "Open Downloads",
+                        title = stringResource(R.string.scene_details_open_downloads),
                         iconRole = AppIconRole.DOWNLOAD_LIST,
                         showChevron = true,
                         colors = settingsColors,
@@ -642,9 +687,6 @@ fun StashSceneDetailsScreen(
             )
     }
     val isStashDbOrJavStashScene = !isCurrentSceneSexMex
-    val isPureStashDbOrJavStashScene = isStashDbOrJavStashScene &&
-        !isCatalogueNativeAvatarScene &&
-        manualLinkForScene == null
 
     val allPerformers = remember(currentScene, currentSettings.blockMalePerformers) {
         val list = if (currentScene.allPerformers.isNotEmpty()) {
@@ -655,7 +697,20 @@ fun StashSceneDetailsScreen(
         list
             .filter { it.name.trim().isNotEmpty() }
             .filter { com.example.network.StashDbApiService.isPerformerAllowed(it, currentSettings.blockMalePerformers) }
-            .distinctBy { it.id.ifBlank { it.name.lowercase() } }
+            .distinctBy { it.id.ifBlank { it.name.trim().lowercase(Locale.US) } }
+    }
+
+    val pendingUnfollowPerformer = remember(pendingUnfollowPerformerKey, allPerformers) {
+        val keyVal = pendingUnfollowPerformerKey ?: return@remember null
+        allPerformers.firstOrNull {
+            it.id.ifBlank { it.name.trim().lowercase(Locale.US) } == keyVal
+        }
+    }
+    val selectedSexMexPerformer = remember(selectedSexMexPerformerKey, allPerformers) {
+        val keyVal = selectedSexMexPerformerKey ?: return@remember null
+        allPerformers.firstOrNull {
+            it.id.ifBlank { it.name.trim().lowercase(Locale.US) } == keyVal
+        }
     }
 
     val formattedDuration = remember(currentScene.durationSeconds) {
@@ -745,7 +800,7 @@ fun StashSceneDetailsScreen(
     )
     val useDominantTheme = currentSettings.sceneDetailsDominantColor && dominantPalette.isExtracted
     val applyDominantBackdrop = currentSettings.sceneDetailsDominantColor
-    val stageIsLight = palette.name.equals("light", ignoreCase = true)
+    val stageIsLight = isAppLightTheme()
     // Activate Stage-Style card geometry from Frame 0 whenever Dominant Color + Stage-Style
     // are enabled so cards never shrink/jump from full-bleed after async color extraction completes.
     val useStageCardsStyle = applyDominantBackdrop && stageCardsEnabled
@@ -780,7 +835,7 @@ fun StashSceneDetailsScreen(
             containerColor = Color.Transparent,
             topBar = {
                 AppTophead(
-                    title = "Scene Details",
+                    title = stringResource(R.string.scene_details_title),
                     navIconType = NavIconType.BACK,
                     onNavClick = onBack,
                     showBorder = false,
@@ -796,7 +851,7 @@ fun StashSceneDetailsScreen(
                             ) { iconSize, _ ->
                                 Icon(
                                     imageVector = appIcon(AppIconRole.EDIT),
-                                    contentDescription = "Edit Scene",
+                                    contentDescription = stringResource(R.string.scene_details_edit_scene_cd),
                                     tint = effectiveHeaderTint,
                                     modifier = Modifier.size(iconSize)
                                 )
@@ -809,7 +864,7 @@ fun StashSceneDetailsScreen(
                         ) { iconSize, _ ->
                             Icon(
                                 imageVector = appIcon(AppIconRole.EDIT, isActive = embeddedStreams.hasAnyStream),
-                                contentDescription = "Add Stream Links",
+                                contentDescription = stringResource(R.string.scene_details_add_streams_cd),
                                 tint = effectiveHeaderTint,
                                 modifier = Modifier.size(iconSize)
                             )
@@ -818,6 +873,7 @@ fun StashSceneDetailsScreen(
                         SceneDetailsDownloadActionButton(
                             viewModel = viewModel,
                             currentScene = currentScene,
+                            iconTint = effectiveHeaderTint,
                             onShowCompletedSheet = { showCompletedDownloadSheet = true },
                             onShowQualitySheet = {
                                 showDownloadQualitySheet = true
@@ -831,7 +887,11 @@ fun StashSceneDetailsScreen(
                         ) { iconSize, _ ->
                             Icon(
                                 imageVector = appIcon(AppIconRole.BOOKMARK, isActive = isSaved),
-                                contentDescription = if (isSaved) "Saved" else "Save to Vault",
+                                contentDescription = if (isSaved) {
+                                    stringResource(R.string.scene_details_saved_cd)
+                                } else {
+                                    stringResource(R.string.scene_details_save_cd)
+                                },
                                 tint = effectiveHeaderTint,
                                 modifier = Modifier.size(iconSize)
                             )
@@ -880,13 +940,14 @@ fun StashSceneDetailsScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    val displayTitle = remember(currentScene.isJavStash, currentScene.code, currentScene.title) {
+                    val untitledFallback = stringResource(R.string.scene_details_untitled)
+                    val displayTitle = remember(currentScene.isJavStash, currentScene.code, currentScene.title, untitledFallback) {
                         if (currentScene.isJavStash) {
                             com.example.network.StashDbApiService.extractJavCode(currentScene.code, currentScene.title)
                                 ?.takeIf { it.isNotBlank() }
-                                ?: currentScene.title.ifBlank { "Untitled Scene" }
+                                ?: currentScene.title.ifBlank { untitledFallback }
                         } else {
-                            currentScene.title.ifBlank { "Untitled Scene" }
+                            currentScene.title.ifBlank { untitledFallback }
                         }
                     }
                     Text(
@@ -938,7 +999,7 @@ fun StashSceneDetailsScreen(
                                         modifier = Modifier.testTag("scene_details_prerelease_badge")
                                     ) {
                                         Text(
-                                            text = "Pre-Release",
+                                            text = stringResource(R.string.scene_details_prerelease),
                                             color = accent,
                                             fontSize = 11.5.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -1000,13 +1061,11 @@ fun StashSceneDetailsScreen(
                         isBetaTest = isBetaTest,
                         javstashApiKey = currentSettings.javstashApiKey,
                         stashDbApiKey = currentSettings.stashDbApiKey,
-                        onRequestUnfollowPerformer = { perf -> pendingUnfollowPerformer = perf },
-                        onSelectSexMexPerformer = { perf, displayPerfName, avatarUrl ->
-                            selectedSexMexPerformerForBrowse = SexMexPerformerBrowseTarget(
-                                performer = perf,
-                                displayName = displayPerfName,
-                                avatarUrl = avatarUrl
-                            )
+                        onRequestUnfollowPerformer = { perf ->
+                            pendingUnfollowPerformerKey = perf.id.ifBlank { perf.name.trim().lowercase(Locale.US) }
+                        },
+                        onSelectSexMexPerformer = { perf, _, _ ->
+                            selectedSexMexPerformerKey = perf.id.ifBlank { perf.name.trim().lowercase(Locale.US) }
                         },
                         headingColor = effectiveTextPrimary,
                         nameColor = effectiveTextPrimary
@@ -1026,11 +1085,16 @@ fun StashSceneDetailsScreen(
                                 sharedResolvedPrimaryLogoUrl = url
                             }
                         },
-                        onRequestUnfollowStudio = { name -> pendingUnfollowStudio = name }
+                        onRequestUnfollowStudio = { studioId, studioName, isJavStash ->
+                            pendingUnfollowStudioId = studioId
+                            pendingUnfollowStudioName = studioName
+                            pendingUnfollowStudioIsJav = isJavStash
+                        }
                     )
 
-                    if (isPureStashDbOrJavStashScene && currentScene.tagNames.isNotEmpty()) {
+                    if (currentScene.tagNames.isNotEmpty()) {
                         SceneDetailsTagsSection(
+                            sceneId = currentScene.id,
                             tags = currentScene.tagNames,
                             onTagClick = { tagName ->
                                 viewModel.openHomeCatalogTag(currentScene, tagName)
@@ -1057,7 +1121,7 @@ fun StashSceneDetailsScreen(
                     if (targetStudioUrl != null) {
                         Spacer(modifier = Modifier.height(24.dp))
                         Text(
-                            text = "Links",
+                            text = stringResource(R.string.scene_details_links_heading),
                             color = effectiveTextPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
@@ -1091,11 +1155,25 @@ fun StashSceneDetailsScreen(
                                     }
                                 )
                                 .clickable {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetStudioUrl))
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
+                                    val parsed = runCatching { Uri.parse(targetStudioUrl.trim()) }.getOrNull()
+                                    val scheme = parsed?.scheme?.lowercase(Locale.US)
+                                    if (parsed != null && (scheme == "http" || scheme == "https")) {
+                                        try {
+                                            val intent = Intent(Intent.ACTION_VIEW, parsed)
+                                            context.startActivity(intent)
+                                        } catch (_: Exception) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.scene_details_cannot_open_link),
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.scene_details_cannot_open_link),
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 }
                                 .padding(
@@ -1107,14 +1185,14 @@ fun StashSceneDetailsScreen(
                         ) {
                             Icon(
                                 imageVector = appIcon(AppIconRole.STUDIO),
-                                contentDescription = "Studio Link",
+                                contentDescription = stringResource(R.string.scene_details_studio_link_cd),
                                 tint = effectiveTextPrimary,
                                 modifier = Modifier.size(24.dp)
                             )
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Studio",
+                                    text = stringResource(R.string.scene_details_studio_heading),
                                     color = effectiveTextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -1130,118 +1208,129 @@ fun StashSceneDetailsScreen(
                         }
                     }
 
-                    val navBarHeight = 64.dp
-                    val navBarClearance = navBarHeight + 56.dp
+                    val navBarBottomInset = LocalNavBarBottomInset.current
                     Spacer(
                         modifier = Modifier
                             .navigationBarsPadding()
-                            .height(navBarClearance)
+                            .height(navBarBottomInset)
                     )
                 }
             }
+        }
 
-            selectedSexMexPerformerForBrowse?.let { browseTarget ->
-                SexMexPerformerBrowseBottomSheet(
-                    onDismiss = { selectedSexMexPerformerForBrowse = null },
-                    onBrowseStashDb = {
-                        val chosen = browseTarget.performer
-                        selectedSexMexPerformerForBrowse = null
-                        viewModel.openHomeCatalogActor(currentScene, chosen)
-                    },
-                    onBrowseSexMex = {
-                        val chosen = browseTarget.performer
-                        selectedSexMexPerformerForBrowse = null
-                        viewModel.openSexMexPerformer(chosen)
-                    }
-                )
-            }
+        selectedSexMexPerformer?.let { chosen ->
+            SexMexPerformerBrowseBottomSheet(
+                onDismiss = { selectedSexMexPerformerKey = null },
+                onBrowseStashDb = {
+                    selectedSexMexPerformerKey = null
+                    viewModel.openHomeCatalogActor(currentScene, chosen)
+                },
+                onBrowseSexMex = {
+                    selectedSexMexPerformerKey = null
+                    viewModel.openSexMexPerformer(chosen)
+                }
+            )
+        }
 
-            if (pendingUnfollowPerformer != null) {
-                val perf = pendingUnfollowPerformer!!
-                val cleanName = cleanPerformerName(perf.name).ifBlank { perf.name }
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                val settingsColors = rememberSettingsColors()
-                SettingsModalBottomSheet(
-                    title = "Unfollow",
-                    subtitle = "Are you sure you want to remove $cleanName from saved actors?",
-                    onDismissRequest = { pendingUnfollowPerformer = null },
-                    sheetState = sheetState,
-                    colors = settingsColors,
-                    modifier = Modifier.testTag("unfollow_performer_sheet")
+        pendingUnfollowPerformer?.let { perf ->
+            val cleanName = cleanPerformerName(perf.name).ifBlank { perf.name }
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val settingsColors = rememberSettingsColors()
+            SettingsModalBottomSheet(
+                title = stringResource(R.string.scene_details_unfollow_title),
+                subtitle = stringResource(R.string.scene_details_unfollow_actor_subtitle, cleanName),
+                onDismissRequest = { pendingUnfollowPerformerKey = null },
+                sheetState = sheetState,
+                colors = settingsColors,
+                modifier = Modifier.testTag("unfollow_performer_sheet")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
+                    Button(
+                        onClick = {
+                            viewModel.toggleSaveActor(perf)
+                            pendingUnfollowPerformerKey = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .testTag("confirm_unfollow_performer_button")
                     ) {
-                        Button(
-                            onClick = {
-                                viewModel.toggleSaveActor(perf)
-                                pendingUnfollowPerformer = null
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFF4D6D),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("confirm_unfollow_performer_button")
-                        ) {
-                            Text("Remove / Unfollow", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { pendingUnfollowPerformer = null },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Cancel", color = settingsColors.textPrimary)
-                        }
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Text(stringResource(R.string.scene_details_unfollow_confirm), fontWeight = FontWeight.Bold)
                     }
+                    OutlinedButton(
+                        onClick = { pendingUnfollowPerformerKey = null },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.scene_details_cancel), color = settingsColors.textPrimary)
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
             }
+        }
 
-            if (pendingUnfollowStudio != null) {
-                val studioName = pendingUnfollowStudio!!
-                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-                val settingsColors = rememberSettingsColors()
-                SettingsModalBottomSheet(
-                    title = "Unfollow",
-                    subtitle = "Are you sure you want to remove $studioName from saved studios?",
-                    onDismissRequest = { pendingUnfollowStudio = null },
-                    sheetState = sheetState,
-                    colors = settingsColors,
-                    modifier = Modifier.testTag("unfollow_studio_sheet")
+        pendingUnfollowStudioName?.let { studioName ->
+            val studioIdToUnfollow = pendingUnfollowStudioId
+            val isJavToUnfollow = pendingUnfollowStudioIsJav
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val settingsColors = rememberSettingsColors()
+            SettingsModalBottomSheet(
+                title = stringResource(R.string.scene_details_unfollow_title),
+                subtitle = stringResource(R.string.scene_details_unfollow_studio_subtitle, studioName),
+                onDismissRequest = {
+                    pendingUnfollowStudioName = null
+                    pendingUnfollowStudioId = null
+                    pendingUnfollowStudioIsJav = false
+                },
+                sheetState = sheetState,
+                colors = settingsColors,
+                modifier = Modifier.testTag("unfollow_studio_sheet")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
+                    Button(
+                        onClick = {
+                            viewModel.toggleSaveStudio(
+                                studioId = studioIdToUnfollow,
+                                studioName = studioName,
+                                isJavStash = isJavToUnfollow
+                            )
+                            pendingUnfollowStudioName = null
+                            pendingUnfollowStudioId = null
+                            pendingUnfollowStudioIsJav = false
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .testTag("confirm_unfollow_studio_button")
                     ) {
-                        Button(
-                            onClick = {
-                                viewModel.toggleSaveStudio(studioId = null, studioName = studioName)
-                                pendingUnfollowStudio = null
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFFFF4D6D),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("confirm_unfollow_studio_button")
-                        ) {
-                            Text("Remove / Unfollow", fontWeight = FontWeight.Bold)
-                        }
-                        OutlinedButton(
-                            onClick = { pendingUnfollowStudio = null },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Cancel", color = settingsColors.textPrimary)
-                        }
-                        Spacer(modifier = Modifier.height(24.dp))
+                        Text(stringResource(R.string.scene_details_unfollow_confirm), fontWeight = FontWeight.Bold)
                     }
+                    OutlinedButton(
+                        onClick = {
+                            pendingUnfollowStudioName = null
+                            pendingUnfollowStudioId = null
+                            pendingUnfollowStudioIsJav = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.scene_details_cancel), color = settingsColors.textPrimary)
+                    }
+                    Spacer(modifier = Modifier.height(24.dp))
                 }
             }
         }
@@ -1288,6 +1377,7 @@ fun StashSceneDetailsScreen(
 private fun SceneDetailsDownloadActionButton(
     viewModel: MainViewModel,
     currentScene: StashScene,
+    iconTint: Color,
     onShowCompletedSheet: () -> Unit,
     onShowQualitySheet: () -> Unit
 ) {
@@ -1301,9 +1391,10 @@ private fun SceneDetailsDownloadActionButton(
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = viewModel.downloadsBySceneId.value[currentScene.id])
 
-    val isDownloadActive = sceneDownload != null &&
-        com.example.data.local.entity.DownloadStatus.isPendingOrActive(sceneDownload!!.status)
-    val isDownloadCompleted = sceneDownload?.status == com.example.data.local.entity.DownloadStatus.COMPLETED
+    val download = sceneDownload
+    val isDownloadActive = download != null &&
+        com.example.data.local.entity.DownloadStatus.isPendingOrActive(download.status)
+    val isDownloadCompleted = download?.status == com.example.data.local.entity.DownloadStatus.COMPLETED
 
     com.example.ui.components.HeaderActionIconButton(
         onClick = {
@@ -1320,8 +1411,8 @@ private fun SceneDetailsDownloadActionButton(
             modifier = Modifier.size(if (showCircles) 28.dp else 32.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (sceneDownload?.status == com.example.data.local.entity.DownloadStatus.DOWNLOADING) {
-                val frac = (sceneDownload!!.progressPercent / 100f).coerceIn(0f, 1f)
+            if (download != null && download.status == com.example.data.local.entity.DownloadStatus.DOWNLOADING) {
+                val frac = (download.progressPercent / 100f).coerceIn(0f, 1f)
                 CircularProgressIndicator(
                     progress = { frac },
                     modifier = Modifier.size(if (showCircles) 24.dp else 28.dp),
@@ -1330,7 +1421,7 @@ private fun SceneDetailsDownloadActionButton(
                     strokeWidth = 2.4.dp
                 )
                 Text(
-                    text = "${sceneDownload!!.progressPercent}",
+                    text = "${download.progressPercent}",
                     color = accent,
                     fontSize = 8.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -1345,7 +1436,7 @@ private fun SceneDetailsDownloadActionButton(
                 )
                 Icon(
                     imageVector = appIcon(AppIconRole.DOWNLOAD, isActive = true),
-                    contentDescription = "Download Queued",
+                    contentDescription = stringResource(R.string.scene_details_download_queued_cd),
                     tint = accent,
                     modifier = Modifier.size(if (showCircles) 12.dp else 14.dp)
                 )
@@ -1356,20 +1447,18 @@ private fun SceneDetailsDownloadActionButton(
                     } else {
                         appIcon(AppIconRole.DOWNLOAD)
                     },
-                    contentDescription = if (isDownloadCompleted) "Downloaded Offline" else "Download Scene",
-                    tint = if (isDownloadCompleted) accent else palette.textPrimary,
+                    contentDescription = if (isDownloadCompleted) {
+                        stringResource(R.string.scene_details_downloaded_offline_cd)
+                    } else {
+                        stringResource(R.string.scene_details_download_scene_cd)
+                    },
+                    tint = if (isDownloadCompleted) accent else iconTint,
                     modifier = Modifier.size(iconSize)
                 )
             }
         }
     }
 }
-
-private data class SexMexPerformerBrowseTarget(
-    val performer: StashPerformer,
-    val displayName: String,
-    val avatarUrl: String
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1379,14 +1468,15 @@ private fun SexMexPerformerBrowseBottomSheet(
     onBrowseSexMex: () -> Unit
 ) {
     val accent = LocalAccentColor.current
+    val palette = LocalVaultPalette.current
     val settingsColors = rememberSettingsColors()
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val circleBg = if (settingsColors.isLight) Color(0xFF1F222A) else Color(0xFF1A1C22)
+    val circleBg = if (settingsColors.isLight) settingsColors.buttonContainer else palette.cardBg
 
     SettingsModalBottomSheet(
-        title = "Browse Performer",
-        subtitle = "Choose a source catalog",
+        title = stringResource(R.string.scene_details_browse_performer_title),
+        subtitle = stringResource(R.string.scene_details_browse_performer_subtitle),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         colors = settingsColors,
@@ -1394,7 +1484,7 @@ private fun SexMexPerformerBrowseBottomSheet(
     ) {
         GroupedCard(colors = settingsColors) {
             SettingsBottomSheetOptionRow(
-                title = "Browse on StashDB",
+                title = stringResource(R.string.scene_details_browse_stashdb),
                 showChevron = true,
                 colors = settingsColors,
                 leadingContent = {
@@ -1407,7 +1497,7 @@ private fun SexMexPerformerBrowseBottomSheet(
                     ) {
                         Icon(
                             imageVector = appIcon(AppIconRole.STORAGE),
-                            contentDescription = "StashDB",
+                            contentDescription = stringResource(R.string.scene_details_source_stashdb),
                             tint = accent,
                             modifier = Modifier.size(20.dp)
                         )
@@ -1420,7 +1510,7 @@ private fun SexMexPerformerBrowseBottomSheet(
             SettingsDivider(colors = settingsColors)
 
             SettingsBottomSheetOptionRow(
-                title = "Browse on SexMex",
+                title = stringResource(R.string.scene_details_browse_sexmex),
                 showChevron = true,
                 colors = settingsColors,
                 leadingContent = {
@@ -1441,7 +1531,7 @@ private fun SexMexPerformerBrowseBottomSheet(
                     ) {
                         AsyncImage(
                             model = sexMexLogoReq,
-                            contentDescription = "SexMex",
+                            contentDescription = stringResource(R.string.scene_details_source_sexmex),
                             placeholder = painterResource(id = R.drawable.ic_sexmex),
                             error = painterResource(id = R.drawable.ic_sexmex),
                             contentScale = ContentScale.Fit,
@@ -1460,8 +1550,8 @@ private fun SexMexPerformerBrowseBottomSheet(
 
 /**
  * Merges incoming scene metadata without discarding previously enriched fields (details, director,
- * parentStudioName, studioUrl, studioLogo, fallbackCoverUrl, code, performers, or sceneUrls)
- * for the same scene ID.
+ * parentStudioName, studioUrl, studioLogo, coverUrl, fallbackCoverUrl, previewVideoUrl, rawTitle,
+ * code, performers, or sceneUrls) for the same scene ID.
  */
 internal fun sanitizeDetailsScene(scene: StashScene): StashScene {
     val sexMexClean = com.example.network.SexMexScraper.sanitizeSexMexScenePerformers(scene)
@@ -1482,12 +1572,37 @@ internal fun mergeEnrichedSceneMetadata(existing: StashScene, incoming: StashSce
     val cleanExisting = sanitizeDetailsScene(existing)
     if (cleanExisting.id != cleanIncoming.id) return cleanIncoming
     if (cleanExisting == cleanIncoming) return cleanExisting
+
+    val incomingDetails = cleanIncoming.details?.trim().orEmpty()
+    val existingDetails = cleanExisting.details?.trim().orEmpty()
+    val bestDetails = when {
+        incomingDetails.isBlank() -> cleanExisting.details
+        existingDetails.isBlank() -> cleanIncoming.details
+        incomingDetails.length >= existingDetails.length -> cleanIncoming.details
+        else -> cleanExisting.details
+    }
+
+    val incomingCover = cleanIncoming.coverUrl?.trim()?.takeIf { it.isNotBlank() }
+    val existingCover = cleanExisting.coverUrl?.trim()?.takeIf { it.isNotBlank() }
+    val existingWasUpgraded = !cleanExisting.fallbackCoverUrl.isNullOrBlank() &&
+        existingCover != null &&
+        incomingCover != null &&
+        incomingCover.equals(cleanExisting.fallbackCoverUrl?.trim(), ignoreCase = true)
+    val bestCover = if (existingWasUpgraded) existingCover else (incomingCover ?: existingCover)
+    val bestFallbackCover = if (existingWasUpgraded) {
+        cleanExisting.fallbackCoverUrl
+    } else {
+        cleanIncoming.fallbackCoverUrl?.takeIf { it.isNotBlank() } ?: cleanExisting.fallbackCoverUrl
+    }
+
     val merged = cleanIncoming.copy(
         title = cleanIncoming.title.takeIf { it.isNotBlank() } ?: cleanExisting.title,
-        details = cleanIncoming.details?.takeIf { it.isNotBlank() } ?: cleanExisting.details,
+        rawTitle = cleanIncoming.rawTitle?.takeIf { it.isNotBlank() } ?: cleanExisting.rawTitle,
+        details = bestDetails,
         date = cleanIncoming.date?.takeIf { it.isNotBlank() } ?: cleanExisting.date,
-        coverUrl = cleanIncoming.coverUrl?.takeIf { it.isNotBlank() } ?: cleanExisting.coverUrl,
-        fallbackCoverUrl = cleanIncoming.fallbackCoverUrl?.takeIf { it.isNotBlank() } ?: cleanExisting.fallbackCoverUrl,
+        coverUrl = bestCover,
+        fallbackCoverUrl = bestFallbackCover,
+        previewVideoUrl = cleanIncoming.previewVideoUrl?.takeIf { it.isNotBlank() } ?: cleanExisting.previewVideoUrl,
         studioId = cleanIncoming.studioId?.takeIf { it.isNotBlank() } ?: cleanExisting.studioId,
         studioName = cleanIncoming.studioName?.takeIf { it.isNotBlank() } ?: cleanExisting.studioName,
         studioLogo = cleanIncoming.studioLogo?.takeIf { it.isNotBlank() } ?: cleanExisting.studioLogo,

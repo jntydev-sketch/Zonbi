@@ -30,8 +30,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -40,10 +43,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.local.entity.ActorEntity
 import com.example.data.util.SceneReleasePolicy
 import com.example.data.local.entity.StudioEntity
@@ -98,7 +102,6 @@ import com.example.ui.util.HomeSkeletonBlueprint
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 private val DefaultCompactCardWidth = 224.dp
 private val SANITIZE_KEY_REGEX = Regex("[^a-z0-9._-]+")
@@ -207,6 +210,31 @@ fun HomeScreen(
         parseCustomCatalogNames(currentSettings.customCatalogNamesJson)
     }
     val hideHomeSortLabels = currentSettings.hideHomeCatalogSortLabels
+    val pendingRemovingCatalogIds by viewModel.pendingRemovingCatalogIds.collectAsStateWithLifecycle()
+
+    val sortLabelOldest = stringResource(R.string.home_sort_oldest)
+    val sortLabelTrending = stringResource(R.string.home_sort_trending)
+    val sortLabelPopular = stringResource(R.string.home_sort_popular)
+    val sortLabelTitle = stringResource(R.string.home_sort_title)
+    val sortLabelDuration = stringResource(R.string.home_sort_duration)
+    val sortLabelLatest = stringResource(R.string.home_sort_latest)
+    val sortLabels = remember(
+        sortLabelOldest,
+        sortLabelTrending,
+        sortLabelPopular,
+        sortLabelTitle,
+        sortLabelDuration,
+        sortLabelLatest
+    ) {
+        HomeSortLabels(
+            oldest = sortLabelOldest,
+            trending = sortLabelTrending,
+            popular = sortLabelPopular,
+            title = sortLabelTitle,
+            duration = sortLabelDuration,
+            latest = sortLabelLatest
+        )
+    }
 
     val activeCatalogIds = remember(
         currentSettings.catalogOrder,
@@ -248,7 +276,7 @@ fun HomeScreen(
             val anchoredFromBlueprint = !hasStartedInitialSavedCatalogsSync && blueprintById.containsKey(id)
             if (!disabledSet.contains(id) &&
                 (savedActorCatalogs[actor.name].orEmpty().isNotEmpty() ||
-                    loadingCatalogIds.contains(actor.name) ||
+                    loadingCatalogIds.contains(id) ||
                     savedCatalogErrors.containsKey(id) ||
                     anchoredFromBlueprint)
             ) {
@@ -260,7 +288,7 @@ fun HomeScreen(
             val anchoredFromBlueprint = !hasStartedInitialSavedCatalogsSync && blueprintById.containsKey(id)
             if (!disabledSet.contains(id) &&
                 (savedStudioCatalogs[studio.name].orEmpty().isNotEmpty() ||
-                    loadingCatalogIds.contains(studio.name) ||
+                    loadingCatalogIds.contains(id) ||
                     savedCatalogErrors.containsKey(id) ||
                     anchoredFromBlueprint)
             ) {
@@ -294,24 +322,25 @@ fun HomeScreen(
         savedActorCatalogs,
         savedStudioCatalogs,
         customCatalogNames,
-        hideHomeSortLabels
+        hideHomeSortLabels,
+        sortLabels
     ) {
         if (!isHomeCatalogMetadataHydrated || activeCatalogIds.isEmpty()) return@LaunchedEffect
         val computedSlots = activeCatalogIds.mapNotNull { catalogId ->
             when {
                 catalogId == "STASHDB_TRENDING" -> {
                     val base = resolveCatalogDisplayName(catalogId, "StashDB", customCatalogNames)
-                    val header = if (hideHomeSortLabels) base else "$base - Trending"
+                    val header = if (hideHomeSortLabels) base else "$base - ${sortLabels.trending}"
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
                 }
                 catalogId == "JAVSTASH_TRENDING" -> {
                     val base = resolveCatalogDisplayName(catalogId, "JAVStash", customCatalogNames)
-                    val header = if (hideHomeSortLabels) base else "$base - Trending"
+                    val header = if (hideHomeSortLabels) base else "$base - ${sortLabels.trending}"
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = true)
                 }
                 catalogId == "SEXMEX_LATEST" -> {
                     val base = resolveCatalogDisplayName(catalogId, "SexMex", customCatalogNames)
-                    val header = if (hideHomeSortLabels) base else "$base - Latest"
+                    val header = if (hideHomeSortLabels) base else "$base - ${sortLabels.latest}"
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
                 }
                 catalogId.startsWith("ACTOR:") -> {
@@ -324,7 +353,7 @@ fun HomeScreen(
                         actor.name
                     }
                     val base = resolveCatalogDisplayName(catalogId, displayName, customCatalogNames)
-                    val sortLabel = if (isSexMexActor) "SexMex" else viewModel.getActorSortModeForHome(actor).toHeaderSortLabel()
+                    val sortLabel = if (isSexMexActor) "SexMex" else viewModel.getActorSortModeForHome(actor).toHeaderSortLabel(sortLabels)
                     val header = if (hideHomeSortLabels) base else "$base - $sortLabel"
                     val isJav = HomeSkeletonBlueprint.resolveIsJavRatio(
                         catalogId = catalogId,
@@ -339,7 +368,7 @@ fun HomeScreen(
                     val studioName = catalogId.removePrefix("STUDIO:")
                     val studio = studiosByName[studioName] ?: return@mapNotNull null
                     val base = resolveCatalogDisplayName(catalogId, studio.name, customCatalogNames)
-                    val sortLabel = viewModel.getStudioSortModeForHome(studio).toHeaderSortLabel()
+                    val sortLabel = viewModel.getStudioSortModeForHome(studio).toHeaderSortLabel(sortLabels)
                     val header = if (hideHomeSortLabels) base else "$base - $sortLabel"
                     val isJav = HomeSkeletonBlueprint.resolveIsJavRatio(
                         catalogId = catalogId,
@@ -352,13 +381,13 @@ fun HomeScreen(
                 catalogId.startsWith(PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX) -> {
                     val phCat = customPornhubById[catalogId] ?: return@mapNotNull null
                     val base = resolveCatalogDisplayName(catalogId, phCat.modelName, customCatalogNames)
-                    val header = if (hideHomeSortLabels) base else "$base • Latest"
+                    val header = if (hideHomeSortLabels) base else "$base • ${sortLabels.latest}"
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
                 }
                 catalogId.startsWith(XhamsterCatalogScraper.CUSTOM_CATALOGUE_ID_PREFIX) -> {
                     val xhCat = customXhamsterById[catalogId] ?: return@mapNotNull null
                     val base = resolveCatalogDisplayName(catalogId, xhCat.modelName, customCatalogNames)
-                    val header = if (hideHomeSortLabels) base else "$base • Latest"
+                    val header = if (hideHomeSortLabels) base else "$base • ${sortLabels.latest}"
                     HomeSkeletonBlueprint.createSlot(catalogId, header, isJavRatio = false)
                 }
                 else -> null
@@ -508,7 +537,7 @@ fun HomeScreen(
         scrollKey = verticalScrollKey,
         viewModel = viewModel,
         itemCount = activeCatalogIds.size + if (isHeroActive) 1 else 0,
-        isLoading = !isHomeCatalogMetadataHydrated || (activeCatalogIds.isEmpty() && !isHeroActive),
+        isLoading = !isHomeCatalogMetadataHydrated,
         isSearchActive = false
     )
 
@@ -545,14 +574,41 @@ fun HomeScreen(
                 DefaultCompactCardWidth
             }
 
+            val anyActiveEmptyCatalogLoading = remember(
+                activeCatalogIds,
+                loadingCatalogIds,
+                savedActorCatalogs,
+                savedStudioCatalogs,
+                customPornhubCatalogScenes,
+                customXhamsterCatalogScenes
+            ) {
+                activeCatalogIds.any { catalogId ->
+                    if (!loadingCatalogIds.contains(catalogId)) {
+                        false
+                    } else {
+                        when {
+                            catalogId.startsWith("ACTOR:") ->
+                                savedActorCatalogs[catalogId.removePrefix("ACTOR:")].orEmpty().isEmpty()
+                            catalogId.startsWith("STUDIO:") ->
+                                savedStudioCatalogs[catalogId.removePrefix("STUDIO:")].orEmpty().isEmpty()
+                            catalogId.startsWith(PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX) ->
+                                customPornhubCatalogScenes[catalogId].orEmpty().isEmpty()
+                            catalogId.startsWith(XhamsterCatalogScraper.CUSTOM_CATALOGUE_ID_PREFIX) ->
+                                customXhamsterCatalogScenes[catalogId].orEmpty().isEmpty()
+                            else -> false
+                        }
+                    }
+                }
+            }
+
             // Drive draw-phase shimmer ONLY while visible Home skeletons are actually animating
-            val isAnyHomeSkeletonVisible = !isSearchMode && (
+            val isAnyHomeSkeletonVisible = isHomeScreenActive && !isSearchMode && (
                 !isHomeCatalogMetadataHydrated ||
                     (isHeroActive && isHeroLoading && heroSlides.isEmpty()) ||
-                    (isStashLoading && stashScenes.isEmpty()) ||
-                    (isJavStashLoading && javStashScenes.isEmpty()) ||
-                    (isSexMexLoading && sexMexScenes.isEmpty()) ||
-                    loadingCatalogIds.isNotEmpty() ||
+                    (isStashLoading && stashScenes.isEmpty() && activeCatalogIds.contains("STASHDB_TRENDING")) ||
+                    (isJavStashLoading && javStashScenes.isEmpty() && activeCatalogIds.contains("JAVSTASH_TRENDING")) ||
+                    (isSexMexLoading && sexMexScenes.isEmpty() && activeCatalogIds.contains("SEXMEX_LATEST")) ||
+                    anyActiveEmptyCatalogLoading ||
                     isStashLoadingMore ||
                     isJavStashLoadingMore ||
                     isSexMexLoadingMore
@@ -562,19 +618,9 @@ fun HomeScreen(
                 { wavePhaseState.value }
             }
 
-            val homeRemoveScope = rememberCoroutineScope()
-            val removingCatalogIds = remember { mutableStateMapOf<String, Boolean>() }
-            val requestAnimatedRemoveCatalog: (String) -> Unit = remember(viewModel, homeRemoveScope) {
+            val requestAnimatedRemoveCatalog: (String) -> Unit = remember(viewModel) {
                 { targetCatalogId ->
-                    if (targetCatalogId.isNotBlank() && removingCatalogIds[targetCatalogId] != true) {
-                        removingCatalogIds[targetCatalogId] = true
-                        homeRemoveScope.launch {
-                            delay(400L)
-                            viewModel.deleteManagedCatalogue(targetCatalogId)
-                            delay(180L)
-                            removingCatalogIds.remove(targetCatalogId)
-                        }
-                    }
+                    viewModel.scheduleDeleteManagedCatalogue(targetCatalogId)
                 }
             }
 
@@ -587,7 +633,7 @@ fun HomeScreen(
                     .fillMaxSize()
                     .testTag("home_catalog_list"),
                 contentPadding = PaddingValues(top = homeTopContentPadding, bottom = navBottomInset),
-                verticalArrangement = Arrangement.spacedBy(if (isHomeCatalogMetadataHydrated) 0.dp else 24.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 if (!isHomeCatalogMetadataHydrated) {
                     if (isHeroActive) {
@@ -596,7 +642,10 @@ fun HomeScreen(
                             contentType = "home_hero_mode_skeleton"
                         ) {
                             HomeHeroSkeleton(
-                                phaseProvider = phaseProvider
+                                phaseProvider = phaseProvider,
+                                modifier = Modifier.padding(
+                                    bottom = if (homeSkeletonBlueprint.isNotEmpty()) 16.dp else 0.dp
+                                )
                             )
                         }
                     }
@@ -609,7 +658,10 @@ fun HomeScreen(
                             slot = slot,
                             rowIndex = rowIndex,
                             phaseProvider = phaseProvider,
-                            cardWidth = adaptiveCardWidth
+                            cardWidth = adaptiveCardWidth,
+                            modifier = Modifier.padding(
+                                bottom = if (rowIndex < homeSkeletonBlueprint.lastIndex) 24.dp else 0.dp
+                            )
                         )
                     }
                 } else {
@@ -639,6 +691,16 @@ fun HomeScreen(
                             }
                         }
                     }
+                    if (!isHeroActive && activeCatalogIds.isEmpty()) {
+                        item(
+                            key = "home_empty_catalogs_state",
+                            contentType = "home_empty_catalogs_state"
+                        ) {
+                            HomeEmptyCatalogsState(
+                                onOpenSettings = { viewModel.navigateTo(ScreenState.Settings) }
+                            )
+                        }
+                    }
                     itemsIndexed(
                         items = activeCatalogIds,
                         key = { _, id -> id },
@@ -650,6 +712,7 @@ fun HomeScreen(
                             blueprintIsJav = blueprintIsJav,
                             customCatalogNames = customCatalogNames,
                             hideHomeSortLabels = hideHomeSortLabels,
+                            sortLabels = sortLabels,
                             stashScenes = stashScenes,
                             isStashLoading = isStashLoading,
                             isStashLoadingMore = isStashLoadingMore,
@@ -682,9 +745,9 @@ fun HomeScreen(
                         )
 
                         if (rowModel != null) {
-                            val isRemovingCatalog = removingCatalogIds[catalogId] == true
+                            val isRemovingCatalog = catalogId in pendingRemovingCatalogIds
                             val hasActiveAfter = (rowIndex + 1 until activeCatalogIds.size).any { idx ->
-                                removingCatalogIds[activeCatalogIds[idx]] != true
+                                activeCatalogIds[idx] !in pendingRemovingCatalogIds
                             }
                             AnimatedVisibility(
                                 visible = !isRemovingCatalog,
@@ -774,13 +837,15 @@ private fun HomeTopBar(viewModel: MainViewModel) {
     val activeDownloadsCount by viewModel.activeDownloadsCount.collectAsStateWithLifecycle()
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
 
+    val downloadsBadgeContentColor = if (accent.luminance() > 0.55f) Color.Black else Color.White
+
     AppTophead(
-        title = "Home",
+        title = stringResource(R.string.home_title),
         searchQuery = searchQuery,
         onSearchQueryChange = { viewModel.searchQuery.value = it },
         isSearchExpanded = isSearchExpanded,
         onSearchExpandedChange = { viewModel.setHomeSearchExpanded(it) },
-        searchPlaceholder = "Search for performer or scene...",
+        searchPlaceholder = stringResource(R.string.home_search_placeholder),
         searchTestTag = "search_scenes_input",
         onSearchSubmit = {
             val q = searchQuery.trim()
@@ -797,39 +862,21 @@ private fun HomeTopBar(viewModel: MainViewModel) {
                 modifier = Modifier.testTag("home_notifications_button"),
                 overlay = if (unreadNotificationsCount > 0) {
                     { showCircles ->
-                        val badgeText = if (unreadNotificationsCount > 99) "99+" else unreadNotificationsCount.toString()
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(
-                                    x = if (showCircles) (-3).dp else (-7).dp,
-                                    y = if (showCircles) 4.dp else 7.dp
-                                )
-                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFFEF4444))
-                                .border(1.5.dp, palette.surface, RoundedCornerShape(50))
-                                .padding(horizontal = if (unreadNotificationsCount > 9) 3.5.dp else 2.dp)
-                                .testTag("home_notifications_badge"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = badgeText,
-                                color = Color.White,
-                                fontSize = if (unreadNotificationsCount > 9) 8.5.sp else 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                lineHeight = 10.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1,
-                                modifier = Modifier.testTag("home_notifications_badge_count")
-                            )
-                        }
+                        HomeHeaderBadge(
+                            count = unreadNotificationsCount,
+                            showCircles = showCircles,
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                            borderColor = palette.surface,
+                            badgeTestTag = "home_notifications_badge",
+                            countTestTag = "home_notifications_badge_count"
+                        )
                     }
                 } else null
             ) { iconSize, _ ->
                 Icon(
                     imageVector = appIcon(AppIconRole.NOTIFICATION),
-                    contentDescription = "Notifications",
+                    contentDescription = stringResource(R.string.home_cd_notifications),
                     tint = palette.textPrimary,
                     modifier = Modifier.size(iconSize)
                 )
@@ -841,32 +888,14 @@ private fun HomeTopBar(viewModel: MainViewModel) {
                 modifier = Modifier.testTag("home_downloads_button"),
                 overlay = if (activeDownloadsCount > 0) {
                     { showCircles ->
-                        val dlBadgeText = if (activeDownloadsCount > 99) "99+" else activeDownloadsCount.toString()
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(
-                                    x = if (showCircles) (-3).dp else (-7).dp,
-                                    y = if (showCircles) 4.dp else 7.dp
-                                )
-                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(accent)
-                                .border(1.5.dp, palette.surface, RoundedCornerShape(50))
-                                .padding(horizontal = if (activeDownloadsCount > 9) 3.5.dp else 2.dp)
-                                .testTag("home_downloads_badge"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = dlBadgeText,
-                                color = Color.White,
-                                fontSize = if (activeDownloadsCount > 9) 8.5.sp else 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                lineHeight = 10.sp,
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
-                        }
+                        HomeHeaderBadge(
+                            count = activeDownloadsCount,
+                            showCircles = showCircles,
+                            containerColor = accent,
+                            contentColor = downloadsBadgeContentColor,
+                            borderColor = palette.surface,
+                            badgeTestTag = "home_downloads_badge"
+                        )
                     }
                 } else null
             ) { iconSize, _ ->
@@ -875,7 +904,7 @@ private fun HomeTopBar(viewModel: MainViewModel) {
                         AppIconRole.DOWNLOAD,
                         isActive = activeDownloadsCount > 0
                     ),
-                    contentDescription = "Downloads",
+                    contentDescription = stringResource(R.string.home_cd_downloads),
                     tint = if (activeDownloadsCount > 0) accent else palette.textPrimary,
                     modifier = Modifier.size(iconSize)
                 )
@@ -888,7 +917,7 @@ private fun HomeTopBar(viewModel: MainViewModel) {
             ) { iconSize, _ ->
                 Icon(
                     imageVector = appIcon(AppIconRole.HISTORY),
-                    contentDescription = "Watch History",
+                    contentDescription = stringResource(R.string.home_cd_watch_history),
                     tint = palette.textPrimary,
                     modifier = Modifier.size(iconSize)
                 )
@@ -901,7 +930,7 @@ private fun HomeTopBar(viewModel: MainViewModel) {
             ) { iconSize, _ ->
                 Icon(
                     imageVector = appIcon(AppIconRole.BOOKMARK),
-                    contentDescription = "Saved Scenes",
+                    contentDescription = stringResource(R.string.home_cd_saved_scenes),
                     tint = palette.textPrimary,
                     modifier = Modifier.size(iconSize)
                 )
@@ -916,12 +945,94 @@ private fun HomeTopBar(viewModel: MainViewModel) {
                         viewModel.setHomeSearchExpanded(true)
                     }
                 },
-                contentDescription = "Search",
+                contentDescription = stringResource(R.string.home_cd_search),
                 iconSize = 21.5.dp,
                 testTag = "search_action_button"
             )
         }
     )
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.HomeHeaderBadge(
+    count: Int,
+    showCircles: Boolean,
+    containerColor: Color,
+    contentColor: Color,
+    borderColor: Color,
+    badgeTestTag: String,
+    countTestTag: String? = null
+) {
+    val badgeText = if (count > 99) "99+" else count.toString()
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(
+                x = if (showCircles) (-3).dp else (-7).dp,
+                y = if (showCircles) 4.dp else 7.dp
+            )
+            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+            .clip(RoundedCornerShape(50))
+            .background(containerColor)
+            .border(1.5.dp, borderColor, RoundedCornerShape(50))
+            .padding(horizontal = if (count > 9) 4.dp else 2.5.dp, vertical = 1.dp)
+            .testTag(badgeTestTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = badgeText,
+            color = contentColor,
+            fontSize = if (count > 9) 8.5.sp else 9.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            modifier = if (countTestTag != null) Modifier.testTag(countTestTag) else Modifier
+        )
+    }
+}
+
+@Composable
+private fun HomeEmptyCatalogsState(
+    onOpenSettings: () -> Unit
+) {
+    val palette = LocalVaultPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 32.dp, vertical = 72.dp)
+            .testTag("home_empty_catalogs_state"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = appIcon(AppIconRole.VIDEO_LIBRARY),
+            contentDescription = null,
+            tint = palette.textMuted,
+            modifier = Modifier.size(48.dp)
+        )
+        Text(
+            text = stringResource(R.string.home_empty_catalogs_title),
+            color = palette.textPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = stringResource(R.string.home_empty_catalogs_subtitle),
+            color = palette.textSecondary,
+            fontSize = 13.5.sp,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Button(
+            onClick = onOpenSettings,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("home_empty_open_settings_button")
+        ) {
+            Text(text = stringResource(R.string.home_empty_catalogs_action))
+        }
+    }
 }
 
 @Composable
@@ -943,13 +1054,23 @@ private fun HomeSearchOverlayHost(
     )
 }
 
-private fun StashSceneSortMode.toHeaderSortLabel(): String = when (this) {
-    StashSceneSortMode.RELEASE_DATE_ASC -> "Oldest"
-    StashSceneSortMode.TRENDING -> "Trending"
-    StashSceneSortMode.POPULARITY -> "Popular"
-    StashSceneSortMode.TITLE -> "Title"
-    StashSceneSortMode.DURATION -> "Duration"
-    else -> "Latest"
+@Immutable
+private data class HomeSortLabels(
+    val oldest: String,
+    val trending: String,
+    val popular: String,
+    val title: String,
+    val duration: String,
+    val latest: String
+)
+
+private fun StashSceneSortMode.toHeaderSortLabel(labels: HomeSortLabels): String = when (this) {
+    StashSceneSortMode.RELEASE_DATE_ASC -> labels.oldest
+    StashSceneSortMode.TRENDING -> labels.trending
+    StashSceneSortMode.POPULARITY -> labels.popular
+    StashSceneSortMode.TITLE -> labels.title
+    StashSceneSortMode.DURATION -> labels.duration
+    else -> labels.latest
 }
 
 private fun buildHomeCatalogRowModel(
@@ -957,6 +1078,7 @@ private fun buildHomeCatalogRowModel(
     blueprintIsJav: Boolean?,
     customCatalogNames: Map<String, String>,
     hideHomeSortLabels: Boolean,
+    sortLabels: HomeSortLabels,
     stashScenes: List<StashScene>,
     isStashLoading: Boolean,
     isStashLoadingMore: Boolean,
@@ -990,7 +1112,7 @@ private fun buildHomeCatalogRowModel(
     catalogId == "STASHDB_TRENDING" -> HomeCatalogRowUiModel(
         catalogId = catalogId,
         title = resolveCatalogDisplayName(catalogId, "StashDB", customCatalogNames),
-        subtitle = if (hideHomeSortLabels) "" else "Trending",
+        subtitle = if (hideHomeSortLabels) "" else sortLabels.trending,
         sectionTag = "home_section_stashdb",
         rowScrollKey = "home_row_home_section_stashdb",
         isJavStash = false,
@@ -1008,7 +1130,7 @@ private fun buildHomeCatalogRowModel(
     catalogId == "JAVSTASH_TRENDING" -> HomeCatalogRowUiModel(
         catalogId = catalogId,
         title = resolveCatalogDisplayName(catalogId, "JAVStash", customCatalogNames),
-        subtitle = if (hideHomeSortLabels) "" else "Trending",
+        subtitle = if (hideHomeSortLabels) "" else sortLabels.trending,
         sectionTag = "home_section_javstash",
         rowScrollKey = "home_row_home_section_javstash",
         isJavStash = true,
@@ -1026,7 +1148,7 @@ private fun buildHomeCatalogRowModel(
     catalogId == "SEXMEX_LATEST" -> HomeCatalogRowUiModel(
         catalogId = catalogId,
         title = resolveCatalogDisplayName(catalogId, "SexMex", customCatalogNames),
-        subtitle = if (hideHomeSortLabels) "" else "Latest",
+        subtitle = if (hideHomeSortLabels) "" else sortLabels.latest,
         sectionTag = "home_section_sexmex",
         rowScrollKey = "home_row_home_section_sexmex",
         isJavStash = false,
@@ -1054,7 +1176,7 @@ private fun buildHomeCatalogRowModel(
         val actorSortLabel = if (isSexMexActor) {
             "SexMex"
         } else {
-            viewModel.getActorSortModeForHome(actor).toHeaderSortLabel()
+            viewModel.getActorSortModeForHome(actor).toHeaderSortLabel(sortLabels)
         }
         val isJav = HomeSkeletonBlueprint.resolveIsJavRatio(
             catalogId = catalogId,
@@ -1071,7 +1193,7 @@ private fun buildHomeCatalogRowModel(
             rowScrollKey = "home_row_${sanitizeHomeKeySegment(catalogId)}",
             isJavStash = isJav,
             scenes = actorScenes,
-            isLoading = loadingCatalogIds.contains(actor.name) || (anchoredPending && actorScenes.isEmpty()),
+            isLoading = loadingCatalogIds.contains(catalogId) || (anchoredPending && actorScenes.isEmpty()),
             isLoadingMore = false,
             canLoadMore = false,
             errorMessage = savedCatalogErrors[catalogId],
@@ -1126,12 +1248,12 @@ private fun buildHomeCatalogRowModel(
         HomeCatalogRowUiModel(
             catalogId = catalogId,
             title = resolveCatalogDisplayName(catalogId, studio.name, customCatalogNames),
-            subtitle = if (hideHomeSortLabels) "" else viewModel.getStudioSortModeForHome(studio).toHeaderSortLabel(),
+            subtitle = if (hideHomeSortLabels) "" else viewModel.getStudioSortModeForHome(studio).toHeaderSortLabel(sortLabels),
             sectionTag = "home_saved_studio_${sanitizeHomeKeySegment(studio.name)}",
             rowScrollKey = "home_row_${sanitizeHomeKeySegment(catalogId)}",
             isJavStash = isJav,
             scenes = studioScenes,
-            isLoading = loadingCatalogIds.contains(studio.name) || (anchoredPending && studioScenes.isEmpty()),
+            isLoading = loadingCatalogIds.contains(catalogId) || (anchoredPending && studioScenes.isEmpty()),
             isLoadingMore = false,
             canLoadMore = false,
             errorMessage = savedCatalogErrors[catalogId],
@@ -1158,7 +1280,7 @@ private fun buildHomeCatalogRowModel(
         HomeCatalogRowUiModel(
             catalogId = catalogId,
             title = resolveCatalogDisplayName(catalogId, phCat.modelName, customCatalogNames),
-            subtitle = if (hideHomeSortLabels) "" else "Latest",
+            subtitle = if (hideHomeSortLabels) "" else sortLabels.latest,
             separator = " • ",
             sectionTag = "home_custom_ph_${sanitizeHomeKeySegment(phCat.id)}",
             rowScrollKey = "home_row_${sanitizeHomeKeySegment(catalogId)}",
@@ -1181,7 +1303,7 @@ private fun buildHomeCatalogRowModel(
         HomeCatalogRowUiModel(
             catalogId = catalogId,
             title = resolveCatalogDisplayName(catalogId, xhCat.modelName, customCatalogNames),
-            subtitle = if (hideHomeSortLabels) "" else "Latest",
+            subtitle = if (hideHomeSortLabels) "" else sortLabels.latest,
             separator = " • ",
             sectionTag = "home_custom_xh_${sanitizeHomeKeySegment(xhCat.id)}",
             rowScrollKey = "home_row_${sanitizeHomeKeySegment(catalogId)}",
@@ -1269,6 +1391,7 @@ private fun HomeCatalogCarouselSection(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f, fill = false)
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(role = Role.Button, onClick = model.onHeaderClick)
                     .padding(vertical = 4.dp)
@@ -1277,33 +1400,48 @@ private fun HomeCatalogCarouselSection(
             val isLight = isAppLightTheme()
             val arrowBgColor = if (isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.08f)
 
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = model.onHeaderClick)
-                    .testTag("${model.sectionTag}_header_button"),
-                contentAlignment = Alignment.Center
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (model.scenes.isNotEmpty() && !model.errorMessage.isNullOrBlank()) {
+                    IconButton(
+                        onClick = model.onRefresh,
+                        modifier = Modifier.testTag("${model.sectionTag}_retry_button")
+                    ) {
+                        Icon(
+                            imageVector = appIcon(AppIconRole.REFRESH),
+                            contentDescription = stringResource(R.string.home_cd_retry_catalog, model.title),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .minimumInteractiveComponentSize()
                         .clip(CircleShape)
-                        .background(arrowBgColor),
+                        .clickable(role = Role.Button, onClick = model.onHeaderClick)
+                        .testTag("${model.sectionTag}_header_button"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
-                        contentDescription = "View all ${model.title}",
-                        tint = palette.textPrimary.copy(alpha = 0.85f),
-                        modifier = Modifier.size(13.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(arrowBgColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = appIcon(AppIconRole.CHEVRON_FORWARD),
+                            contentDescription = stringResource(R.string.home_cd_view_all, model.title),
+                            tint = palette.textPrimary.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
         }
 
-        // Prevent frame-0 flash of Empty/Retry card before initial load triggers
-        val effectiveIsJavStash = model.scenes.firstOrNull()?.isJavStash ?: model.isJavStash
+        // Keep aspect ratio consistent between skeleton blueprint and loaded row
+        val effectiveIsJavStash = model.isJavStash
         val hasSavedRowScroll = remember(model.rowScrollKey) {
             val saved = viewModel.getScrollPosition(model.rowScrollKey)
             saved.first > 0 || saved.second > 0
