@@ -674,22 +674,70 @@ object CloudSyncSafetyEngine {
             }
         }
 
-        // 7. Merge Watch History (most recent first, deduplicated)
+        // 7. Merge Watch History (most recent first, deduplicated, respecting clear & per-scene deletion tombstones)
+        val mergedHistoryClearedAtMs = maxOf(local.historyClearedAtMs, remote.historyClearedAtMs)
+        val mergedHistoryDeletedIds = LinkedHashMap<String, Long>().apply {
+            for ((k, ts) in local.historyDeletedIds) {
+                val clean = k.trim().lowercase(java.util.Locale.US)
+                if (clean.isNotEmpty() && ts > mergedHistoryClearedAtMs) {
+                    put(clean, maxOf(get(clean) ?: 0L, ts))
+                }
+            }
+            for ((k, ts) in remote.historyDeletedIds) {
+                val clean = k.trim().lowercase(java.util.Locale.US)
+                if (clean.isNotEmpty() && ts > mergedHistoryClearedAtMs) {
+                    put(clean, maxOf(get(clean) ?: 0L, ts))
+                }
+            }
+        }
+        val cappedHistoryDeletedIds = if (mergedHistoryDeletedIds.size > maxHistoryCount) {
+            mergedHistoryDeletedIds.entries
+                .sortedByDescending { it.value }
+                .take(maxHistoryCount)
+                .associateTo(LinkedHashMap()) { it.key to it.value }
+        } else {
+            mergedHistoryDeletedIds
+        }
+
+        fun isSuppressedByHistoryTombstone(scene: StashScene, lowerKey: String, isFromLocal: Boolean): Boolean {
+            val watched = scene.watchedAt
+            val deletedAt = cappedHistoryDeletedIds[lowerKey] ?: 0L
+            return if (watched > 0L) {
+                watched <= mergedHistoryClearedAtMs || watched <= deletedAt
+            } else {
+                // Legacy entries without watchedAt cannot outrank a newer remote deletion/clear unless clearedAt == 0 and untouched locally
+                deletedAt > 0L || (!isFromLocal && local.historyClearedAtMs > 0L) || (isFromLocal && remote.historyClearedAtMs > 0L)
+            }
+        }
+
         val historyByLowerId = LinkedHashMap<String, StashScene>()
         for (h in local.historyScenes) {
-            historyByLowerId[h.id.trim().lowercase()] = h
+            val key = h.id.trim().lowercase(java.util.Locale.US)
+            if (key.isEmpty() || isSuppressedByHistoryTombstone(h, key, isFromLocal = true)) continue
+            historyByLowerId[key] = h
         }
         for (h in remote.historyScenes) {
-            val key = h.id.trim().lowercase()
+            val key = h.id.trim().lowercase(java.util.Locale.US)
+            if (key.isEmpty() || isSuppressedByHistoryTombstone(h, key, isFromLocal = false)) continue
             val existing = historyByLowerId[key]
             if (existing == null) {
                 historyByLowerId[key] = h
                 addedFromRemote++
             } else {
-                historyByLowerId[key] = mergeStashScene(existing, h)
+                historyByLowerId[key] = mergeStashScene(existing, h).copy(
+                    watchedAt = maxOf(existing.watchedAt, h.watchedAt)
+                )
             }
         }
-        val mergedHistory = historyByLowerId.values.toList().take(maxHistoryCount)
+        val mergedHistory = historyByLowerId.values
+            .toList()
+            .sortedWith { a, b ->
+                when {
+                    a.watchedAt > 0L || b.watchedAt > 0L -> b.watchedAt.compareTo(a.watchedAt)
+                    else -> 0
+                }
+            }
+            .take(maxHistoryCount)
 
         // 7b. Merge Saved Kanime Titles (union preserving richer fields; Kanime History is strictly device-local)
         val kanimeByKey = LinkedHashMap<String, KanimeSavedItem>()
@@ -776,7 +824,9 @@ object CloudSyncSafetyEngine {
                 savedKanimeItems = kanimeByKey.values.toList(),
                 savedManhwaItems = manhwaByKey.values.toList(),
                 settings = mergedSettings,
-                uiPrefs = mergedUiPrefs
+                uiPrefs = mergedUiPrefs,
+                historyClearedAtMs = mergedHistoryClearedAtMs,
+                historyDeletedIds = cappedHistoryDeletedIds
             ),
             addedFromRemoteCount = addedFromRemote,
             preservedLocalCount = preservedLocal

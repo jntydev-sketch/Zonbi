@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -359,13 +360,13 @@ fun CompactCatalogLinkCard(
         rawStudioName,
         isParentCustomized
     ) {
-        val isPornhubCard = rawStudioName.equals("PornHub", ignoreCase = true) ||
+        val isPornhubLogoCard = rawStudioName.equals("PornHub", ignoreCase = true) ||
             scene.studioId.equals("pornhub", ignoreCase = true)
-        val isXhamsterCard = rawStudioName.equals("xHamster", ignoreCase = true) ||
+        val isXhamsterLogoCard = rawStudioName.equals("xHamster", ignoreCase = true) ||
             scene.studioId.equals("xhamster", ignoreCase = true)
         val directFallbackLogo = when {
-            isPornhubCard -> PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
-            isXhamsterCard -> XhamsterCatalogScraper.XHAMSTER_LOGO_URL
+            isPornhubLogoCard -> PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL
+            isXhamsterLogoCard -> XhamsterCatalogScraper.XHAMSTER_LOGO_URL
             else -> null
         }
         if (isParentCustomized) {
@@ -561,7 +562,9 @@ fun CompactCatalogLinkCard(
                                     val alreadyInMem = SexMexCoverCache.getCachedCoverFileInMemory(appCtx, scene.id)
                                     if (alreadyInMem == null) {
                                         com.example.GoonyApplication.appScope.launch {
-                                            SexMexCoverCache.cacheCoverFromUrl(appCtx, scene.id, urlToCache)
+                                            runCatching {
+                                                SexMexCoverCache.cacheCoverFromUrl(appCtx, scene.id, urlToCache)
+                                            }
                                         }
                                     }
                                 } else if (isPornhubCard && (resolvedHdPornhubCover != null || isSceneSaved)) {
@@ -569,12 +572,14 @@ fun CompactCatalogLinkCard(
                                     val alreadyInMem = PornhubCoverCache.getCachedCoverFileInMemory(appCtx, scene.id)
                                     if (alreadyInMem == null || isUpgradedHdUrl) {
                                         com.example.GoonyApplication.appScope.launch {
-                                            PornhubCoverCache.cacheCoverFromUrl(
-                                                context = appCtx,
-                                                sceneId = scene.id,
-                                                coverUrl = urlToCache,
-                                                forceOverwrite = isUpgradedHdUrl
-                                            )
+                                            runCatching {
+                                                PornhubCoverCache.cacheCoverFromUrl(
+                                                    context = appCtx,
+                                                    sceneId = scene.id,
+                                                    coverUrl = urlToCache,
+                                                    forceOverwrite = isUpgradedHdUrl
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -721,10 +726,11 @@ fun CompactCatalogLinkCard(
                     contentAlignment = Alignment.Center
                 ) {
                     if (isSelectedInMultiSelect) {
+                        val onAccentTint = if (accent.luminance() > 0.55f) Color(0xFF141418) else Color.White
                         Icon(
                             imageVector = appIcon(AppIconRole.CHECK, isActive = true),
                             contentDescription = stringResource(R.string.home_card_selected_cd),
-                            tint = Color.White,
+                            tint = onAccentTint,
                             modifier = Modifier.size(14.dp)
                         )
                     }

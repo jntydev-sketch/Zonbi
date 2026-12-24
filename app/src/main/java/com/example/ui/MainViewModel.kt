@@ -916,8 +916,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val manhwaSavedDiskLock = Any()
     private val eKentaiSavedLock = Any()
     private val eKentaiSavedDiskLock = Any()
+    private val historyStateLock = Any()
+    private val historyDiskLock = Any()
 
     private val preHydrationDeletedSavedSceneKeys = Collections.synchronizedSet(HashSet<String>())
+    private val preHydrationDeletedHistorySceneKeys = Collections.synchronizedSet(HashSet<String>())
+    @Volatile
+    private var preHydrationHistoryCleared = false
+    private val _pendingHistoryDeleteIds = MutableStateFlow<Set<String>>(emptySet())
+    val pendingHistoryDeleteIds: StateFlow<Set<String>> = _pendingHistoryDeleteIds.asStateFlow()
+    private val scheduledHistoryDeleteJobs = ConcurrentHashMap<String, Job>()
+    private var historyClearedAtMs: Long = 0L
+    private val historyDeletedTombstones = LinkedHashMap<String, Long>()
     private val preHydrationRemovedOnlyhavenCreatorKeys = Collections.synchronizedSet(HashSet<String>())
     private val preHydrationRemovedPawchiveCreatorKeys = Collections.synchronizedSet(HashSet<String>())
     private val preHydrationRemovedOnlyhavenPostKeys = Collections.synchronizedSet(HashSet<String>())
@@ -2367,7 +2377,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scenes: List<StashScene>,
         onComplete: (Int) -> Unit = {}
     ) {
-        if (scenes.isEmpty()) return
+        if (scenes.isEmpty()) {
+            onComplete(0)
+            return
+        }
         val targets = scenes.distinctBy { it.id.trim().lowercase() }
         targets.forEach { target ->
             val key = target.id.trim().lowercase()
@@ -2844,9 +2857,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (scene != null) {
-            val topHistoryId = _historyScenes.value.firstOrNull()?.id
+            val topHistoryId = _historyScenes.value.firstOrNull()?.id?.trim().orEmpty()
             val candidateId = scene.stashDbId?.trim()?.takeIf { it.isNotEmpty() } ?: scene.id.trim()
-            if (candidateId.isNotEmpty() && !candidateId.equals(topHistoryId, ignoreCase = true)) {
+            val rawSceneId = scene.id.trim()
+            val alreadyAtTop = topHistoryId.isNotEmpty() && (
+                candidateId.equals(topHistoryId, ignoreCase = true) ||
+                    (rawSceneId.isNotEmpty() && rawSceneId.equals(topHistoryId, ignoreCase = true))
+                )
+            if (candidateId.isNotEmpty() && !alreadyAtTop) {
                 val actorsMap = allActors.value.associateBy { it.id }
                 val studiosMap = allStudios.value.associateBy { it.id }
                 recordWatchedScene(linkToSavedStashScene(scene, actorsMap, studiosMap))
@@ -4873,7 +4891,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveSceneWithEmbeddedStreams(
         scene: StashScene,
-        streams: EmbeddedSceneStreams
+        streams: EmbeddedSceneStreams,
+        clearEmptyStreams: Boolean = false,
+        preserveOrderIfExists: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null
     ) {
         val cleaned = EmbeddedSceneStreams(
             magnetHD = streams.magnetHD.trim(),
@@ -4912,81 +4933,101 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         preHydrationDeletedSavedSceneKeys.remove(sceneKey)
         updateSavedCatalogScenesLocked { currentSavedList ->
-            (
-                listOf(normalizedScene) +
-                    currentSavedList.filterNot { it.id.trim().equals(scene.id.trim(), ignoreCase = true) }
-                ).distinctBy { it.id.trim().lowercase() }
+            val existingIdx = currentSavedList.indexOfFirst {
+                it.id.trim().equals(scene.id.trim(), ignoreCase = true)
+            }
+            if (preserveOrderIfExists && existingIdx >= 0) {
+                currentSavedList.toMutableList().apply {
+                    set(existingIdx, normalizedScene)
+                }.distinctBy { it.id.trim().lowercase() }
+            } else {
+                (
+                    listOf(normalizedScene) +
+                        currentSavedList.filterNot { it.id.trim().equals(scene.id.trim(), ignoreCase = true) }
+                    ).distinctBy { it.id.trim().lowercase() }
+            }
         }
 
         viewModelScope.launch(Dispatchers.IO) {
-            awaitAndPersistLatestSavedCatalogScenes()
-            val allExistingActors = repository.allActors.first()
-            val allExistingStudios = repository.allStudios.first()
-            val allExistingLinks = repository.allLinks.first()
+            val succeeded = try {
+                awaitAndPersistLatestSavedCatalogScenes()
+                val allExistingActors = repository.allActors.first()
+                val allExistingStudios = repository.allStudios.first()
+                val allExistingLinks = repository.allLinks.first()
 
-            val existingLink = findSavedLinkForScene(normalizedScene, allExistingLinks)
-            val actorIds = mutableListOf<String>()
-            val performersSource = if (normalizedScene.femalePerformers.isNotEmpty()) normalizedScene.femalePerformers else normalizedScene.allPerformers
-            for (perf in performersSource) {
-                val pName = perf.name.trim()
-                if (pName.isBlank()) continue
-                val existingActor = allExistingActors.find {
-                    (perf.id.isNotBlank() && it.stashDbId == perf.id) ||
-                        it.name.trim().equals(pName, ignoreCase = true)
+                val existingLink = findSavedLinkForScene(normalizedScene, allExistingLinks)
+                val actorIds = mutableListOf<String>()
+                val performersSource = if (normalizedScene.femalePerformers.isNotEmpty()) normalizedScene.femalePerformers else normalizedScene.allPerformers
+                for (perf in performersSource) {
+                    val pName = perf.name.trim()
+                    if (pName.isBlank()) continue
+                    val existingActor = allExistingActors.find {
+                        (perf.id.isNotBlank() && it.stashDbId == perf.id) ||
+                            it.name.trim().equals(pName, ignoreCase = true)
+                    }
+                    if (existingActor != null) {
+                        actorIds.add(existingActor.id)
+                    }
                 }
-                if (existingActor != null) {
-                    actorIds.add(existingActor.id)
+
+                // Link only studios that are already saved by the user; do not auto-save studios on scene save
+                val studioIds = mutableListOf<String>()
+                val rawSName = normalizedScene.studioName?.trim().orEmpty()
+                if (rawSName.isNotBlank()) {
+                    val existingStudio = allExistingStudios.find {
+                        (!normalizedScene.studioId.isNullOrBlank() && it.stashDbId == normalizedScene.studioId) ||
+                            it.name.trim().equals(rawSName, ignoreCase = true)
+                    }
+                    if (existingStudio != null) {
+                        studioIds.add(existingStudio.id)
+                    }
+                }
+
+                val assignedDate = StashDbApiService.parseDateToMillis(normalizedScene.date) ?: System.currentTimeMillis()
+                val linkToSave = if (existingLink != null) {
+                    existingLink.copy(
+                        aspectRatio = when {
+                            isJav -> "JAV"
+                            isNonJav && existingLink.aspectRatio.equals("JAV", ignoreCase = true) -> "16:9"
+                            else -> existingLink.aspectRatio
+                        },
+                        magnet = if (clearEmptyStreams) cleaned.magnetHD.ifEmpty { null } else cleaned.magnetHD.ifEmpty { existingLink.magnet },
+                        magnet4K = if (clearEmptyStreams) cleaned.magnet4K.ifEmpty { null } else cleaned.magnet4K.ifEmpty { existingLink.magnet4K },
+                        urlHD = if (clearEmptyStreams) cleaned.urlHD.ifEmpty { null } else cleaned.urlHD.ifEmpty { existingLink.urlHD },
+                        url4K = if (clearEmptyStreams) cleaned.url4K.ifEmpty { null } else cleaned.url4K.ifEmpty { existingLink.url4K },
+                        magnetVR = if (clearEmptyStreams) cleaned.magnetVR.ifEmpty { null } else cleaned.magnetVR.ifEmpty { existingLink.magnetVR },
+                        urlVR = if (clearEmptyStreams) cleaned.urlVR.ifEmpty { null } else cleaned.urlVR.ifEmpty { existingLink.urlVR }
+                    )
+                } else {
+                    LinkEntity(
+                        id = java.util.UUID.randomUUID().toString(),
+                        stashDbId = normalizedScene.id,
+                        title = normalizedScene.title,
+                        coverImage = normalizedScene.coverUrl.orEmpty(),
+                        aspectRatio = if (isJav) "JAV" else "16:9",
+                        magnet = cleaned.magnetHD.ifEmpty { null },
+                        magnet4K = cleaned.magnet4K.ifEmpty { null },
+                        urlHD = cleaned.urlHD.ifEmpty { null },
+                        url4K = cleaned.url4K.ifEmpty { null },
+                        magnetVR = cleaned.magnetVR.ifEmpty { null },
+                        urlVR = cleaned.urlVR.ifEmpty { null },
+                        actorIds = actorIds.distinct(),
+                        studioIds = studioIds.distinct(),
+                        assignedDate = assignedDate
+                    )
+                }
+                repository.insertLink(linkToSave)
+                scheduleAutoCloudSync()
+                true
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to save scene streams for ${scene.id}", e)
+                false
+            }
+            if (onResult != null) {
+                withContext(Dispatchers.Main) {
+                    onResult(succeeded)
                 }
             }
-
-            // Link only studios that are already saved by the user; do not auto-save studios on scene save
-            val studioIds = mutableListOf<String>()
-            val rawSName = normalizedScene.studioName?.trim().orEmpty()
-            if (rawSName.isNotBlank()) {
-                val existingStudio = allExistingStudios.find {
-                    (!normalizedScene.studioId.isNullOrBlank() && it.stashDbId == normalizedScene.studioId) ||
-                        it.name.trim().equals(rawSName, ignoreCase = true)
-                }
-                if (existingStudio != null) {
-                    studioIds.add(existingStudio.id)
-                }
-            }
-
-            val assignedDate = StashDbApiService.parseDateToMillis(normalizedScene.date) ?: System.currentTimeMillis()
-            val linkToSave = if (existingLink != null) {
-                existingLink.copy(
-                    aspectRatio = when {
-                        isJav -> "JAV"
-                        isNonJav && existingLink.aspectRatio.equals("JAV", ignoreCase = true) -> "16:9"
-                        else -> existingLink.aspectRatio
-                    },
-                    magnet = cleaned.magnetHD.ifEmpty { existingLink.magnet },
-                    magnet4K = cleaned.magnet4K.ifEmpty { existingLink.magnet4K },
-                    urlHD = cleaned.urlHD.ifEmpty { existingLink.urlHD },
-                    url4K = cleaned.url4K.ifEmpty { existingLink.url4K },
-                    magnetVR = cleaned.magnetVR.ifEmpty { existingLink.magnetVR },
-                    urlVR = cleaned.urlVR.ifEmpty { existingLink.urlVR }
-                )
-            } else {
-                LinkEntity(
-                    id = java.util.UUID.randomUUID().toString(),
-                    stashDbId = normalizedScene.id,
-                    title = normalizedScene.title,
-                    coverImage = normalizedScene.coverUrl.orEmpty(),
-                    aspectRatio = if (isJav) "JAV" else "16:9",
-                    magnet = cleaned.magnetHD.ifEmpty { null },
-                    magnet4K = cleaned.magnet4K.ifEmpty { null },
-                    urlHD = cleaned.urlHD.ifEmpty { null },
-                    url4K = cleaned.url4K.ifEmpty { null },
-                    magnetVR = cleaned.magnetVR.ifEmpty { null },
-                    urlVR = cleaned.urlVR.ifEmpty { null },
-                    actorIds = actorIds.distinct(),
-                    studioIds = studioIds.distinct(),
-                    assignedDate = assignedDate
-                )
-            }
-            repository.insertLink(linkToSave)
-            scheduleAutoCloudSync()
         }
     }
 
@@ -5809,7 +5850,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val studios = repository.allStudios.first()
         val bookmarks = bookmarkedIds.value
         val savedScenes = _savedCatalogScenes.value
-        val watchedHistory = _historyScenes.value
+        val (watchedHistory, histClearedAt, histTombstones) = synchronized(historyStateLock) {
+            Triple(_historyScenes.value, historyClearedAtMs, historyDeletedTombstones.toMap())
+        }
         val savedCreators = _savedOnlyhavenCreators.value
         val savedPosts = _savedOnlyhavenPosts.value
         val savedPawchiveCreators = _savedPawchiveCreators.value
@@ -5831,7 +5874,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savedKanimeItems = savedKanimeItems,
             savedManhwaItems = savedManhwaItems,
             settings = currentSett,
-            uiPrefs = captureCurrentUiPreferences()
+            uiPrefs = captureCurrentUiPreferences(),
+            historyClearedAtMs = histClearedAt,
+            historyDeletedIds = histTombstones
         )
     }
 
@@ -5959,12 +6004,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistSavedCatalogScenesSync(sortedDistinct)
                 hydrateCompactSavedScenesIfNeeded()
             }
-            if (merged.historyScenes.isNotEmpty() || replaceAll) {
+            if (merged.historyScenes.isNotEmpty() || replaceAll || merged.historyClearedAtMs > 0L || merged.historyDeletedIds.isNotEmpty()) {
                 val distinctHistory = merged.historyScenes
-                    .distinctBy { it.id.lowercase() }
+                    .distinctBy { it.id.trim().lowercase(Locale.US) }
                     .take(MAX_WATCH_HISTORY_SCENES)
-                _historyScenes.value = distinctHistory
+                synchronized(historyStateLock) {
+                    preHydrationHistoryCleared = false
+                    preHydrationDeletedHistorySceneKeys.clear()
+                    historyClearedAtMs = maxOf(if (replaceAll) 0L else historyClearedAtMs, merged.historyClearedAtMs)
+                    historyDeletedTombstones.clear()
+                    merged.historyDeletedIds.entries
+                        .filter { it.key.isNotBlank() && it.value > historyClearedAtMs }
+                        .sortedByDescending { it.value }
+                        .take(MAX_WATCH_HISTORY_SCENES)
+                        .forEach { (k, ts) -> historyDeletedTombstones[k.trim().lowercase(Locale.US)] = ts }
+                    _historyScenes.value = distinctHistory
+                }
+                scheduledHistoryDeleteJobs.values.forEach { it.cancel() }
+                scheduledHistoryDeleteJobs.clear()
+                _pendingHistoryDeleteIds.value = emptySet()
                 persistHistoryScenesSync(distinctHistory)
+                persistHistoryTombstonesSync(historyClearedAtMs, historyDeletedTombstones)
             }
             if (merged.savedOnlyhavenCreators.isNotEmpty() || replaceAll) {
                 val cleanOnlyhavenCreators = merged.savedOnlyhavenCreators
@@ -6645,7 +6705,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val studios = repository.allStudios.first()
         val bookmarks = bookmarkedIds.value
         val savedScenes = _savedCatalogScenes.value
-        val watchedHistory = _historyScenes.value
+        val (watchedHistory, histClearedAt, histTombstones) = synchronized(historyStateLock) {
+            Triple(_historyScenes.value, historyClearedAtMs, historyDeletedTombstones.toMap())
+        }
         val savedCreators = _savedOnlyhavenCreators.value
         val savedPosts = _savedOnlyhavenPosts.value
         val savedPawchiveCreators = _savedPawchiveCreators.value
@@ -6669,7 +6731,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savedPawchivePosts = savedPawchivePosts,
             savedKanimeItems = savedKanimeItems,
             uiPrefs = captureCurrentUiPreferences(),
-            savedManhwaItems = savedManhwaItems
+            savedManhwaItems = savedManhwaItems,
+            historyClearedAtMs = histClearedAt,
+            historyDeletedIds = histTombstones
         )
     }
 
@@ -8425,7 +8489,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val studios = repository.allStudios.first()
         val bookmarks = bookmarkedIds.value
         val savedScenes = _savedCatalogScenes.value
-        val watchedHistory = _historyScenes.value
+        val (watchedHistory, histClearedAt, histTombstones) = synchronized(historyStateLock) {
+            Triple(_historyScenes.value, historyClearedAtMs, historyDeletedTombstones.toMap())
+        }
         val savedCreators = _savedOnlyhavenCreators.value
         val savedPosts = _savedOnlyhavenPosts.value
         val savedPawchiveCreators = _savedPawchiveCreators.value
@@ -8447,7 +8513,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             savedPawchivePosts = savedPawchivePosts,
             savedKanimeItems = savedKanimeItems,
             uiPrefs = captureCurrentUiPreferences(),
-            savedManhwaItems = savedManhwaItems
+            savedManhwaItems = savedManhwaItems,
+            historyClearedAtMs = histClearedAt,
+            historyDeletedIds = histTombstones
         ).gzipBytes
     }
 
@@ -15754,9 +15822,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 StashDbApiService.applyBlockMalePerformersToScene(scene, currentSettings.blockMalePerformers)
             }
         }
-        if (_historyScenes.value.isNotEmpty()) {
-            _historyScenes.value = _historyScenes.value.map { scene ->
-                StashDbApiService.applyBlockMalePerformersToScene(scene, currentSettings.blockMalePerformers)
+        val historyUpdated = synchronized(historyStateLock) {
+            if (_historyScenes.value.isNotEmpty()) {
+                _historyScenes.value = _historyScenes.value.map { scene ->
+                    StashDbApiService.applyBlockMalePerformersToScene(scene, currentSettings.blockMalePerformers)
+                }
+                true
+            } else {
+                false
+            }
+        }
+        if (historyUpdated) {
+            viewModelScope.launch(Dispatchers.IO) {
+                awaitAndPersistLatestHistoryScenes()
             }
         }
     }
@@ -17949,7 +18027,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             studioUrl = obj.optString("studioUrl").takeIf { it.isNotBlank() },
             sceneUrls = parsedSceneUrls,
             tagNames = parsedTagNames,
-            isJavStash = isJavScene
+            isJavStash = isJavScene,
+            watchedAt = obj.optLong("watchedAt", 0L).coerceAtLeast(0L)
         )
 
         val isNonJav = StashDbApiService.isExplicitlyNonJavSource(prelim)
@@ -18022,6 +18101,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         put("femalePerformers", stashPerformersToJsonArray(scene.femalePerformers))
         val masterAll = scene.allPerformers.ifEmpty { scene.femalePerformers }
         put("allPerformers", stashPerformersToJsonArray(masterAll))
+        if (scene.watchedAt > 0L) {
+            put("watchedAt", scene.watchedAt)
+        }
     }
 
     private inline fun updateSavedCatalogScenesLocked(
@@ -18051,14 +18133,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rawJson = prefs.getString("saved_catalog_scenes_v1", null)
                 val loaded = mutableListOf<StashScene>()
                 if (!rawJson.isNullOrBlank()) {
-                    val arr = JSONArray(rawJson)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        jsonToStashScene(obj, normalizeJavMetadata = true)?.let { scene ->
-                            if (scene.id !in sampleSceneIds) {
-                                loaded.add(scene)
+                    try {
+                        val arr = JSONArray(rawJson)
+                        for (i in 0 until arr.length()) {
+                            runCatching {
+                                val obj = arr.optJSONObject(i) ?: return@runCatching
+                                jsonToStashScene(obj, normalizeJavMetadata = true)?.let { scene ->
+                                    if (scene.id !in sampleSceneIds) {
+                                        loaded.add(scene)
+                                    }
+                                }
+                            }.onFailure { err ->
+                                android.util.Log.w("MainViewModel", "Skipping corrupt saved scene entry at index $i", err)
                             }
                         }
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainViewModel", "Failed to parse saved_catalog_scenes_v1 JSON", e)
                     }
                 }
 
@@ -18149,7 +18239,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     merged
                 }
                 persistSavedCatalogScenesSync(finalSaved)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to load saved catalog scenes", e)
             } finally {
                 savedCatalogHydratedSignal.complete(Unit)
             }
@@ -18164,8 +18255,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     arr.put(stashSceneToJson(scene))
                 }
                 val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
-                prefs.edit().putString("saved_catalog_scenes_v1", arr.toString()).commit()
-            } catch (_: Exception) {
+                val committed = prefs.edit().putString("saved_catalog_scenes_v1", arr.toString()).commit()
+                if (!committed) {
+                    android.util.Log.w("MainViewModel", "SharedPreferences commit returned false for saved_catalog_scenes_v1")
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to persist saved catalog scenes (${scenes.size} items)", e)
             }
         }
     }
@@ -18322,19 +18417,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     awaitAndPersistLatestSavedCatalogScenes()
                 }
 
-                val currentHistory = _historyScenes.value
                 var historyChanged = false
-                val updatedHistory = currentHistory.map { existing ->
-                    if (com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(existing, scene)) {
-                        if (existing.coverUrl != freshCover) {
-                            historyChanged = true
-                            existing.copy(coverUrl = freshCover)
+                synchronized(historyStateLock) {
+                    val currentHistory = _historyScenes.value
+                    val updatedHistory = currentHistory.map { existing ->
+                        if (com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(existing, scene)) {
+                            if (existing.coverUrl != freshCover) {
+                                historyChanged = true
+                                existing.copy(coverUrl = freshCover)
+                            } else existing
                         } else existing
-                    } else existing
+                    }
+                    if (historyChanged) {
+                        _historyScenes.value = updatedHistory
+                    }
                 }
                 if (historyChanged) {
-                    _historyScenes.value = updatedHistory
-                    persistHistoryScenes(updatedHistory)
+                    awaitAndPersistLatestHistoryScenes()
                 }
 
                 val allExistingLinks = repository.allLinks.first()
@@ -18440,7 +18539,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateSavedCatalogScenesLocked { currentSaved ->
             currentSaved.map { existing ->
                 if (com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(existing, scene)) {
-                    if (existing.coverUrl != freshCover || existing.fallbackCoverUrl != fallbackCover) {
+                    if (existing.coverUrl != freshCover || (fallbackCover != null && existing.fallbackCoverUrl != fallbackCover)) {
                         savedChanged = true
                         existing.copy(
                             coverUrl = freshCover,
@@ -18454,22 +18553,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             awaitAndPersistLatestSavedCatalogScenes()
         }
 
-        val currentHistory = _historyScenes.value
         var historyChanged = false
-        val updatedHistory = currentHistory.map { existing ->
-            if (com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(existing, scene)) {
-                if (existing.coverUrl != freshCover || existing.fallbackCoverUrl != fallbackCover) {
-                    historyChanged = true
-                    existing.copy(
-                        coverUrl = freshCover,
-                        fallbackCoverUrl = fallbackCover ?: existing.fallbackCoverUrl
-                    )
+        synchronized(historyStateLock) {
+            val currentHistory = _historyScenes.value
+            val updatedHistory = currentHistory.map { existing ->
+                if (com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(existing, scene)) {
+                    if (existing.coverUrl != freshCover || (fallbackCover != null && existing.fallbackCoverUrl != fallbackCover)) {
+                        historyChanged = true
+                        existing.copy(
+                            coverUrl = freshCover,
+                            fallbackCoverUrl = fallbackCover ?: existing.fallbackCoverUrl
+                        )
+                    } else existing
                 } else existing
-            } else existing
+            }
+            if (historyChanged) {
+                _historyScenes.value = updatedHistory
+            }
         }
         if (historyChanged) {
-            _historyScenes.value = updatedHistory
-            persistHistoryScenes(updatedHistory)
+            awaitAndPersistLatestHistoryScenes()
         }
 
         val allExistingLinks = repository.allLinks.first()
@@ -18612,30 +18715,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val hydratedById = HashMap<String, StashScene>()
                 val stashKey = currentSettings.stashDbApiKey.trim()
                 if (stashIdsToHydrate.isNotEmpty() && stashKey.isNotEmpty()) {
-                    stashIdsToHydrate.forEach { attemptedSavedStashHydrationIds.add(it.lowercase(Locale.US)) }
                     stashIdsToHydrate.chunked(20).forEach { chunk ->
-                        StashDbApiService.fetchScenesByIdsBatch(
+                        val result = StashDbApiService.fetchScenesByIdsBatch(
                             ids = chunk,
                             apiKey = stashKey,
                             isJavStash = false,
                             blockMalePerformers = currentSettings.blockMalePerformers
-                        ).getOrNull()?.forEach { hydrated ->
-                            hydratedById[hydrated.id.trim().lowercase(Locale.US)] = hydrated
+                        )
+                        if (result.isSuccess) {
+                            chunk.forEach { attemptedSavedStashHydrationIds.add(it.lowercase(Locale.US)) }
+                            result.getOrNull()?.forEach { hydrated ->
+                                hydratedById[hydrated.id.trim().lowercase(Locale.US)] = hydrated
+                            }
                         }
                     }
                 }
 
                 val javKey = currentSettings.javstashApiKey.trim().ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
                 if (javIdsToHydrate.isNotEmpty() && javKey.isNotEmpty()) {
-                    javIdsToHydrate.forEach { attemptedSavedStashHydrationIds.add(it.lowercase(Locale.US)) }
                     javIdsToHydrate.chunked(20).forEach { chunk ->
-                        StashDbApiService.fetchScenesByIdsBatch(
+                        val result = StashDbApiService.fetchScenesByIdsBatch(
                             ids = chunk,
                             apiKey = javKey,
                             isJavStash = true,
                             blockMalePerformers = currentSettings.blockMalePerformers
-                        ).getOrNull()?.forEach { hydrated ->
-                            hydratedById[hydrated.id.trim().lowercase(Locale.US)] = hydrated
+                        )
+                        if (result.isSuccess) {
+                            chunk.forEach { attemptedSavedStashHydrationIds.add(it.lowercase(Locale.US)) }
+                            result.getOrNull()?.forEach { hydrated ->
+                                hydratedById[hydrated.id.trim().lowercase(Locale.US)] = hydrated
+                            }
                         }
                     }
                 }
@@ -18646,12 +18755,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         current.map { existing ->
                             val match = hydratedById[existing.id.trim().lowercase(Locale.US)]
                             if (match != null) {
-                                changed = true
-                                match.copy(
+                                val merged = match.copy(
+                                    rawTitle = match.rawTitle?.takeIf { it.isNotBlank() } ?: existing.rawTitle,
                                     isJavStash = existing.isJavStash || match.isJavStash,
                                     code = match.code?.takeIf { it.isNotBlank() } ?: existing.code,
-                                    date = match.date?.takeIf { it.isNotBlank() } ?: existing.date
+                                    date = match.date?.takeIf { it.isNotBlank() } ?: existing.date,
+                                    details = match.details?.takeIf { it.isNotBlank() } ?: existing.details,
+                                    director = match.director?.takeIf { it.isNotBlank() } ?: existing.director,
+                                    studioUrl = match.studioUrl?.takeIf { it.isNotBlank() } ?: existing.studioUrl,
+                                    studioLogo = match.studioLogo?.takeIf { it.isNotBlank() } ?: existing.studioLogo,
+                                    coverUrl = match.coverUrl?.takeIf { it.isNotBlank() } ?: existing.coverUrl,
+                                    fallbackCoverUrl = match.fallbackCoverUrl?.takeIf { it.isNotBlank() } ?: existing.fallbackCoverUrl,
+                                    sceneUrls = match.sceneUrls.ifEmpty { existing.sceneUrls },
+                                    tagNames = match.tagNames.ifEmpty { existing.tagNames },
+                                    durationSeconds = match.durationSeconds?.takeIf { it > 0 } ?: existing.durationSeconds
                                 )
+                                if (merged != existing) {
+                                    changed = true
+                                }
+                                merged
                             } else existing
                         }
                     }
@@ -18704,22 +18826,117 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persistSavedCatalogScenesSync(scenes)
     }
 
+    private fun persistHistoryTombstonesSync(
+        clearedAtMs: Long,
+        tombstones: Map<String, Long>
+    ): Boolean {
+        return synchronized(historyDiskLock) {
+            try {
+                val obj = JSONObject()
+                tombstones.entries
+                    .filter { it.key.isNotBlank() && it.value > clearedAtMs }
+                    .sortedByDescending { it.value }
+                    .take(MAX_WATCH_HISTORY_SCENES)
+                    .forEach { (k, ts) -> obj.put(k.trim().lowercase(Locale.US), ts) }
+                val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
+                val committed = prefs.edit()
+                    .putLong("watch_history_cleared_at_v1", clearedAtMs.coerceAtLeast(0L))
+                    .putString("watch_history_tombstones_v1", obj.toString())
+                    .commit()
+                if (!committed) {
+                    android.util.Log.w("MainViewModel", "SharedPreferences commit returned false for history tombstones")
+                }
+                committed
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to persist history tombstones", e)
+                false
+            }
+        }
+    }
+
     private fun loadHistoryScenes() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
                 val rawJson = prefs.getString("watch_history_scenes_v1", null)
+                val diskClearedAt = prefs.getLong("watch_history_cleared_at_v1", 0L).coerceAtLeast(0L)
+                val rawTombstonesJson = prefs.getString("watch_history_tombstones_v1", null)
+                val diskTombstones = LinkedHashMap<String, Long>()
+                if (!rawTombstonesJson.isNullOrBlank()) {
+                    runCatching {
+                        val tObj = JSONObject(rawTombstonesJson)
+                        val keys = tObj.keys()
+                        while (keys.hasNext()) {
+                            val rawK = keys.next()
+                            val cleanK = rawK.trim().lowercase(Locale.US)
+                            val ts = tObj.optLong(rawK, 0L)
+                            if (cleanK.isNotEmpty() && ts > diskClearedAt) {
+                                diskTombstones[cleanK] = ts
+                            }
+                        }
+                    }.onFailure { e ->
+                        android.util.Log.w("MainViewModel", "Failed to parse watch_history_tombstones_v1", e)
+                    }
+                }
+
                 val loaded = mutableListOf<StashScene>()
                 if (!rawJson.isNullOrBlank()) {
                     val arr = JSONArray(rawJson)
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        jsonToStashScene(obj, normalizeJavMetadata = false)?.let { loaded.add(it) }
+                        runCatching {
+                            jsonToStashScene(obj, normalizeJavMetadata = false)
+                        }.onFailure { e ->
+                            android.util.Log.w("MainViewModel", "Skipped corrupt watch history item at index $i", e)
+                        }.getOrNull()?.let { loaded.add(it) }
                     }
                 }
-                _historyScenes.value = loaded.distinctBy { it.id.lowercase() }.take(MAX_WATCH_HISTORY_SCENES)
+
+                val blockMales = settings.value.blockMalePerformers
+                var needsPersistReconcile = false
+                val finalHistory = synchronized(historyStateLock) {
+                    val preHydrationInMemory = _historyScenes.value
+                    val effectiveClearedAt = maxOf(historyClearedAtMs, diskClearedAt)
+                    historyClearedAtMs = effectiveClearedAt
+
+                    // Merge tombstones recorded pre-hydration with disk tombstones
+                    for ((k, ts) in diskTombstones) {
+                        if (ts > effectiveClearedAt) {
+                            historyDeletedTombstones[k] = maxOf(historyDeletedTombstones[k] ?: 0L, ts)
+                        }
+                    }
+                    historyDeletedTombstones.entries.removeAll { it.value <= effectiveClearedAt }
+
+                    val diskBase = if (preHydrationHistoryCleared) {
+                        needsPersistReconcile = true
+                        emptyList()
+                    } else {
+                        loaded.filterNot {
+                            val key = it.id.trim().lowercase(Locale.US)
+                            key in preHydrationDeletedHistorySceneKeys ||
+                                (it.watchedAt > 0L && (it.watchedAt <= effectiveClearedAt || it.watchedAt <= (historyDeletedTombstones[key] ?: 0L)))
+                        }
+                    }
+                    if (preHydrationInMemory.isNotEmpty() || preHydrationDeletedHistorySceneKeys.isNotEmpty()) {
+                        needsPersistReconcile = true
+                    }
+                    preHydrationHistoryCleared = false
+                    preHydrationDeletedHistorySceneKeys.clear()
+
+                    val combined = (preHydrationInMemory + diskBase)
+                        .distinctBy { it.id.trim().lowercase(Locale.US) }
+                        .take(MAX_WATCH_HISTORY_SCENES)
+                        .map { StashDbApiService.applyBlockMalePerformersToScene(it, blockMales) }
+                    _historyScenes.value = combined
+                    combined
+                }
+                if (needsPersistReconcile) {
+                    persistHistoryScenesSync(finalHistory)
+                    persistHistoryTombstonesSync(historyClearedAtMs, synchronized(historyStateLock) { historyDeletedTombstones.toMap() })
+                }
                 hydrateHistoryScenesIfNeeded()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to load watch history scenes", e)
             } finally {
                 historyHydratedSignal.complete(Unit)
             }
@@ -18736,55 +18953,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!historyHydrationInFlight.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                historyHydratedSignal.await()
                 val appCtx = getApplication<Application>()
-                val history = _historyScenes.value
+                val history = synchronized(historyStateLock) { _historyScenes.value }
                 if (history.isEmpty()) return@launch
 
-                for (scene in history.take(30)) {
+                var cacheWrites = 0
+                var coverRefreshes = 0
+                for (scene in history) {
                     if (com.example.util.SexMexCoverCache.isSexMexScene(scene)) {
                         val cover = scene.coverUrl?.trim().orEmpty()
                         if (cover.isEmpty()) {
-                            requestSexMexCoverRefresh(scene)
-                        } else if (com.example.util.SexMexCoverCache.getCachedCoverFile(appCtx, scene.id) == null) {
+                            if (coverRefreshes < 16) {
+                                coverRefreshes++
+                                requestSexMexCoverRefresh(scene)
+                            }
+                        } else if (cacheWrites < 40 && com.example.util.SexMexCoverCache.getCachedCoverFile(appCtx, scene.id) == null) {
+                            cacheWrites++
                             com.example.util.SexMexCoverCache.cacheCoverFromUrl(appCtx, scene.id, cover)
                         }
                     } else if (com.example.util.PornhubCoverCache.isPornhubScene(scene)) {
                         val cover = scene.coverUrl?.trim().orEmpty()
                         if (cover.isEmpty()) {
-                            requestPornhubCoverRefresh(scene)
-                        } else if (com.example.util.PornhubCoverCache.getCachedCoverFile(appCtx, scene.id) == null) {
+                            if (coverRefreshes < 16) {
+                                coverRefreshes++
+                                requestPornhubCoverRefresh(scene)
+                            }
+                        } else if (cacheWrites < 40 && com.example.util.PornhubCoverCache.getCachedCoverFile(appCtx, scene.id) == null) {
+                            cacheWrites++
                             com.example.util.PornhubCoverCache.cacheCoverFromUrl(appCtx, scene.id, cover)
                         }
                     }
+                    if (cacheWrites >= 40 && coverRefreshes >= 16) break
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                android.util.Log.w("MainViewModel", "Failed while hydrating watch history covers", e)
             } finally {
                 historyHydrationInFlight.set(false)
             }
         }
     }
 
-    private fun persistHistoryScenesSync(scenes: List<StashScene>) {
-        try {
-            val arr = JSONArray()
-            for (scene in scenes.take(MAX_WATCH_HISTORY_SCENES)) {
-                arr.put(stashSceneToJson(scene))
+    private fun persistHistoryScenesSync(scenes: List<StashScene>): Boolean {
+        return synchronized(historyDiskLock) {
+            try {
+                val arr = JSONArray()
+                for (scene in scenes.take(MAX_WATCH_HISTORY_SCENES)) {
+                    arr.put(stashSceneToJson(scene))
+                }
+                val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
+                val committed = prefs.edit().putString("watch_history_scenes_v1", arr.toString()).commit()
+                if (!committed) {
+                    android.util.Log.w("MainViewModel", "SharedPreferences commit returned false for watch_history_scenes_v1")
+                }
+                committed
+            } catch (e: Exception) {
+                android.util.Log.w("MainViewModel", "Failed to persist watch history scenes (${scenes.size} items)", e)
+                false
             }
-            val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
-            prefs.edit().putString("watch_history_scenes_v1", arr.toString()).commit()
-        } catch (_: Exception) {
         }
     }
 
-    private fun persistHistoryScenes(scenes: List<StashScene>) {
-        try {
-            val arr = JSONArray()
-            for (scene in scenes.take(MAX_WATCH_HISTORY_SCENES)) {
-                arr.put(stashSceneToJson(scene))
-            }
-            val prefs = getApplication<Application>().getSharedPreferences("vault_prefs", Context.MODE_PRIVATE)
-            prefs.edit().putString("watch_history_scenes_v1", arr.toString()).apply()
-        } catch (_: Exception) {
+    private suspend fun awaitAndPersistLatestHistoryScenes(): Boolean {
+        historyHydratedSignal.await()
+        return synchronized(historyDiskLock) {
+            val latest = synchronized(historyStateLock) { _historyScenes.value }
+            persistHistoryScenesSync(latest)
         }
     }
 
@@ -18793,57 +19028,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanTitle = scene.title.trim()
         if (cleanId.isEmpty() || cleanTitle.isEmpty()) return
 
+        val key = cleanId.lowercase(Locale.US)
+        scheduledHistoryDeleteJobs.remove(key)?.cancel()
+        _pendingHistoryDeleteIds.update { it - key }
+
+        val nowMs = scene.watchedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val sceneWithMasterPerformers = if (scene.allPerformers.isEmpty() && scene.femalePerformers.isNotEmpty()) {
+            scene.copy(allPerformers = scene.femalePerformers, watchedAt = nowMs)
+        } else {
+            scene.copy(watchedAt = nowMs)
+        }
         val filteredScene = StashDbApiService.applyBlockMalePerformersToScene(
-            scene,
+            sceneWithMasterPerformers,
             settings.value.blockMalePerformers
         )
-        val current = _historyScenes.value
-        val updated = (listOf(filteredScene) + current.filterNot {
-            com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(it, filteredScene)
-        }).distinctBy { it.id.lowercase() }.take(MAX_WATCH_HISTORY_SCENES)
 
-        _historyScenes.value = updated
+        var tombstonesSnapshot: Pair<Long, Map<String, Long>>? = null
+        synchronized(historyStateLock) {
+            preHydrationDeletedHistorySceneKeys.remove(key)
+            val removedTombstone = historyDeletedTombstones.remove(key) != null
+            val current = _historyScenes.value
+            val updated = (listOf(filteredScene) + current.filterNot {
+                com.example.data.util.SceneSavePolicy.doesCatalogSceneMatchTarget(it, filteredScene) ||
+                    it.id.trim().equals(cleanId, ignoreCase = true)
+            }).distinctBy { it.id.trim().lowercase(Locale.US) }.take(MAX_WATCH_HISTORY_SCENES)
+            _historyScenes.value = updated
+            if (removedTombstone) {
+                tombstonesSnapshot = historyClearedAtMs to historyDeletedTombstones.toMap()
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
-            persistHistoryScenes(updated)
+            awaitAndPersistLatestHistoryScenes()
+            tombstonesSnapshot?.let { (clearedAt, map) ->
+                persistHistoryTombstonesSync(clearedAt, map)
+            }
             val appCtx = getApplication<Application>()
             val coverToCache = filteredScene.coverUrl?.trim().orEmpty()
             if (coverToCache.startsWith("http", ignoreCase = true)) {
-                if (com.example.util.SexMexCoverCache.isSexMexScene(filteredScene)) {
-                    com.example.util.SexMexCoverCache.cacheCoverFromUrl(
-                        context = appCtx,
-                        sceneId = filteredScene.id,
-                        coverUrl = coverToCache
-                    )
-                } else if (com.example.util.PornhubCoverCache.isPornhubScene(filteredScene)) {
-                    com.example.util.PornhubCoverCache.cacheCoverFromUrl(
-                        context = appCtx,
-                        sceneId = filteredScene.id,
-                        coverUrl = coverToCache
-                    )
+                runCatching {
+                    if (com.example.util.SexMexCoverCache.isSexMexScene(filteredScene)) {
+                        com.example.util.SexMexCoverCache.cacheCoverFromUrl(
+                            context = appCtx,
+                            sceneId = filteredScene.id,
+                            coverUrl = coverToCache
+                        )
+                    } else if (com.example.util.PornhubCoverCache.isPornhubScene(filteredScene)) {
+                        com.example.util.PornhubCoverCache.cacheCoverFromUrl(
+                            context = appCtx,
+                            sceneId = filteredScene.id,
+                            coverUrl = coverToCache
+                        )
+                    }
+                }.onFailure { e ->
+                    android.util.Log.w("MainViewModel", "Failed to cache history cover for ${filteredScene.id}", e)
                 }
             }
             scheduleAutoCloudSync()
         }
     }
 
+    fun requestAnimatedDeleteFromHistory(sceneId: String, delayMs: Long = 400L) {
+        val cleanId = sceneId.trim()
+        if (cleanId.isEmpty()) return
+        val key = cleanId.lowercase(Locale.US)
+        if (scheduledHistoryDeleteJobs.containsKey(key)) return
+
+        _pendingHistoryDeleteIds.update { it + key }
+        val job = viewModelScope.launch {
+            try {
+                delay(delayMs)
+                removeSceneFromHistory(cleanId)
+            } finally {
+                scheduledHistoryDeleteJobs.remove(key)
+                _pendingHistoryDeleteIds.update { it - key }
+            }
+        }
+        scheduledHistoryDeleteJobs[key] = job
+    }
+
     fun removeSceneFromHistory(sceneId: String) {
         val cleanId = sceneId.trim()
         if (cleanId.isEmpty()) return
-        val current = _historyScenes.value
-        val updated = current.filterNot { it.id.equals(cleanId, ignoreCase = true) }
-        if (updated.size == current.size) return
-        _historyScenes.value = updated
+        val key = cleanId.lowercase(Locale.US)
+        scheduledHistoryDeleteJobs.remove(key)?.cancel()
+        _pendingHistoryDeleteIds.update { it - key }
+
+        val deletedAt = System.currentTimeMillis()
+        var tombstonesSnapshot: Pair<Long, Map<String, Long>>? = null
+        var changed = false
+        synchronized(historyStateLock) {
+            if (!historyHydratedSignal.isCompleted) {
+                preHydrationDeletedHistorySceneKeys.add(key)
+            }
+            historyDeletedTombstones[key] = deletedAt
+            if (historyDeletedTombstones.size > MAX_WATCH_HISTORY_SCENES) {
+                val oldestKeys = historyDeletedTombstones.entries
+                    .sortedBy { it.value }
+                    .take(historyDeletedTombstones.size - MAX_WATCH_HISTORY_SCENES)
+                    .map { it.key }
+                oldestKeys.forEach { historyDeletedTombstones.remove(it) }
+            }
+            tombstonesSnapshot = historyClearedAtMs to historyDeletedTombstones.toMap()
+
+            val current = _historyScenes.value
+            val updated = current.filterNot { it.id.trim().equals(cleanId, ignoreCase = true) }
+            if (updated.size != current.size) {
+                _historyScenes.value = updated
+                changed = true
+            }
+        }
+        if (!changed && historyHydratedSignal.isCompleted) return
+
         viewModelScope.launch(Dispatchers.IO) {
-            persistHistoryScenes(updated)
+            awaitAndPersistLatestHistoryScenes()
+            tombstonesSnapshot?.let { (clearedAt, map) ->
+                persistHistoryTombstonesSync(clearedAt, map)
+            }
             scheduleAutoCloudSync()
         }
     }
 
-    fun clearWatchHistory() {
-        _historyScenes.value = emptyList()
+    fun clearWatchHistory(onComplete: (Boolean) -> Unit = {}) {
+        scheduledHistoryDeleteJobs.values.forEach { it.cancel() }
+        scheduledHistoryDeleteJobs.clear()
+        _pendingHistoryDeleteIds.value = emptySet()
+
+        val clearedAt = System.currentTimeMillis()
+        synchronized(historyStateLock) {
+            if (!historyHydratedSignal.isCompleted) {
+                preHydrationHistoryCleared = true
+            }
+            preHydrationDeletedHistorySceneKeys.clear()
+            historyClearedAtMs = clearedAt
+            historyDeletedTombstones.clear()
+            _historyScenes.value = emptyList()
+        }
         viewModelScope.launch(Dispatchers.IO) {
-            persistHistoryScenes(emptyList())
+            val savedHistory = awaitAndPersistLatestHistoryScenes()
+            val savedTombstones = persistHistoryTombstonesSync(clearedAt, emptyMap())
             scheduleAutoCloudSync()
+            withContext(Dispatchers.Main) {
+                onComplete(savedHistory && savedTombstones)
+            }
         }
     }
 
@@ -19637,6 +19964,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // 1. Check direct PornHub / xHamster catalog sources
                 var isDirectCatalogSite = false
                 val phItem = _homePornhubItemsMap[scene.id]
+                    ?: _homePornhubItemsMap.entries.firstOrNull { it.key.equals(scene.id, ignoreCase = true) }?.value
                 val phDirectUrl = phItem?.videoUrl?.takeIf { it.isNotBlank() }
                     ?: if (scene.id.startsWith("ph_", ignoreCase = true) ||
                         scene.studioId.equals("pornhub", ignoreCase = true) ||
@@ -19661,6 +19989,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val xhItem = _homeXhamsterItemsMap[scene.id]
+                    ?: _homeXhamsterItemsMap.entries.firstOrNull { it.key.equals(scene.id, ignoreCase = true) }?.value
                 val xhDirectUrl = xhItem?.videoUrl?.takeIf { it.isNotBlank() }
                     ?: if (scene.id.startsWith("xh_", ignoreCase = true) ||
                         scene.studioId.equals("xhamster", ignoreCase = true) ||
@@ -20145,7 +20474,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onResult: ((queuedCount: Int, skippedCount: Int) -> Unit)? = null
     ) {
         if (selectedClips.isEmpty()) {
-            onResult?.invoke(0, 0)
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                onResult?.invoke(0, 0)
+            }
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -20243,7 +20574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         performersSummary = performersSummary,
                         coverUrl = scene.coverUrl.orEmpty(),
                         fallbackCoverUrl = scene.fallbackCoverUrl.orEmpty(),
-                        isJavStash = scene.isJavStash,
+                        isJavStash = !isNonJav && scene.isJavStash,
                         durationSeconds = scene.durationSeconds,
                         releaseDate = scene.date,
                         sceneJson = serializedScene,
@@ -20480,76 +20811,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mimeType: String? = null
     ) {
         val appContext = getApplication<Application>()
-        var resolvedName = displayTitle?.trim().orEmpty()
-        var resolvedMime = mimeType?.trim().orEmpty()
+        viewModelScope.launch {
+            val (cleanTitle, formatLabel) = withContext(Dispatchers.IO) {
+                var resolvedName = displayTitle?.trim().orEmpty()
+                var resolvedMime = mimeType?.trim().orEmpty()
 
-        if (resolvedName.isEmpty() || resolvedMime.isEmpty()) {
-            runCatching {
-                appContext.contentResolver.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            val queried = cursor.getString(idx)?.trim().orEmpty()
-                            if (resolvedName.isEmpty() && queried.isNotEmpty()) {
-                                resolvedName = queried
+                if (resolvedName.isEmpty() || resolvedMime.isEmpty()) {
+                    runCatching {
+                        appContext.contentResolver.query(
+                            uri,
+                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) {
+                                    val queried = cursor.getString(idx)?.trim().orEmpty()
+                                    if (resolvedName.isEmpty() && queried.isNotEmpty()) {
+                                        resolvedName = queried
+                                    }
+                                }
                             }
+                        }
+                        if (resolvedMime.isEmpty()) {
+                            resolvedMime = appContext.contentResolver.getType(uri).orEmpty()
                         }
                     }
                 }
-                if (resolvedMime.isEmpty()) {
-                    resolvedMime = appContext.contentResolver.getType(uri).orEmpty()
+
+                val computedTitle = resolvedName
+                    .substringAfterLast('/')
+                    .substringBeforeLast('.', missingDelimiterValue = resolvedName.substringAfterLast('/'))
+                    .trim()
+                    .ifBlank { "Local Video" }
+
+                val lowerName = (resolvedName.ifBlank { uri.lastPathSegment.orEmpty() }).lowercase()
+                val lowerMime = resolvedMime.lowercase()
+                val computedFormat = when {
+                    lowerName.endsWith(".mkv") || lowerMime.contains("matroska") -> "MKV"
+                    lowerName.endsWith(".webm") || lowerMime.contains("webm") -> "WEBM"
+                    lowerName.endsWith(".ts") || lowerName.endsWith(".m2ts") || lowerMime.contains("mp2t") -> "TS"
+                    lowerName.endsWith(".m3u8") || lowerMime.contains("mpegurl") -> "HLS"
+                    lowerName.endsWith(".mov") || lowerMime.contains("quicktime") -> "MOV"
+                    else -> "MP4"
                 }
+                computedTitle to computedFormat
             }
+
+            resolveVideoJob?.cancel()
+            resolveVideoJob = null
+            kanimeStreamJob?.cancel()
+            kanimeStreamJob = null
+            lastInlineCardId = null
+            _videoResolutionError.value = null
+            _resolvingCardId.value = null
+            _resolvingVideoStatus.value = null
+            _activeInlineVideo.value = null
+            _activeVideo.value = ActiveVideoPlayback(
+                title = cleanTitle,
+                qualities = listOf(
+                    StreamQuality(
+                        quality = "Local • $formatLabel",
+                        url = uri.toString(),
+                        format = formatLabel,
+                        isDefault = true
+                    )
+                ),
+                subtitles = emptyList(),
+                headers = emptyMap(),
+                initialPositionMs = 0L,
+                startInLandscape = true,
+                startInVrMode = false
+            )
         }
-
-        val cleanTitle = resolvedName
-            .substringAfterLast('/')
-            .substringBeforeLast('.', missingDelimiterValue = resolvedName.substringAfterLast('/'))
-            .trim()
-            .ifBlank { "Local Video" }
-
-        val lowerName = (resolvedName.ifBlank { uri.lastPathSegment.orEmpty() }).lowercase()
-        val lowerMime = resolvedMime.lowercase()
-        val formatLabel = when {
-            lowerName.endsWith(".mkv") || lowerMime.contains("matroska") -> "MKV"
-            lowerName.endsWith(".webm") || lowerMime.contains("webm") -> "WEBM"
-            lowerName.endsWith(".ts") || lowerName.endsWith(".m2ts") || lowerMime.contains("mp2t") -> "TS"
-            lowerName.endsWith(".m3u8") || lowerMime.contains("mpegurl") -> "HLS"
-            lowerName.endsWith(".mov") || lowerMime.contains("quicktime") -> "MOV"
-            else -> "MP4"
-        }
-
-        resolveVideoJob?.cancel()
-        resolveVideoJob = null
-        kanimeStreamJob?.cancel()
-        kanimeStreamJob = null
-        lastInlineCardId = null
-        _videoResolutionError.value = null
-        _resolvingCardId.value = null
-        _resolvingVideoStatus.value = null
-        _activeInlineVideo.value = null
-        _activeVideo.value = ActiveVideoPlayback(
-            title = cleanTitle,
-            qualities = listOf(
-                StreamQuality(
-                    quality = "Local • $formatLabel",
-                    url = uri.toString(),
-                    format = formatLabel,
-                    isDefault = true
-                )
-            ),
-            subtitles = emptyList(),
-            headers = emptyMap(),
-            initialPositionMs = 0L,
-            startInLandscape = true,
-            startInVrMode = false
-        )
     }
 
     fun playExternalStreamUrl(rawUrl: String, customTitle: String? = null): String? {
@@ -20568,6 +20904,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lowerPath.endsWith(".mpd") || trimmed.contains(".mpd", ignoreCase = true) -> "DASH"
             lowerPath.endsWith(".mkv") -> "MKV"
             lowerPath.endsWith(".webm") -> "WEBM"
+            lowerPath.endsWith(".mov") -> "MOV"
             lowerPath.endsWith(".ts") || lowerPath.endsWith(".m2ts") -> "TS"
             else -> "MP4"
         }

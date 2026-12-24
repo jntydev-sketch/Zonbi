@@ -128,7 +128,9 @@ data class DecodedBackupData(
     val savedKanimeItems: List<KanimeSavedItem> = emptyList(),
     val savedManhwaItems: List<ManhwaSavedItem> = emptyList(),
     val settings: SettingsEntity? = null,
-    val uiPrefs: VaultUiPreferences? = null
+    val uiPrefs: VaultUiPreferences? = null,
+    val historyClearedAtMs: Long = 0L,
+    val historyDeletedIds: Map<String, Long> = emptyMap()
 ) {
     val totalItemCount: Int
         get() = links.size +
@@ -721,7 +723,9 @@ object CloudBackupCodec {
         savedPawchivePosts: List<OnlyhavenSavedPost>,
         savedKanimeItems: List<KanimeSavedItem>,
         savedManhwaItems: List<ManhwaSavedItem>,
-        uiPrefs: VaultUiPreferences?
+        uiPrefs: VaultUiPreferences?,
+        historyClearedAtMs: Long = 0L,
+        historyDeletedIds: Map<String, Long> = emptyMap()
     ): Triple<String, ByteArray, Pair<Int, Int>> {
         var strippedImages = 0
         val onStrip: () -> Unit = { strippedImages++ }
@@ -975,7 +979,9 @@ object CloudBackupCodec {
                             sc.rawTitle == savedSc.rawTitle &&
                             sc.details == savedSc.details
                         if (sameOrSubset) {
-                            scArr.put(JSONObject().put("ref", savedIdx))
+                            val refObj = JSONObject().put("ref", savedIdx)
+                            if (sc.watchedAt > 0L) refObj.put("wa", sc.watchedAt)
+                            scArr.put(refObj)
                             continue
                         }
                     }
@@ -1128,6 +1134,9 @@ object CloudBackupCodec {
                             if (pArr.length() > 0) obj.put("p", pArr)
                         }
                     }
+                }
+                if (dedupeAgainstSavedIndex && sc.watchedAt > 0L) {
+                    obj.put("wa", sc.watchedAt)
                 }
                 scArr.put(obj)
             }
@@ -1614,6 +1623,24 @@ object CloudBackupCodec {
             }
         }
 
+        if (historyClearedAtMs > 0L) {
+            compactRoot.put("hca", historyClearedAtMs)
+        }
+        if (historyDeletedIds.isNotEmpty()) {
+            val hdtObj = JSONObject()
+            for ((rawKey, ts) in historyDeletedIds.entries
+                .mapNotNull { (k, v) ->
+                    val clean = k.trim().lowercase(Locale.US)
+                    if (clean.isNotEmpty() && v > 0L) clean to v else null
+                }
+                .sortedBy { it.first }) {
+                hdtObj.put(rawKey, ts)
+            }
+            if (hdtObj.length() > 0) {
+                compactRoot.put("hdt", hdtObj)
+            }
+        }
+
         val minifiedJson = compactRoot.toString()
         val minifiedBytes = minifiedJson.toByteArray(Charsets.UTF_8)
         val prettyOverheadEstimate = (minifiedBytes.size * 1.65).toInt() +
@@ -1641,7 +1668,9 @@ object CloudBackupCodec {
         savedPawchivePosts: List<OnlyhavenSavedPost> = emptyList(),
         savedKanimeItems: List<KanimeSavedItem> = emptyList(),
         uiPrefs: VaultUiPreferences? = null,
-        savedManhwaItems: List<ManhwaSavedItem> = emptyList()
+        savedManhwaItems: List<ManhwaSavedItem> = emptyList(),
+        historyClearedAtMs: Long = 0L,
+        historyDeletedIds: Map<String, Long> = emptyMap()
     ): BackupEncodingResult {
         val (minifiedJson, minifiedBytes, stats) = buildCompactRootAndMetadata(
             links = links,
@@ -1657,7 +1686,9 @@ object CloudBackupCodec {
             savedPawchivePosts = savedPawchivePosts,
             savedKanimeItems = savedKanimeItems,
             savedManhwaItems = savedManhwaItems,
-            uiPrefs = uiPrefs
+            uiPrefs = uiPrefs,
+            historyClearedAtMs = historyClearedAtMs,
+            historyDeletedIds = historyDeletedIds
         )
         val (strippedImages, prettyOverheadEstimate) = stats
         val contentHash = sha256Hex(minifiedBytes).take(32)
@@ -1741,7 +1772,9 @@ object CloudBackupCodec {
         savedPawchivePosts: List<OnlyhavenSavedPost> = emptyList(),
         savedKanimeItems: List<KanimeSavedItem> = emptyList(),
         uiPrefs: VaultUiPreferences? = null,
-        savedManhwaItems: List<ManhwaSavedItem> = emptyList()
+        savedManhwaItems: List<ManhwaSavedItem> = emptyList(),
+        historyClearedAtMs: Long = 0L,
+        historyDeletedIds: Map<String, Long> = emptyMap()
     ): BackupBinaryEncodingResult {
         val (minifiedJson, minifiedBytes, stats) = buildCompactRootAndMetadata(
             links = links,
@@ -1757,7 +1790,9 @@ object CloudBackupCodec {
             savedPawchivePosts = savedPawchivePosts,
             savedKanimeItems = savedKanimeItems,
             savedManhwaItems = savedManhwaItems,
-            uiPrefs = uiPrefs
+            uiPrefs = uiPrefs,
+            historyClearedAtMs = historyClearedAtMs,
+            historyDeletedIds = historyDeletedIds
         )
         val (strippedImages, prettyOverheadEstimate) = stats
         val contentHash = sha256Hex(minifiedBytes).take(32)
@@ -2047,7 +2082,8 @@ object CloudBackupCodec {
                         savedByLowerIdForRef[refId]
                     }
                     if (resolved != null) {
-                        list.add(resolved)
+                        val watchedAt = obj.optLong("wa", 0L).coerceAtLeast(0L)
+                        list.add(if (watchedAt > 0L) resolved.copy(watchedAt = watchedAt) else resolved)
                         continue
                     }
                 }
@@ -2094,7 +2130,8 @@ object CloudBackupCodec {
                                 femalePerformers = perfs,
                                 allPerformers = perfs,
                                 studioUrl = fullSceneUrl,
-                                isJavStash = false
+                                isJavStash = false,
+                                watchedAt = obj.optLong("wa", 0L).coerceAtLeast(0L)
                             )
                         )
                     }
@@ -2143,7 +2180,8 @@ object CloudBackupCodec {
                                 durationSeconds = obj.optInt("dur", -1).takeIf { it > 0 },
                                 studioUrl = studioUrlVal,
                                 sceneUrls = listOf(StashSceneLink(url = videoUrl, type = "PornHub")),
-                                isJavStash = false
+                                isJavStash = false,
+                                watchedAt = obj.optLong("wa", 0L).coerceAtLeast(0L)
                             )
                         )
                     }
@@ -2194,7 +2232,8 @@ object CloudBackupCodec {
                                 durationSeconds = obj.optInt("dur", -1).takeIf { it > 0 },
                                 studioUrl = studioUrlVal,
                                 sceneUrls = listOf(StashSceneLink(url = videoUrl, type = "xHamster")),
-                                isJavStash = false
+                                isJavStash = false,
+                                watchedAt = obj.optLong("wa", 0L).coerceAtLeast(0L)
                             )
                         )
                     }
@@ -2282,7 +2321,8 @@ object CloudBackupCodec {
                                 studioUrl = studioUrlVal,
                                 sceneUrls = parsedLinks,
                                 tagNames = parsedTags,
-                                isJavStash = isJav
+                                isJavStash = isJav,
+                                watchedAt = obj.optLong("wa", 0L).coerceAtLeast(0L)
                             )
                         )
                     }
@@ -2723,6 +2763,21 @@ object CloudBackupCodec {
             )
         }
 
+        val decodedHistoryClearedAtMs = root.optLong("hca", 0L).coerceAtLeast(0L)
+        val decodedHistoryDeletedIds = LinkedHashMap<String, Long>().apply {
+            root.optJSONObject("hdt")?.let { hdtObj ->
+                val keys = hdtObj.keys()
+                while (keys.hasNext()) {
+                    val rawK = keys.next()
+                    val cleanK = rawK.trim().lowercase(Locale.US)
+                    val ts = hdtObj.optLong(rawK, 0L)
+                    if (cleanK.isNotEmpty() && ts > 0L) {
+                        put(cleanK, maxOf(get(cleanK) ?: 0L, ts))
+                    }
+                }
+            }
+        }
+
         return DecodedBackupData(
             links = links,
             actors = actors,
@@ -2737,7 +2792,9 @@ object CloudBackupCodec {
             savedKanimeItems = savedKanimeItems,
             savedManhwaItems = savedManhwaItems,
             settings = restoredSettings,
-            uiPrefs = restoredUiPrefs
+            uiPrefs = restoredUiPrefs,
+            historyClearedAtMs = decodedHistoryClearedAtMs,
+            historyDeletedIds = decodedHistoryDeletedIds
         )
     }
 
