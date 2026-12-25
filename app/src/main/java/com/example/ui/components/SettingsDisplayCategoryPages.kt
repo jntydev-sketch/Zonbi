@@ -254,7 +254,7 @@ fun SettingsDisplayNavigationMotionPage(
 
                 SettingsRow(
                     title = NavBarStyle.RADIAL_ARC.label,
-                    subtitle = "Bottom-left expanding arc menu with all screens (hides header shortcuts)",
+                    subtitle = "Bottom-left expanding dual-arc menu with quick tabs and scrollable screens",
                     trailing = {
                         SettingsRadioIndicator(
                             selected = activeNavBarStyle == NavBarStyle.RADIAL_ARC,

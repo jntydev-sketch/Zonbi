@@ -30,6 +30,39 @@ object InstagramClient {
 
     private val emptyFormBody = "".toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
+    /**
+     * Verifies a captured cookie session live against Instagram before persisting or closing login.
+     * Falls back to checking the stories tray if the user-info endpoint returns a non-auth error.
+     */
+    suspend fun verifySession(session: InstagramSession): InstagramApiResult<InstagramUser> {
+        if (!session.isLoggedIn) return InstagramApiResult.AuthRequired("Missing sessionid or user ID.")
+        return when (val me = fetchCurrentUser(session)) {
+            is InstagramApiResult.Success -> me
+            is InstagramApiResult.AuthRequired -> me
+            is InstagramApiResult.ChallengeRequired -> me
+            is InstagramApiResult.RateLimited -> me
+            is InstagramApiResult.Error -> {
+                // Confirm cookie validity via stories tray in case profile info endpoint is temporarily restricted
+                when (val tray = fetchStoriesTray(session)) {
+                    is InstagramApiResult.Success -> {
+                        InstagramApiResult.Success(
+                            InstagramUser(
+                                id = session.dsUserId,
+                                username = session.username,
+                                fullName = session.fullName,
+                                profilePicUrl = session.profilePicUrl
+                            )
+                        )
+                    }
+                    is InstagramApiResult.AuthRequired -> tray
+                    is InstagramApiResult.ChallengeRequired -> tray
+                    is InstagramApiResult.RateLimited -> tray
+                    is InstagramApiResult.Error -> me
+                }
+            }
+        }
+    }
+
     suspend fun fetchCurrentUser(session: InstagramSession): InstagramApiResult<InstagramUser> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val infoUrl = "$BASE_URL/api/v1/users/${URLEncoder.encode(session.dsUserId, "UTF-8")}/info/"
@@ -50,7 +83,10 @@ object InstagramClient {
                             ?: return InstagramApiResult.Error(infoRes.message)
                         InstagramApiResult.Success(parseUser(userObj))
                     }
-                    else -> fb as? InstagramApiResult<InstagramUser> ?: infoRes
+                    is InstagramApiResult.AuthRequired -> fb
+                    is InstagramApiResult.ChallengeRequired -> fb
+                    is InstagramApiResult.RateLimited -> fb
+                    is InstagramApiResult.Error -> infoRes
                 }
             }
         }
@@ -68,7 +104,21 @@ object InstagramClient {
                 append(URLEncoder.encode(maxId, "UTF-8"))
             }
         }
-        return when (val res = executeJsonGet(url, session)) {
+        val firstAttempt = executeJsonGet(url, session)
+        val res = if (firstAttempt is InstagramApiResult.Error) {
+            val formBodyStr = buildString {
+                append("reason=cold_start_fetch&is_async_ads_in_headload_enabled=0&is_async_ads_double_request=0")
+                if (!maxId.isNullOrBlank()) {
+                    append("&max_id=")
+                    append(URLEncoder.encode(maxId, "UTF-8"))
+                }
+            }
+            val body = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+            executeJsonPost(url, session, body = body)
+        } else {
+            firstAttempt
+        }
+        return when (res) {
             is InstagramApiResult.Success -> {
                 val posts = mutableListOf<InstagramPost>()
                 val feedItems = res.data.optJSONArray("feed_items")
@@ -350,8 +400,12 @@ object InstagramClient {
         requestMutex.withLock {
             throttleIfNeeded()
             runCatching {
-                val request = buildAuthenticatedRequest(url, session, referer).get().build()
+                val request = buildAuthenticatedRequest(url, session, referer, isPost = false).get().build()
                 NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                    InstagramSessionStore.mergeResponseMetadata(
+                        setCookieHeaders = response.headers("Set-Cookie"),
+                        wwwClaimHeader = response.header("x-ig-set-www-claim")
+                    )
                     parseHttpResponse(response.code, response.body?.string().orEmpty(), response.request.url.toString())
                 }
             }.getOrElse { e ->
@@ -363,15 +417,20 @@ object InstagramClient {
     private suspend fun executeJsonPost(
         url: String,
         session: InstagramSession,
-        referer: String = "$BASE_URL/"
+        referer: String = "$BASE_URL/",
+        body: okhttp3.RequestBody = emptyFormBody
     ): InstagramApiResult<JSONObject> = withContext(Dispatchers.IO) {
         requestMutex.withLock {
             throttleIfNeeded()
             runCatching {
-                val request = buildAuthenticatedRequest(url, session, referer)
-                    .post(emptyFormBody)
+                val request = buildAuthenticatedRequest(url, session, referer, isPost = true)
+                    .post(body)
                     .build()
                 NetworkClient.mediaHttpClient.newCall(request).execute().use { response ->
+                    InstagramSessionStore.mergeResponseMetadata(
+                        setCookieHeaders = response.headers("Set-Cookie"),
+                        wwwClaimHeader = response.header("x-ig-set-www-claim")
+                    )
                     parseHttpResponse(response.code, response.body?.string().orEmpty(), response.request.url.toString())
                 }
             }.getOrElse { e ->
@@ -388,23 +447,53 @@ object InstagramClient {
         lastRequestAtMs = System.currentTimeMillis()
     }
 
+    private fun buildAcceptLanguage(): String {
+        val locale = Locale.getDefault()
+        val lang = locale.language.ifBlank { "en" }
+        val tag = locale.toLanguageTag().ifBlank { "en-US" }
+        return if (lang.equals("en", ignoreCase = true)) {
+            "$tag,en;q=0.9"
+        } else {
+            "$tag,$lang;q=0.9,en-US;q=0.8,en;q=0.7"
+        }
+    }
+
     private fun buildAuthenticatedRequest(
         url: String,
         session: InstagramSession,
-        referer: String
+        referer: String,
+        isPost: Boolean
     ): Request.Builder {
+        val effectiveUa = session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+        val chromeMajor = Regex("""Chrome/(\d+)""").find(effectiveUa)?.groupValues?.getOrNull(1) ?: "131"
+        val isAndroid = effectiveUa.contains("Android", ignoreCase = true)
+        val platform = when {
+            isAndroid -> "\"Android\""
+            effectiveUa.contains("Mac OS X", ignoreCase = true) -> "\"macOS\""
+            effectiveUa.contains("Linux", ignoreCase = true) -> "\"Linux\""
+            else -> "\"Windows\""
+        }
         return Request.Builder()
             .url(url)
-            .header("User-Agent", session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT })
+            .header("User-Agent", effectiveUa)
             .header("Accept", "*/*")
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept-Language", buildAcceptLanguage())
             .header("X-IG-App-ID", IG_WEB_APP_ID)
             .header("X-ASBD-ID", IG_ASBD_ID)
+            .header("X-IG-WWW-Claim", session.wwwClaim.ifBlank { "0" })
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Referer", referer)
-            .header("Origin", BASE_URL)
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Dest", "empty")
+            .header("Sec-Ch-Ua", "\"Chromium\";v=\"$chromeMajor\", \"Not;A=Brand\";v=\"24\", \"Google Chrome\";v=\"$chromeMajor\"")
+            .header("Sec-Ch-Ua-Mobile", if (isAndroid) "?1" else "?0")
+            .header("Sec-Ch-Ua-Platform", platform)
             .header("Cookie", session.buildCookieHeader())
             .apply {
+                if (isPost) {
+                    header("Origin", BASE_URL)
+                }
                 if (session.csrfToken.isNotBlank()) {
                     header("X-CSRFToken", session.csrfToken)
                 }
@@ -420,7 +509,7 @@ object InstagramClient {
             return InstagramApiResult.AuthRequired()
         }
         if (finalUrl.contains("/challenge", ignoreCase = true) || finalUrl.contains("/checkpoint", ignoreCase = true)) {
-            return InstagramApiResult.ChallengeRequired()
+            return InstagramApiResult.ChallengeRequired(challengeUrl = finalUrl)
         }
         if (statusCode == 429) {
             return InstagramApiResult.RateLimited()
@@ -437,7 +526,14 @@ object InstagramClient {
             ?: return InstagramApiResult.Error("Could not parse Instagram response.")
         val message = json.optString("message").lowercase(Locale.US)
         if (message.contains("challenge_required") || message.contains("checkpoint_required") || json.optBoolean("checkpoint", false)) {
-            return InstagramApiResult.ChallengeRequired()
+            val rawChallengeUrl = json.optString("checkpoint_url")
+                .ifBlank { json.optJSONObject("challenge")?.optString("url").orEmpty() }
+            val resolvedUrl = when {
+                rawChallengeUrl.startsWith("http://") || rawChallengeUrl.startsWith("https://") -> rawChallengeUrl
+                rawChallengeUrl.startsWith("/") -> "$BASE_URL$rawChallengeUrl"
+                else -> ""
+            }
+            return InstagramApiResult.ChallengeRequired(challengeUrl = resolvedUrl)
         }
         if (message.contains("login_required") || json.optBoolean("require_login", false)) {
             return InstagramApiResult.AuthRequired()
@@ -463,8 +559,8 @@ object InstagramClient {
             id = obj.optString("pk").ifBlank { obj.optString("id") },
             username = obj.optString("username"),
             fullName = obj.optString("full_name"),
-            profilePicUrl = obj.optString("hd_profile_pic_url_info")
-                .let { obj.optJSONObject("hd_profile_pic_url_info")?.optString("url").orEmpty() }
+            profilePicUrl = obj.optJSONObject("hd_profile_pic_url_info")?.optString("url")
+                .orEmpty()
                 .ifBlank { obj.optString("profile_pic_url") },
             isVerified = obj.optBoolean("is_verified", false),
             isPrivate = obj.optBoolean("is_private", false),

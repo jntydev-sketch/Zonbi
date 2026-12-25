@@ -142,7 +142,6 @@ fun MainAppShell(viewModel: MainViewModel) {
     LaunchedEffect(currentSettings.animationDurationMs) {
         AppMotion.updateDurationMs(currentSettings.animationDurationMs)
     }
-    val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
     val activeDownloadsCount by viewModel.activeDownloadsCount.collectAsStateWithLifecycle()
     val instagramSession by com.example.network.InstagramSessionStore.session.collectAsStateWithLifecycle()
     val activeInlineVideo by viewModel.activeInlineVideo.collectAsStateWithLifecycle()
@@ -152,6 +151,9 @@ fun MainAppShell(viewModel: MainViewModel) {
     val pornhubHdCovers by viewModel.pornhubHdCovers.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    LaunchedEffect(context) {
+        com.example.network.InstagramSessionStore.load(context)
+    }
     val activity = context as? ComponentActivity
     val shellFocusManager = LocalFocusManager.current
     val shellKeyboardController = LocalSoftwareKeyboardController.current
@@ -357,7 +359,7 @@ fun MainAppShell(viewModel: MainViewModel) {
     val navBarVisibleState = remember {
         androidx.compose.animation.core.MutableTransitionState(shouldShowBottomBar)
     }.apply { targetState = shouldShowBottomBar }
-    val keepHazeCapture = !isRadialNavEnabled && (navBarVisibleState.currentState || navBarVisibleState.targetState)
+    val keepHazeCapture = navBarVisibleState.currentState || navBarVisibleState.targetState
     val hazeState = remember { HazeState() }
 
     com.example.ui.components.ProvideSharedShimmer {
@@ -1045,7 +1047,6 @@ fun MainAppShell(viewModel: MainViewModel) {
                                 com.example.ui.components.glass.RadialArcNavigation(
                                     selectedTabId = selectedTabId,
                                     currentScreen = currentScreen,
-                                    unreadNotificationsCount = unreadNotificationsCount,
                                     activeDownloadsCount = activeDownloadsCount,
                                     isInstagramLoggedIn = instagramSession.isLoggedIn,
                                     onNavigate = { target -> viewModel.navigateTo(target) },

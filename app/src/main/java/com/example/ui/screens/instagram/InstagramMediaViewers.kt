@@ -1,12 +1,18 @@
 package com.example.ui.screens.instagram
 
 import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -93,360 +100,701 @@ import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
 import kotlinx.coroutines.delay
 
-private const val INSTAGRAM_DESKTOP_USER_AGENT =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.network.InstagramApiResult
+import kotlinx.coroutines.launch
+
+private fun isInstagramAuthGateUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    return lower.contains("/accounts/login") ||
+        lower.contains("/accounts/emailsignup") ||
+        lower.contains("/challenge") ||
+        lower.contains("/checkpoint") ||
+        lower.contains("/two_factor") ||
+        lower.contains("/consent") ||
+        lower.contains("/auth_platform") ||
+        lower.contains("recaptcha")
+}
+
+private fun destroyWebViewSafely(wv: WebView?) {
+    wv ?: return
+    runCatching {
+        wv.stopLoading()
+        wv.webViewClient = WebViewClient()
+        wv.webChromeClient = null
+        wv.removeAllViews()
+        wv.destroy()
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun InstagramLoginSheet(
     colors: SettingsColors,
+    initialUrl: String = InstagramClient.LOGIN_URL,
     onSessionCaptured: (InstagramSession) -> Unit,
     onDismiss: () -> Unit
 ) {
-    SafeScreenBackHandler(onBack = onDismiss)
-
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
     val latestOnCaptured by rememberUpdatedState(onSessionCaptured)
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var defaultMobileUa by remember { mutableStateOf("") }
     var isDisposed by remember { mutableStateOf(false) }
     var autoCompleted by remember { mutableStateOf(false) }
-    var pageError by remember { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var useDesktopMode by remember { mutableStateOf(false) }
-    var currentUrl by remember { mutableStateOf(InstagramClient.LOGIN_URL) }
+    var currentUrl by remember { mutableStateOf(initialUrl.ifBlank { InstagramClient.LOGIN_URL }) }
+    var initialSessionId by remember {
+        mutableStateOf(
+            runCatching {
+                InstagramSessionStore.readMergedWebViewCookies(CookieManager.getInstance())["sessionid"].orEmpty()
+            }.getOrDefault("")
+        )
+    }
+    var rejectedSessionId by remember { mutableStateOf("") }
+    var wasOnChallengePage by remember { mutableStateOf(false) }
     var showCookieDialog by remember { mutableStateOf(false) }
     var cookieInput by remember { mutableStateOf("") }
     var cookieError by remember { mutableStateOf<String?>(null) }
 
-    fun readAllInstagramCookies(cm: CookieManager): String {
-        val primary = cm.getCookie(InstagramClient.BASE_URL).orEmpty()
-        if (primary.contains("sessionid=")) return primary
-        val alt = cm.getCookie("https://instagram.com").orEmpty()
-        return when {
-            alt.contains("sessionid=") -> alt
-            primary.isNotBlank() -> primary
-            else -> alt
+    SafeScreenBackHandler(onBack = {
+        val activePopup = popupWebView
+        if (activePopup != null) {
+            destroyWebViewSafely(activePopup)
+            popupWebView = null
+        } else {
+            onDismiss()
+        }
+    })
+
+    fun decodeJsCookieString(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isBlank() || trimmed == "null") return ""
+        return runCatching {
+            org.json.JSONArray("[$trimmed]").optString(0).orEmpty()
+        }.getOrElse { trimmed.trim('"') }
+    }
+
+    fun verifyAndCommit(
+        candidate: InstagramSession,
+        fromManualAction: Boolean,
+        fromCookieDialog: Boolean = false
+    ) {
+        if (isDisposed || isVerifying) return
+        isVerifying = true
+        statusIsError = false
+        statusMessage = "Verifying Instagram session..."
+        scope.launch {
+            when (val res = InstagramClient.verifySession(candidate)) {
+                is InstagramApiResult.Success -> {
+                    if (isDisposed) return@launch
+                    val enriched = candidate.copy(
+                        username = res.data.username.ifBlank { candidate.username },
+                        fullName = res.data.fullName.ifBlank { candidate.fullName },
+                        profilePicUrl = res.data.profilePicUrl.ifBlank { candidate.profilePicUrl }
+                    )
+                    InstagramSessionStore.commitSession(context, enriched)
+                    runCatching { CookieManager.getInstance().flush() }
+                    isVerifying = false
+                    autoCompleted = true
+                    showCookieDialog = false
+                    Toast.makeText(
+                        context,
+                        if (enriched.username.isNotBlank()) "Signed in as @${enriched.username}" else "Instagram session saved",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    latestOnCaptured(enriched)
+                }
+                is InstagramApiResult.AuthRequired -> {
+                    if (isDisposed) return@launch
+                    isVerifying = false
+                    rejectedSessionId = candidate.sessionId
+                    val msg = "Session was rejected or expired. Sign in again or tap Reset to clear old cookies."
+                    if (fromCookieDialog) {
+                        cookieError = msg
+                    } else {
+                        statusIsError = true
+                        statusMessage = msg
+                    }
+                    if (fromManualAction && !fromCookieDialog) {
+                        Toast.makeText(context, "Session expired — please finish signing in", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                is InstagramApiResult.ChallengeRequired -> {
+                    if (isDisposed) return@launch
+                    isVerifying = false
+                    rejectedSessionId = candidate.sessionId
+                    val msg = "Instagram requested security verification. Complete the check in the browser window below."
+                    if (fromCookieDialog) {
+                        cookieError = msg
+                    } else {
+                        statusIsError = true
+                        statusMessage = msg
+                    }
+                    if (res.challengeUrl.isNotBlank() && !fromCookieDialog) {
+                        webViewRef?.loadUrl(res.challengeUrl)
+                    }
+                }
+                is InstagramApiResult.RateLimited,
+                is InstagramApiResult.Error -> {
+                    if (isDisposed) return@launch
+                    // Keep valid captured session if verification only hit a transient blip/rate limit
+                    InstagramSessionStore.commitSession(context, candidate)
+                    runCatching { CookieManager.getInstance().flush() }
+                    isVerifying = false
+                    autoCompleted = true
+                    showCookieDialog = false
+                    Toast.makeText(
+                        context,
+                        "Session saved (could not verify right now — pull to refresh)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    latestOnCaptured(candidate)
+                }
+            }
         }
     }
 
-    fun tryCapture(view: WebView?, manual: Boolean = false) {
-        if (isDisposed) return
+    fun inspectCookiesAndCapture(view: WebView?, manual: Boolean) {
+        if (isDisposed || isVerifying || (autoCompleted && !manual)) return
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
-        val cookies = readAllInstagramCookies(cm)
-        val ua = view?.settings?.userAgentString
-        val saved = InstagramSessionStore.saveWebViewCookies(context, cookies, ua)
-        if (saved != null && (!autoCompleted || manual)) {
-            autoCompleted = true
-            latestOnCaptured(saved)
+
+        val finalizeWithJs: (String) -> Unit = { jsCookies ->
+            if (!isDisposed && !isVerifying && (!autoCompleted || manual)) {
+                val merged = InstagramSessionStore.readMergedWebViewCookies(cm, jsCookies)
+                val sessionId = merged["sessionid"].orEmpty().trim()
+                val ua = view?.settings?.userAgentString ?: defaultMobileUa.ifBlank { null }
+
+                if (sessionId.isBlank()) {
+                    if (manual) {
+                        val found = merged.keys.take(4).joinToString(", ")
+                        statusIsError = true
+                        statusMessage = if (found.isNotBlank()) {
+                            "Waiting for login cookie (sessionid). Found: $found. Finish signing in or paste Cookie."
+                        } else {
+                            "No Instagram cookies found yet. Finish signing in or paste Cookie."
+                        }
+                    }
+                } else if (!manual && (sessionId == initialSessionId || sessionId == rejectedSessionId)) {
+                    // Never auto-capture a stale/rejected session left over in CookieManager
+                } else {
+                    val candidate = InstagramSessionStore.buildSessionCandidateFromCookies(context, merged, ua)
+                    if (candidate != null) {
+                        verifyAndCommit(candidate, fromManualAction = manual)
+                    } else if (manual) {
+                        statusIsError = true
+                        statusMessage = "Found sessionid but could not extract user ID. Try pasting the full Cookie header."
+                    }
+                }
+            }
+        }
+
+        if (view != null) {
+            runCatching {
+                view.evaluateJavascript("document.cookie") { raw ->
+                    finalizeWithJs(decodeJsCookieString(raw))
+                }
+            }.onFailure {
+                finalizeWithJs("")
+            }
+        } else {
+            finalizeWithJs("")
         }
     }
 
-    fun applyModeAndReload(view: WebView?, desktop: Boolean) {
-        useDesktopMode = desktop
-        val wv = view ?: return
-        pageError = null
+    fun resetWebViewAndCookies() {
+        val wv = webViewRef ?: return
+        destroyWebViewSafely(popupWebView)
+        popupWebView = null
+        statusIsError = false
+        statusMessage = "Cookies cleared — sign in fresh."
+        initialSessionId = ""
+        rejectedSessionId = ""
+        autoCompleted = false
+        isVerifying = false
         loadProgress = 10
-        // Use the WebView's genuine unmodified UA in Mobile mode so Sec-CH-UA / GPU / platform
-        // stay consistent and do not trigger reCAPTCHA Enterprise fingerprint mismatches.
-        wv.settings.userAgentString = if (desktop) {
-            INSTAGRAM_DESKTOP_USER_AGENT
-        } else {
-            defaultMobileUa.ifBlank { wv.settings.userAgentString }
+        runCatching {
+            InstagramSessionStore.clearAllInstagramWebCookies(CookieManager.getInstance())
+            WebStorage.getInstance().deleteAllData()
+            wv.clearCache(true)
+            wv.clearFormData()
+            wv.clearHistory()
         }
         wv.loadUrl(InstagramClient.LOGIN_URL)
+    }
+
+    // Poll cookies periodically to catch SPA logins (history.replaceState) that skip onPageFinished
+    LaunchedEffect(webViewRef, autoCompleted, isVerifying) {
+        if (autoCompleted || isVerifying) return@LaunchedEffect
+        while (!isDisposed && !autoCompleted && !isVerifying) {
+            delay(900L)
+            val wv = webViewRef
+            if (wv != null && !isInstagramAuthGateUrl(currentUrl)) {
+                inspectCookiesAndCapture(wv, manual = false)
+            } else if (wv != null) {
+                // Even if URL is still on /accounts/onetap/ or similar, capture a strictly NEW sessionid
+                val cm = CookieManager.getInstance()
+                val liveSessionId = runCatching {
+                    InstagramSessionStore.readMergedWebViewCookies(cm)["sessionid"].orEmpty()
+                }.getOrDefault("")
+                if (liveSessionId.isNotBlank() &&
+                    liveSessionId != initialSessionId &&
+                    liveSessionId != rejectedSessionId &&
+                    !currentUrl.lowercase().contains("/challenge") &&
+                    !currentUrl.lowercase().contains("/checkpoint") &&
+                    !currentUrl.lowercase().contains("/two_factor") &&
+                    !currentUrl.lowercase().contains("/consent")
+                ) {
+                    inspectCookiesAndCapture(wv, manual = false)
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
         onDispose {
             isDisposed = true
-            webViewRef?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.webViewClient = WebViewClient()
-                    wv.webChromeClient = null
-                    wv.removeAllViews()
-                    wv.destroy()
-                }
-            }
+            destroyWebViewSafely(popupWebView)
+            popupWebView = null
+            destroyWebViewSafely(webViewRef)
             webViewRef = null
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
-    ) {
-        // Top header bar
-        Row(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SettingsCircleIconButton(
-                icon = appIcon(AppIconRole.CLOSE),
-                contentDescription = stringResource(R.string.instagram_close_viewer_cd),
-                onClick = onDismiss,
-                colors = colors,
-                modifier = Modifier.testTag("instagram_login_close_button")
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.instagram_sign_in_web),
-                    color = colors.textPrimary,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = if (useDesktopMode) "Desktop view • instagram.com" else "Mobile view • instagram.com",
-                    color = colors.textSecondary,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Button(
-                onClick = { applyModeAndReload(webViewRef, !useDesktopMode) },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.buttonContainer,
-                    contentColor = colors.textPrimary
-                ),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("instagram_login_toggle_mode_button")
-            ) {
-                Text(
-                    text = if (useDesktopMode) "Mobile" else "Desktop",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-            SettingsCircleIconButton(
-                icon = appIcon(AppIconRole.REFRESH),
-                contentDescription = "Reload login page",
-                onClick = {
-                    pageError = null
-                    webViewRef?.reload()
-                },
-                colors = colors
-            )
-        }
-
-        // Loading progress bar
-        if (loadProgress in 1..99) {
-            androidx.compose.material3.LinearProgressIndicator(
-                progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp),
-                color = colors.textPrimary,
-                trackColor = colors.buttonContainer
-            )
-        }
-
-        if (!pageError.isNullOrBlank()) {
-            Text(
-                text = pageError.orEmpty(),
-                color = colors.danger,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-        }
-
-        // Full-height WebView container
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.White)
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-
-                        defaultMobileUa = settings.userAgentString.orEmpty()
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.databaseEnabled = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.setSupportMultipleWindows(false)
-                        settings.loadsImagesAutomatically = true
-                        settings.blockNetworkImage = false
-                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = true
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                        // Keep the genuine unmodified WebView User-Agent in Mobile mode to avoid
-                        // Sec-CH-UA / WebGL / platform mismatch loops in reCAPTCHA Enterprise.
-                        if (useDesktopMode) {
-                            settings.userAgentString = INSTAGRAM_DESKTOP_USER_AGENT
-                        }
-
-                        setOnTouchListener { v, _ ->
-                            v.parent?.requestDisallowInterceptTouchEvent(true)
-                            false
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                if (!isDisposed) {
-                                    loadProgress = newProgress
-                                }
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                if (isDisposed) return true
-                                val nextUrl = request?.url?.toString().orEmpty()
-                                if (nextUrl.startsWith("http://") || nextUrl.startsWith("https://")) {
-                                    if (request?.isForMainFrame != false) {
-                                        currentUrl = nextUrl
-                                        pageError = null
-                                    }
-                                    return false
-                                }
-                                // Block intent://, instagram://, fb:// app handoff links that freeze WebView
-                                return true
-                            }
-
-                            override fun doUpdateVisitedHistory(
-                                view: WebView?,
-                                url: String?,
-                                isReload: Boolean
-                            ) {
-                                super.doUpdateVisitedHistory(view, url, isReload)
-                                if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
-                                currentUrl = url
-                                if (!url.contains("/accounts/login", ignoreCase = true) &&
-                                    !url.contains("/challenge", ignoreCase = true)
-                                ) {
-                                    tryCapture(view, manual = false)
-                                }
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
-                                pageError = null
-                                currentUrl = url
-                                runCatching { CookieManager.getInstance().flush() }
-                                if (!url.contains("/accounts/login", ignoreCase = true) &&
-                                    !url.contains("/challenge", ignoreCase = true)
-                                ) {
-                                    tryCapture(view, manual = false)
-                                }
-                            }
-
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
-                                super.onReceivedError(view, request, error)
-                                if (!isDisposed && request?.isForMainFrame == true) {
-                                    pageError = error?.description?.toString()?.takeIf { it.isNotBlank() }
-                                }
-                            }
-                        }
-
-                        requestFocus()
-                        loadUrl(InstagramClient.LOGIN_URL)
-                        webViewRef = this
-                    }
-                },
-                onRelease = { wv ->
-                    runCatching {
-                        wv.stopLoading()
-                        wv.webViewClient = WebViewClient()
-                        wv.webChromeClient = null
-                        wv.removeAllViews()
-                        wv.destroy()
-                    }
-                    webViewRef = null
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Bottom actions: Paste Cookie (bypasses reCAPTCHA) + Save & Continue
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxSize()
                 .background(colors.background)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
-            Button(
-                onClick = {
-                    cookieError = null
-                    showCookieDialog = true
-                },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.buttonContainer,
-                    contentColor = colors.textPrimary
-                ),
+            // Top header bar
+            Row(
                 modifier = Modifier
-                    .height(48.dp)
-                    .testTag("instagram_login_paste_cookie_button")
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Cookie", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                SettingsCircleIconButton(
+                    icon = appIcon(AppIconRole.CLOSE),
+                    contentDescription = stringResource(R.string.instagram_close_viewer_cd),
+                    onClick = onDismiss,
+                    colors = colors,
+                    modifier = Modifier.testTag("instagram_login_close_button")
+                )
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                    Text(
+                        text = stringResource(R.string.instagram_sign_in_web),
+                        color = colors.textPrimary,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isVerifying) "Verifying session..." else "Native mobile WebView • instagram.com",
+                        color = colors.textSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SettingsCircleIconButton(
+                    icon = appIcon(AppIconRole.DELETE),
+                    contentDescription = "Clear cookies and reset login",
+                    onClick = { resetWebViewAndCookies() },
+                    colors = colors,
+                    modifier = Modifier.testTag("instagram_login_reset_button")
+                )
+                SettingsCircleIconButton(
+                    icon = appIcon(AppIconRole.OPEN_IN_NEW),
+                    contentDescription = "Open Instagram login in browser",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl.ifBlank { InstagramClient.LOGIN_URL }))
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "No browser app available", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = colors,
+                    modifier = Modifier.testTag("instagram_login_open_browser_button")
+                )
+                SettingsCircleIconButton(
+                    icon = appIcon(AppIconRole.REFRESH),
+                    contentDescription = "Reload login page",
+                    onClick = {
+                        statusMessage = null
+                        statusIsError = false
+                        webViewRef?.reload()
+                    },
+                    colors = colors
+                )
             }
-            Button(
-                onClick = { tryCapture(webViewRef, manual = true) },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primaryButtonBg,
-                    contentColor = colors.primaryButtonText
-                ),
+
+            // Loading progress bar
+            if (loadProgress in 1..99 || isVerifying) {
+                if (isVerifying) {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = colors.textPrimary,
+                        trackColor = colors.buttonContainer
+                    )
+                } else {
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = colors.textPrimary,
+                        trackColor = colors.buttonContainer
+                    )
+                }
+            }
+
+            // Clear status / error banner (never fail silently)
+            if (!statusMessage.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (statusIsError) colors.danger.copy(alpha = 0.14f)
+                            else colors.buttonContainer
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            color = colors.textPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Text(
+                        text = statusMessage.orEmpty(),
+                        color = if (statusIsError) colors.danger else colors.textPrimary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Full-height WebView container
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .weight(1f)
-                    .height(48.dp)
-                    .testTag("instagram_login_save_button")
+                    .background(Color.White)
             ) {
-                Text(stringResource(R.string.instagram_save_continue), fontWeight = FontWeight.Bold)
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+
+                            // Always keep genuine unmodified mobile WebView UA so Sec-CH-UA / WebGL /
+                            // platform / touch capabilities stay consistent and avoid reCAPTCHA loops.
+                            defaultMobileUa = settings.userAgentString.orEmpty()
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.setSupportMultipleWindows(true)
+                            settings.loadsImagesAutomatically = true
+                            settings.blockNetworkImage = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            settings.mediaPlaybackRequiresUserGesture = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+
+                            setOnTouchListener { v, _ ->
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                false
+                            }
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    if (!isDisposed) {
+                                        loadProgress = newProgress
+                                    }
+                                }
+
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: Message?
+                                ): Boolean {
+                                    if (isDisposed || resultMsg == null) return false
+                                    val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                                    val newPopup = WebView(ctx).apply {
+                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                                        val popupCm = CookieManager.getInstance()
+                                        popupCm.setAcceptCookie(true)
+                                        popupCm.setAcceptThirdPartyCookies(this, true)
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.databaseEnabled = true
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(
+                                                v: WebView?,
+                                                request: WebResourceRequest?
+                                            ): Boolean {
+                                                val u = request?.url?.toString().orEmpty()
+                                                return !(u.startsWith("http://") || u.startsWith("https://"))
+                                            }
+
+                                            override fun onPageFinished(v: WebView?, url: String?) {
+                                                super.onPageFinished(v, url)
+                                                runCatching { CookieManager.getInstance().flush() }
+                                            }
+                                        }
+                                        webChromeClient = object : WebChromeClient() {
+                                            override fun onCloseWindow(window: WebView?) {
+                                                destroyWebViewSafely(window)
+                                                if (popupWebView === window) popupWebView = null
+                                                inspectCookiesAndCapture(webViewRef, manual = false)
+                                            }
+                                        }
+                                    }
+                                    destroyWebViewSafely(popupWebView)
+                                    popupWebView = newPopup
+                                    transport.webView = newPopup
+                                    resultMsg.sendToTarget()
+                                    return true
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    if (isDisposed) return true
+                                    val nextUrl = request?.url?.toString().orEmpty()
+                                    if (nextUrl.startsWith("http://") || nextUrl.startsWith("https://")) {
+                                        if (request?.isForMainFrame != false) {
+                                            currentUrl = nextUrl
+                                            if (statusIsError) {
+                                                statusMessage = null
+                                                statusIsError = false
+                                            }
+                                        }
+                                        return false
+                                    }
+                                    // Block intent://, instagram://, fb:// app handoff links that freeze WebView
+                                    return true
+                                }
+
+                                override fun doUpdateVisitedHistory(
+                                    view: WebView?,
+                                    url: String?,
+                                    isReload: Boolean
+                                ) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
+                                    currentUrl = url
+                                    val lower = url.lowercase()
+                                    if (lower.contains("/challenge") || lower.contains("/checkpoint")) {
+                                        wasOnChallengePage = true
+                                    } else if (!isInstagramAuthGateUrl(url)) {
+                                        if (wasOnChallengePage) {
+                                            wasOnChallengePage = false
+                                            rejectedSessionId = ""
+                                            initialSessionId = ""
+                                        }
+                                        inspectCookiesAndCapture(view, manual = false)
+                                    }
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
+                                    currentUrl = url
+                                    runCatching { CookieManager.getInstance().flush() }
+                                    val lower = url.lowercase()
+                                    if (lower.contains("/challenge") || lower.contains("/checkpoint")) {
+                                        wasOnChallengePage = true
+                                    } else if (!isInstagramAuthGateUrl(url)) {
+                                        if (wasOnChallengePage) {
+                                            wasOnChallengePage = false
+                                            rejectedSessionId = ""
+                                            initialSessionId = ""
+                                        }
+                                        inspectCookiesAndCapture(view, manual = false)
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    super.onReceivedError(view, request, error)
+                                    if (!isDisposed && request?.isForMainFrame == true) {
+                                        statusIsError = true
+                                        statusMessage = error?.description?.toString()?.takeIf { it.isNotBlank() }
+                                            ?: "Network error loading Instagram."
+                                    }
+                                }
+                            }
+
+                            requestFocus()
+                            loadUrl(initialUrl.ifBlank { InstagramClient.LOGIN_URL })
+                            webViewRef = this
+                        }
+                    },
+                    onRelease = { wv ->
+                        destroyWebViewSafely(wv)
+                        if (webViewRef === wv) webViewRef = null
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Bottom actions: Paste Cookie (supports header, sessionid, JSON, Netscape) + Save & Continue
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.background)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = {
+                        cookieError = null
+                        showCookieDialog = true
+                    },
+                    enabled = !isVerifying,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.buttonContainer,
+                        contentColor = colors.textPrimary
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("instagram_login_paste_cookie_button")
+                ) {
+                    Text("Cookie", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                Button(
+                    onClick = { inspectCookiesAndCapture(webViewRef, manual = true) },
+                    enabled = !isVerifying,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryButtonBg,
+                        contentColor = colors.primaryButtonText
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("instagram_login_save_button")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            color = colors.primaryButtonText,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text(stringResource(R.string.instagram_save_continue), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // In-sheet popup overlay for Meta 2FA / reCAPTCHA / Accounts Center popups
+        val activePopup = popupWebView
+        if (activePopup != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.background)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SettingsCircleIconButton(
+                        icon = appIcon(AppIconRole.CLOSE),
+                        contentDescription = "Close verification popup",
+                        onClick = {
+                            destroyWebViewSafely(activePopup)
+                            popupWebView = null
+                            inspectCookiesAndCapture(webViewRef, manual = false)
+                        },
+                        colors = colors
+                    )
+                    Text(
+                        text = "Verification Window",
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(Color.White)
+                ) {
+                    androidx.compose.runtime.key(activePopup) {
+                        AndroidView(
+                            factory = { activePopup },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
     }
 
     if (showCookieDialog) {
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showCookieDialog = false },
+            onDismissRequest = { if (!isVerifying) showCookieDialog = false },
             containerColor = colors.sheetBackground,
             titleContentColor = colors.textPrimary,
             textContentColor = colors.textSecondary,
             title = {
                 Text(
-                    text = "Paste Instagram Cookie",
+                    text = "Import Instagram Cookie",
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
                 )
@@ -454,7 +802,7 @@ internal fun InstagramLoginSheet(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Sign in once in Chrome or another browser, then paste your sessionid value or full Cookie header to bypass reCAPTCHA completely. Saved encrypted locally on this device.",
+                        text = "Sign in using Chrome or Firefox, then paste your sessionid, full Cookie header, Cookie-Editor JSON, or Netscape cookies.txt. The session is verified live and encrypted locally on this device.",
                         fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         color = colors.textSecondary
@@ -467,7 +815,7 @@ internal fun InstagramLoginSheet(
                         },
                         placeholder = {
                             Text(
-                                text = "sessionid=... or full Cookie header",
+                                text = "sessionid=..., Cookie header, or JSON",
                                 color = colors.textSecondary,
                                 fontSize = 12.5.sp
                             )
@@ -475,6 +823,24 @@ internal fun InstagramLoginSheet(
                         singleLine = false,
                         maxLines = 4,
                         isError = !cookieError.isNullOrBlank(),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    val pasted = clipboard.getText()?.text.orEmpty()
+                                    if (pasted.isNotBlank()) {
+                                        cookieInput = pasted
+                                        cookieError = null
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = appIcon(AppIconRole.PASTE),
+                                    contentDescription = "Paste from clipboard",
+                                    tint = colors.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        },
                         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                             focusedTextColor = colors.textPrimary,
                             unfocusedTextColor = colors.textPrimary,
@@ -492,13 +858,15 @@ internal fun InstagramLoginSheet(
                         Text(
                             text = cookieError.orEmpty(),
                             color = colors.danger,
-                            fontSize = 11.5.sp
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
                         )
                     }
                 }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(
+                    enabled = !isVerifying,
                     onClick = { showCookieDialog = false }
                 ) {
                     Text("Cancel", color = colors.textSecondary)
@@ -506,18 +874,18 @@ internal fun InstagramLoginSheet(
             },
             confirmButton = {
                 Button(
+                    enabled = !isVerifying && cookieInput.isNotBlank(),
                     onClick = {
-                        val saved = InstagramSessionStore.saveManualSession(
+                        val candidate = InstagramSessionStore.buildManualSessionCandidate(
                             context = context,
                             rawInput = cookieInput,
                             userAgent = defaultMobileUa.ifBlank { null }
                         )
-                        if (saved != null) {
-                            showCookieDialog = false
-                            autoCompleted = true
-                            latestOnCaptured(saved)
+                        if (candidate != null) {
+                            cookieError = null
+                            verifyAndCommit(candidate, fromManualAction = true, fromCookieDialog = true)
                         } else {
-                            cookieError = "Invalid cookie. Paste a valid sessionid value or full Cookie header."
+                            cookieError = "Could not find a valid sessionid. Paste a sessionid value, Cookie header, JSON export, or cookies.txt."
                         }
                     },
                     shape = CircleShape,
@@ -527,7 +895,15 @@ internal fun InstagramLoginSheet(
                     ),
                     modifier = Modifier.testTag("instagram_cookie_save_confirm_button")
                 ) {
-                    Text("Save", fontWeight = FontWeight.Bold)
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            color = colors.primaryButtonText,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Text("Verify & Save", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         )

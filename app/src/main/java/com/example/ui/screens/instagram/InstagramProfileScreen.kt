@@ -466,6 +466,7 @@ fun InstagramProfileScreen(
         if (showLoginSheet) {
             InstagramLoginSheet(
                 colors = colors,
+                initialUrl = profileState.issue.challengeUrl.ifBlank { com.example.network.InstagramClient.LOGIN_URL },
                 onSessionCaptured = { captured ->
                     showLoginSheet = false
                     igViewModel.onWebSessionCaptured(captured)

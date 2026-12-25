@@ -107,6 +107,7 @@ fun InstagramScreen(
     val accent = LocalAccentColor.current
 
     var showLoginSheet by rememberSaveable { mutableStateOf(false) }
+    var loginInitialUrl by rememberSaveable { mutableStateOf(com.example.network.InstagramClient.LOGIN_URL) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
     var showLookupSheet by rememberSaveable { mutableStateOf(false) }
     var activePostViewerId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -274,7 +275,10 @@ fun InstagramScreen(
                             title = "Connect Instagram",
                             subtitle = "Sign in through Instagram Web to browse your Feed, Stories, Actor Profiles, and account Bookmarks (Saved). Cookies stay encrypted on this device only.",
                             actionLabel = stringResource(R.string.instagram_sign_in_web),
-                            onAction = { showLoginSheet = true },
+                            onAction = {
+                                loginInitialUrl = com.example.network.InstagramClient.LOGIN_URL
+                                showLoginSheet = true
+                            },
                             colors = colors,
                             useInstagramIcon = true,
                             modifier = Modifier.widthIn(max = 520.dp)
@@ -292,7 +296,10 @@ fun InstagramScreen(
                         onOpenProfile = onOpenProfile,
                         onOpenPost = { activePostViewerId = it.id },
                         onToggleBookmark = { igViewModel.toggleBookmark(it) },
-                        onReAuth = { showLoginSheet = true }
+                        onReAuth = {
+                            loginInitialUrl = state.feedIssue.challengeUrl.ifBlank { com.example.network.InstagramClient.LOGIN_URL }
+                            showLoginSheet = true
+                        }
                     )
                 } else {
                     InstagramSavedTabContent(
@@ -302,7 +309,10 @@ fun InstagramScreen(
                         onRefresh = { igViewModel.refreshSaved(force = true) },
                         onLoadMore = { igViewModel.loadMoreSaved() },
                         onOpenPost = { activePostViewerId = it.id },
-                        onReAuth = { showLoginSheet = true }
+                        onReAuth = {
+                            loginInitialUrl = state.savedIssue.challengeUrl.ifBlank { com.example.network.InstagramClient.LOGIN_URL }
+                            showLoginSheet = true
+                        }
                     )
                 }
             }
@@ -346,11 +356,16 @@ fun InstagramScreen(
         if (showLoginSheet) {
             InstagramLoginSheet(
                 colors = colors,
+                initialUrl = loginInitialUrl,
                 onSessionCaptured = { captured ->
                     showLoginSheet = false
+                    loginInitialUrl = com.example.network.InstagramClient.LOGIN_URL
                     igViewModel.onWebSessionCaptured(captured)
                 },
-                onDismiss = { showLoginSheet = false }
+                onDismiss = {
+                    showLoginSheet = false
+                    loginInitialUrl = com.example.network.InstagramClient.LOGIN_URL
+                }
             )
         }
     }
@@ -359,7 +374,10 @@ fun InstagramScreen(
         InstagramAccountSheet(
             session = state.session,
             colors = colors,
-            onSignInWeb = { showLoginSheet = true },
+            onSignInWeb = {
+                loginInitialUrl = com.example.network.InstagramClient.LOGIN_URL
+                showLoginSheet = true
+            },
             onOpenOwnProfile = onOpenProfile,
             onSignOut = { igViewModel.signOut() },
             onDismiss = { showAccountSheet = false }

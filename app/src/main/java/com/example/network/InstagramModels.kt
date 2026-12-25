@@ -10,6 +10,7 @@ data class InstagramSession(
     val mid: String = "",
     val igDid: String = "",
     val rur: String = "",
+    val wwwClaim: String = "",
     val rawCookieHeader: String = "",
     val userAgent: String = DEFAULT_WEB_USER_AGENT,
     val username: String = "",
@@ -43,7 +44,7 @@ data class InstagramSession(
 
     companion object {
         const val DEFAULT_WEB_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 }
 
@@ -142,7 +143,10 @@ data class InstagramPagedResult<T>(
 sealed class InstagramApiResult<out T> {
     data class Success<T>(val data: T) : InstagramApiResult<T>()
     data class AuthRequired(val message: String = "Session expired. Please sign in again.") : InstagramApiResult<Nothing>()
-    data class ChallengeRequired(val message: String = "Instagram requested verification. Open Web Sign-In to complete the check.") : InstagramApiResult<Nothing>()
+    data class ChallengeRequired(
+        val message: String = "Instagram requested verification. Open Web Sign-In to complete the check.",
+        val challengeUrl: String = ""
+    ) : InstagramApiResult<Nothing>()
     data class RateLimited(val message: String = "Instagram rate limit reached. Please wait a moment before retrying.") : InstagramApiResult<Nothing>()
     data class Error(val message: String) : InstagramApiResult<Nothing>()
 }

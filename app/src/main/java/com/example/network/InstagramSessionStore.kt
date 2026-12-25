@@ -8,7 +8,10 @@ import android.webkit.CookieManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.net.URLDecoder
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -27,18 +30,30 @@ object InstagramSessionStore {
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
 
+    private val INSTAGRAM_COOKIE_URLS = listOf(
+        "https://www.instagram.com/",
+        "https://instagram.com/",
+        "https://m.instagram.com/",
+        "https://i.instagram.com/",
+        "https://www.instagram.com/accounts/login/"
+    )
+
     private val _session = MutableStateFlow(InstagramSession())
     val session: StateFlow<InstagramSession> = _session.asStateFlow()
 
     @Volatile
     private var loadedFromDisk = false
 
+    @Volatile
+    private var appContextRef: WeakReference<Context>? = null
+
     fun load(context: Context): InstagramSession {
+        val appCtx = context.applicationContext
+        appContextRef = WeakReference(appCtx)
         if (loadedFromDisk) return _session.value
         synchronized(this) {
             if (loadedFromDisk) return _session.value
             loadedFromDisk = true
-            val appCtx = context.applicationContext
             val decrypted = runCatching {
                 val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 val encoded = prefs.getString(KEY_PAYLOAD, null)?.takeIf { it.isNotBlank() } ?: return@runCatching null
@@ -50,104 +65,241 @@ object InstagramSessionStore {
         }
     }
 
-    fun saveWebViewCookies(
+    /**
+     * Reads and merges Instagram cookies across all subdomains (www, root, m, i)
+     * plus an optional JavaScript `document.cookie` string.
+     */
+    fun readMergedWebViewCookies(
+        cookieManager: CookieManager,
+        extraJsCookies: String? = null
+    ): Map<String, String> {
+        val merged = linkedMapOf<String, String>()
+        // Lowest priority first so www.instagram.com overrides stale sibling entries
+        listOf(
+            "https://i.instagram.com/",
+            "https://m.instagram.com/",
+            "https://instagram.com/",
+            "https://www.instagram.com/accounts/login/",
+            "https://www.instagram.com/"
+        ).forEach { url ->
+            val raw = runCatching { cookieManager.getCookie(url) }.getOrNull().orEmpty()
+            if (raw.isNotBlank()) {
+                merged.putAll(parseCookieMap(raw))
+            }
+        }
+        if (!extraJsCookies.isNullOrBlank()) {
+            parseCookieMap(extraJsCookies).forEach { (k, v) ->
+                if (!merged.containsKey(k) || merged[k].isNullOrBlank()) {
+                    merged[k] = v
+                }
+            }
+        }
+        return merged
+    }
+
+    /**
+     * Builds a candidate [InstagramSession] from merged WebView cookies without persisting it yet,
+     * allowing callers to verify the session live before closing login or overwriting saved cookies.
+     */
+    fun buildSessionCandidateFromCookies(
         context: Context,
-        rawCookieHeader: String?,
+        cookieMap: Map<String, String>,
         userAgent: String?
     ): InstagramSession? {
-        val cleanedCookies = rawCookieHeader?.trim().orEmpty()
-        if (cleanedCookies.isBlank()) return null
+        if (cookieMap.isEmpty()) return null
+        val sessionId = cookieMap["sessionid"].orEmpty().trim()
+        if (sessionId.isBlank()) return null
 
-        val cookieMap = parseCookieMap(cleanedCookies)
-        val sessionId = cookieMap["sessionid"].orEmpty()
-        val dsUserId = cookieMap["ds_user_id"].orEmpty()
-        if (sessionId.isBlank() || dsUserId.isBlank()) return null
+        val dsUserId = cookieMap["ds_user_id"].orEmpty().trim().ifBlank {
+            extractUserIdFromSessionId(sessionId)
+        }
+        if (dsUserId.isBlank()) return null
+
+        val normalizedMap = LinkedHashMap<String, String>(cookieMap)
+        normalizedMap["sessionid"] = sessionId
+        normalizedMap["ds_user_id"] = dsUserId
+        val normalizedHeader = normalizedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
 
         val previous = load(context)
+        val sameUser = previous.dsUserId == dsUserId
         val sanitizedUa = sanitizeWebViewUserAgent(userAgent)
             ?: previous.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
-        val sameUser = previous.dsUserId == dsUserId
 
-        val updated = InstagramSession(
+        return InstagramSession(
             sessionId = sessionId,
-            csrfToken = cookieMap["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
+            csrfToken = normalizedMap["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
             dsUserId = dsUserId,
-            mid = cookieMap["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
-            igDid = cookieMap["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
-            rur = cookieMap["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
-            rawCookieHeader = cleanedCookies,
+            mid = normalizedMap["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
+            igDid = normalizedMap["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
+            rur = normalizedMap["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
+            wwwClaim = if (sameUser) previous.wwwClaim else "",
+            rawCookieHeader = normalizedHeader,
             userAgent = sanitizedUa,
             username = if (sameUser) previous.username else "",
             fullName = if (sameUser) previous.fullName else "",
             profilePicUrl = if (sameUser) previous.profilePicUrl else "",
             savedAtMs = System.currentTimeMillis()
         )
-        persist(context, updated)
-        return updated
     }
 
     /**
-     * Parses either a full browser Cookie header (containing sessionid=...) or a bare sessionid
-     * token copied from a logged-in desktop/mobile browser session to bypass WebView reCAPTCHA loops.
+     * Parses manual cookie input supporting:
+     * 1. Full HTTP `Cookie:` header (`sessionid=...; csrftoken=...`)
+     * 2. Bare `sessionid` token
+     * 3. JSON array exported by browser extensions (Cookie-Editor / EditThisCookie)
+     * 4. Netscape `cookies.txt` tab-separated lines
      */
-    fun saveManualSession(
-        context: Context,
-        rawInput: String?,
-        userAgent: String? = null
-    ): InstagramSession? {
+    fun parseManualCookieInput(rawInput: String?): Map<String, String> {
         val cleaned = rawInput
             ?.trim()
             ?.removePrefix("Cookie:")
             ?.removePrefix("cookie:")
             ?.trim()
             .orEmpty()
-        if (cleaned.isBlank()) return null
+        if (cleaned.isBlank()) return emptyMap()
 
-        val cookieHeader = if (cleaned.contains("sessionid=")) {
-            cleaned
-        } else if (!cleaned.contains(';') && !cleaned.contains('=') && cleaned.length >= 16) {
-            "sessionid=$cleaned"
-        } else {
-            return null
+        // 1) JSON array from browser cookie extensions
+        if (cleaned.startsWith("[")) {
+            val fromJson = runCatching {
+                val arr = JSONArray(cleaned)
+                val map = linkedMapOf<String, String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val domain = obj.optString("domain").lowercase()
+                    if (domain.isNotBlank() && !domain.contains("instagram")) continue
+                    val name = obj.optString("name").trim()
+                    val value = obj.optString("value").trim()
+                    if (name.isNotEmpty() && value.isNotEmpty()) {
+                        map[name] = value
+                    }
+                }
+                map
+            }.getOrDefault(emptyMap())
+            if (fromJson.isNotEmpty()) return fromJson
         }
 
-        val map = parseCookieMap(cookieHeader).toMutableMap()
-        val sessionId = map["sessionid"].orEmpty().trim()
-        if (sessionId.isBlank()) return null
-
-        val dsUserId = map["ds_user_id"].orEmpty().trim().ifBlank {
-            extractUserIdFromSessionId(sessionId)
+        // 2) Netscape cookies.txt format (tab-separated, >= 7 columns)
+        if (cleaned.contains('\t')) {
+            val map = linkedMapOf<String, String>()
+            cleaned.lineSequence().forEach { line ->
+                val t = line.trim()
+                if (t.isEmpty() || t.startsWith("#")) return@forEach
+                val cols = t.split('\t')
+                if (cols.size >= 7) {
+                    val domain = cols[0].lowercase()
+                    if (domain.contains("instagram")) {
+                        val name = cols[5].trim()
+                        val value = cols[6].trim()
+                        if (name.isNotEmpty() && value.isNotEmpty()) {
+                            map[name] = value
+                        }
+                    }
+                }
+            }
+            if (map.isNotEmpty()) return map
         }
-        if (dsUserId.isBlank()) return null
-        map["ds_user_id"] = dsUserId
 
-        val normalizedHeader = map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
-        val previous = load(context)
-        val sameUser = previous.dsUserId == dsUserId
-        val resolvedUa = sanitizeWebViewUserAgent(userAgent)
-            ?: previous.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+        // 3) Standard semicolon-separated Cookie header (possibly multi-line)
+        val flattened = cleaned.replace("\r", " ").replace("\n", "; ")
+        if (flattened.contains("sessionid=")) {
+            return parseCookieMap(flattened)
+        }
 
-        val updated = InstagramSession(
-            sessionId = sessionId,
-            csrfToken = map["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
-            dsUserId = dsUserId,
-            mid = map["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
-            igDid = map["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
-            rur = map["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
-            rawCookieHeader = normalizedHeader,
-            userAgent = resolvedUa,
-            username = if (sameUser) previous.username else "",
-            fullName = if (sameUser) previous.fullName else "",
-            profilePicUrl = if (sameUser) previous.profilePicUrl else "",
-            savedAtMs = System.currentTimeMillis()
-        )
-        persist(context, updated)
-        return updated
+        // 4) Bare sessionid token (e.g. `12345678%3Aabcd%3A12`)
+        if (!cleaned.contains(';') && !cleaned.contains('=') && !cleaned.contains(' ') && cleaned.length >= 16) {
+            return linkedMapOf("sessionid" to cleaned)
+        }
+
+        return emptyMap()
     }
 
-    private fun extractUserIdFromSessionId(sessionId: String): String {
+    fun buildManualSessionCandidate(
+        context: Context,
+        rawInput: String?,
+        userAgent: String? = null
+    ): InstagramSession? {
+        val map = parseManualCookieInput(rawInput)
+        if (map.isEmpty()) return null
+        return buildSessionCandidateFromCookies(context, map, userAgent)
+    }
+
+    fun commitSession(context: Context, session: InstagramSession): InstagramSession {
+        persist(context, session)
+        return session
+    }
+
+    fun saveWebViewCookies(
+        context: Context,
+        rawCookieHeader: String?,
+        userAgent: String?
+    ): InstagramSession? {
+        val map = parseCookieMap(rawCookieHeader.orEmpty())
+        val candidate = buildSessionCandidateFromCookies(context, map, userAgent) ?: return null
+        persist(context, candidate)
+        return candidate
+    }
+
+    /**
+     * Convenience wrapper that parses and immediately persists a manual session.
+     */
+    fun saveManualSession(
+        context: Context,
+        rawInput: String?,
+        userAgent: String? = null
+    ): InstagramSession? {
+        val candidate = buildManualSessionCandidate(context, rawInput, userAgent) ?: return null
+        persist(context, candidate)
+        return candidate
+    }
+
+    /**
+     * Merges rotated `Set-Cookie` values and `x-ig-set-www-claim` returned by Instagram API calls
+     * so `csrftoken`, `mid`, `rur`, and claim headers stay valid without forcing re-login.
+     */
+    fun mergeResponseMetadata(
+        setCookieHeaders: List<String>,
+        wwwClaimHeader: String?
+    ) {
+        val ctx = appContextRef?.get() ?: return
+        val current = _session.value
+        if (!current.isLoggedIn) return
+
+        val updates = linkedMapOf<String, String>()
+        setCookieHeaders.forEach { header ->
+            val firstPair = header.substringBefore(';').trim()
+            val idx = firstPair.indexOf('=')
+            if (idx > 0) {
+                val name = firstPair.substring(0, idx).trim()
+                val value = firstPair.substring(idx + 1).trim()
+                if (name.isNotEmpty() && value.isNotEmpty() && !value.equals("deleted", ignoreCase = true)) {
+                    updates[name] = value
+                }
+            }
+        }
+        val cleanClaim = wwwClaimHeader?.trim().orEmpty().takeIf { it.isNotBlank() && it != "0" }
+        if (updates.isEmpty() && (cleanClaim == null || cleanClaim == current.wwwClaim)) return
+
+        val mergedMap = parseCookieMap(current.rawCookieHeader).toMutableMap()
+        updates.forEach { (k, v) -> mergedMap[k] = v }
+
+        val updated = current.copy(
+            sessionId = updates["sessionid"] ?: current.sessionId,
+            csrfToken = updates["csrftoken"] ?: current.csrfToken,
+            dsUserId = updates["ds_user_id"] ?: current.dsUserId,
+            mid = updates["mid"] ?: current.mid,
+            igDid = updates["ig_did"] ?: current.igDid,
+            rur = updates["rur"] ?: current.rur,
+            wwwClaim = cleanClaim ?: current.wwwClaim,
+            rawCookieHeader = mergedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        )
+        if (updated != current) {
+            persist(ctx, updated)
+        }
+    }
+
+    fun extractUserIdFromSessionId(sessionId: String): String {
         val decoded = runCatching {
-            java.net.URLDecoder.decode(sessionId, "UTF-8")
+            URLDecoder.decode(sessionId, "UTF-8")
         }.getOrDefault(sessionId)
         val prefix = decoded.substringBefore(':').trim()
         return if (prefix.isNotEmpty() && prefix.all { it.isDigit() }) prefix else ""
@@ -169,6 +321,42 @@ object InstagramSessionStore {
         persist(context, updated)
     }
 
+    fun clearAllInstagramWebCookies(cookieManager: CookieManager) {
+        runCatching {
+            val allNames = linkedSetOf<String>()
+            INSTAGRAM_COOKIE_URLS.forEach { url ->
+                val raw = runCatching { cookieManager.getCookie(url) }.getOrNull().orEmpty()
+                allNames.addAll(parseCookieMap(raw).keys)
+            }
+            // Also proactively expire common Instagram tracking/auth cookies in case they are scoped differently
+            allNames.addAll(
+                listOf(
+                    "sessionid", "ds_user_id", "csrftoken", "mid", "ig_did",
+                    "ig_nrcb", "rur", "datr", "shbid", "shbts", "ps_l", "ps_n"
+                )
+            )
+            val targets = listOf(
+                "https://www.instagram.com",
+                "https://instagram.com",
+                "https://m.instagram.com",
+                "https://i.instagram.com"
+            )
+            targets.forEach { url ->
+                allNames.forEach { cookieName ->
+                    cookieManager.setCookie(
+                        url,
+                        "$cookieName=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Domain=.instagram.com"
+                    )
+                    cookieManager.setCookie(
+                        url,
+                        "$cookieName=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
+                    )
+                }
+            }
+            cookieManager.flush()
+        }
+    }
+
     fun clearSession(context: Context) {
         val appCtx = context.applicationContext
         runCatching {
@@ -178,19 +366,7 @@ object InstagramSessionStore {
                 .apply()
         }
         runCatching {
-            val cm = CookieManager.getInstance()
-            val igCookies = cm.getCookie("https://www.instagram.com").orEmpty()
-            parseCookieMap(igCookies).keys.forEach { cookieName ->
-                cm.setCookie(
-                    "https://www.instagram.com",
-                    "$cookieName=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; Domain=.instagram.com"
-                )
-                cm.setCookie(
-                    "https://www.instagram.com",
-                    "$cookieName=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/"
-                )
-            }
-            cm.flush()
+            clearAllInstagramWebCookies(CookieManager.getInstance())
         }
         loadedFromDisk = true
         _session.value = InstagramSession()
@@ -207,8 +383,24 @@ object InstagramSessionStore {
             .takeIf { it.isNotBlank() }
     }
 
+    internal fun parseCookieMap(rawHeader: String): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        rawHeader.split(';').forEach { part ->
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val k = part.substring(0, idx).trim()
+                val v = part.substring(idx + 1).trim()
+                if (k.isNotEmpty() && v.isNotEmpty() && !v.equals("null", ignoreCase = true)) {
+                    result[k] = v
+                }
+            }
+        }
+        return result
+    }
+
     private fun persist(context: Context, session: InstagramSession) {
         val appCtx = context.applicationContext
+        appContextRef = WeakReference(appCtx)
         val encodedJson = encodeSession(session)
         runCatching {
             val encrypted = encryptString(encodedJson)
@@ -221,21 +413,6 @@ object InstagramSessionStore {
         _session.value = session
     }
 
-    private fun parseCookieMap(rawHeader: String): Map<String, String> {
-        val result = linkedMapOf<String, String>()
-        rawHeader.split(';').forEach { part ->
-            val idx = part.indexOf('=')
-            if (idx > 0) {
-                val k = part.substring(0, idx).trim()
-                val v = part.substring(idx + 1).trim()
-                if (k.isNotEmpty() && v.isNotEmpty()) {
-                    result[k] = v
-                }
-            }
-        }
-        return result
-    }
-
     private fun encodeSession(session: InstagramSession): String {
         return JSONObject().apply {
             put("sessionId", session.sessionId)
@@ -244,6 +421,7 @@ object InstagramSessionStore {
             put("mid", session.mid)
             put("igDid", session.igDid)
             put("rur", session.rur)
+            put("wwwClaim", session.wwwClaim)
             put("rawCookieHeader", session.rawCookieHeader)
             put("userAgent", session.userAgent)
             put("username", session.username)
@@ -263,6 +441,7 @@ object InstagramSessionStore {
                 mid = obj.optString("mid"),
                 igDid = obj.optString("igDid"),
                 rur = obj.optString("rur"),
+                wwwClaim = obj.optString("wwwClaim"),
                 rawCookieHeader = obj.optString("rawCookieHeader"),
                 userAgent = obj.optString("userAgent").ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT },
                 username = obj.optString("username"),

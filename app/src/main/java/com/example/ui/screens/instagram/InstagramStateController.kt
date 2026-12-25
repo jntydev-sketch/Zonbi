@@ -33,7 +33,8 @@ enum class InstagramIssueKind {
 
 data class InstagramUiIssue(
     val kind: InstagramIssueKind = InstagramIssueKind.NONE,
-    val message: String = ""
+    val message: String = "",
+    val challengeUrl: String = ""
 )
 
 data class InstagramHubUiState(
@@ -515,7 +516,11 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
     private fun mapIssue(result: InstagramApiResult<*>): InstagramUiIssue {
         return when (result) {
             is InstagramApiResult.AuthRequired -> InstagramUiIssue(InstagramIssueKind.AUTH_REQUIRED, result.message)
-            is InstagramApiResult.ChallengeRequired -> InstagramUiIssue(InstagramIssueKind.CHALLENGE_REQUIRED, result.message)
+            is InstagramApiResult.ChallengeRequired -> InstagramUiIssue(
+                kind = InstagramIssueKind.CHALLENGE_REQUIRED,
+                message = result.message,
+                challengeUrl = result.challengeUrl
+            )
             is InstagramApiResult.RateLimited -> InstagramUiIssue(InstagramIssueKind.RATE_LIMITED, result.message)
             is InstagramApiResult.Error -> InstagramUiIssue(InstagramIssueKind.ERROR, result.message)
             is InstagramApiResult.Success -> InstagramUiIssue()

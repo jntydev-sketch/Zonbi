@@ -1,6 +1,12 @@
 package com.example.ui.components.glass
 
+import android.graphics.BlurMaskFilter
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import android.graphics.RectF
+import android.os.Build
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.calculateTargetValue
@@ -10,24 +16,23 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,14 +53,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -74,16 +83,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.RouteLayer
 import com.example.ui.ScreenState
 import com.example.ui.components.SafeScreenBackHandler
+import com.example.ui.screens.LocalHazeState
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.LocalFloridColors
 import com.example.ui.theme.LocalVaultPalette
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeChild
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -91,12 +106,13 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Immutable
 data class RadialNavDestination(
     val id: String,
-    val label: String,
+    @param:StringRes val labelRes: Int,
     val targetScreen: ScreenState,
     val iconRole: AppIconRole? = null,
     @param:DrawableRes val drawableRes: Int? = null,
@@ -111,32 +127,32 @@ data class RadialNavDestination(
 fun buildRadialPrimaryDestinations(): List<RadialNavDestination> = listOf(
     RadialNavDestination(
         id = "home",
-        label = "Home",
+        labelRes = R.string.nav_home,
         targetScreen = ScreenState.Home,
         iconRole = AppIconRole.HOME
     ),
     RadialNavDestination(
         id = "actor_studio",
-        label = "Directory",
+        labelRes = R.string.nav_directory,
         targetScreen = ScreenState.ActorStudio,
         iconRole = AppIconRole.DIRECTORY
     ),
     RadialNavDestination(
         id = "saved",
-        label = "Saved",
+        labelRes = R.string.nav_saved,
         targetScreen = ScreenState.Saved,
         iconRole = AppIconRole.BOOKMARK
     ),
     RadialNavDestination(
         id = "settings",
-        label = "Settings",
+        labelRes = R.string.nav_settings,
         targetScreen = ScreenState.Settings,
         iconRole = AppIconRole.SETTINGS
     )
 )
 
 /**
- * Outer scrollable arc: remaining app screens that are not kept in their original headers.
+ * Outer scrollable arc: remaining app screens not kept in their original headers.
  * Home keeps Notifications/History/Saved, Onlyhaven keeps Saved, and Kanime keeps K-History/K-Saved.
  */
 fun buildRadialSecondaryDestinations(
@@ -145,45 +161,45 @@ fun buildRadialSecondaryDestinations(
 ): List<RadialNavDestination> = listOf(
     RadialNavDestination(
         id = "onlyhaven",
-        label = "Onlyhaven",
+        labelRes = R.string.nav_onlyhaven,
         targetScreen = ScreenState.Onlyhaven,
         iconRole = AppIconRole.ONLYHAVEN
     ),
     RadialNavDestination(
         id = "kanime",
-        label = "Kanime",
+        labelRes = R.string.nav_kanime,
         targetScreen = ScreenState.Kanime,
         iconRole = AppIconRole.FIRE
     ),
     RadialNavDestination(
         id = "downloads",
-        label = "Downloads",
+        labelRes = R.string.nav_downloads,
         targetScreen = ScreenState.Downloads,
         iconRole = AppIconRole.DOWNLOAD,
         badgeCount = activeDownloadsCount
     ),
     RadialNavDestination(
         id = "instagram",
-        label = "Instagram",
+        labelRes = R.string.nav_instagram,
         targetScreen = ScreenState.Instagram,
         drawableRes = R.drawable.ic_instagram,
         showDot = isInstagramLoggedIn
     ),
     RadialNavDestination(
         id = "pawchive",
-        label = "Pawchive",
+        labelRes = R.string.nav_pawchive,
         targetScreen = ScreenState.Pawchive,
         iconRole = AppIconRole.PAW
     ),
     RadialNavDestination(
         id = "ekentai",
-        label = "E-Kentai",
+        labelRes = R.string.nav_ekentai,
         targetScreen = ScreenState.EKentai,
         iconRole = AppIconRole.EKENTAI
     ),
     RadialNavDestination(
         id = "manhwa",
-        label = "Manhwa",
+        labelRes = R.string.nav_manhwa,
         targetScreen = ScreenState.Manhwa,
         iconRole = AppIconRole.BOOK_OPEN
     )
@@ -192,13 +208,68 @@ fun buildRadialSecondaryDestinations(
 private const val TriggerSizeDp = 56f
 private const val TriggerStartPaddingDp = 16f
 private const val TriggerBottomPaddingDp = 14f
-private const val InnerItemCircleSizeDp = 48f
-private const val OuterItemCircleSizeDp = 48f
-private const val InnerArcBandWidthDp = 84f
-private const val OuterArcBandWidthDp = 88f
+private const val ItemCircleSizeDp = 48f
+private const val ItemLabelGapDp = 3f
+private const val InnerArcBandWidthDp = 90f
+private const val OuterArcBandWidthDp = 94f
 private const val ArcStartAngleDeg = -86f
-private const val ArcEndAngleDeg = -4f
-private const val VisibleArcSpanDeg = ArcEndAngleDeg - ArcStartAngleDeg // 82 deg
+private const val ArcEndAngleDeg = -6f
+private const val VisibleArcSpanDeg = ArcEndAngleDeg - ArcStartAngleDeg // 80 deg
+private const val ArcEndCapPaddingDeg = 4f
+private const val FullRibbonSweepDeg = VisibleArcSpanDeg + ArcEndCapPaddingDeg * 2f
+
+private val CoreTabIds = setOf("home", "actor_studio", "onlyhaven", "kanime", "settings")
+
+private fun createArcRibbonShape(
+    centerX: Float,
+    centerY: Float,
+    radius: Float,
+    bandWidth: Float,
+    startAngleDeg: Float,
+    sweepAngleDeg: Float
+): Shape = GenericShape { _, _ ->
+    if (radius > 1f && bandWidth > 1f && sweepAngleDeg > 0.5f) {
+        val strokePath = AndroidPath().apply {
+            addArc(
+                RectF(
+                    centerX - radius,
+                    centerY - radius,
+                    centerX + radius,
+                    centerY + radius
+                ),
+                startAngleDeg,
+                sweepAngleDeg
+            )
+        }
+        val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeWidth = bandWidth
+            strokeCap = AndroidPaint.Cap.ROUND
+            strokeJoin = AndroidPaint.Join.ROUND
+        }
+        val fillPath = AndroidPath()
+        strokePaint.getFillPath(strokePath, fillPath)
+        addPath(fillPath.asComposePath())
+    }
+}
+
+private fun isPointInRibbon(
+    x: Float,
+    y: Float,
+    anchorX: Float,
+    anchorY: Float,
+    radius: Float,
+    halfBand: Float,
+    startDeg: Float,
+    endDeg: Float
+): Boolean {
+    val dx = x - anchorX
+    val dy = y - anchorY
+    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+    if (dist < radius - halfBand || dist > radius + halfBand) return false
+    val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+    return angleDeg in (startDeg - 8f)..(endDeg + 8f)
+}
 
 /**
  * Bottom-left floating 3-line circular button that expands with a spring transition
@@ -210,7 +281,6 @@ private const val VisibleArcSpanDeg = ArcEndAngleDeg - ArcStartAngleDeg // 82 de
 fun RadialArcNavigation(
     selectedTabId: String,
     currentScreen: ScreenState,
-    @Suppress("UNUSED_PARAMETER") unreadNotificationsCount: Int,
     activeDownloadsCount: Int,
     isInstagramLoggedIn: Boolean,
     onNavigate: (ScreenState) -> Unit,
@@ -221,11 +291,16 @@ fun RadialArcNavigation(
     val florid = LocalFloridColors.current
     val colorScheme = MaterialTheme.colorScheme
     val accent = LocalAccentColor.current
+    val onAccentColor = remember(accent) {
+        if (accent.luminance() > 0.55f) Color.Black else Color.White
+    }
+    val hazeState = LocalHazeState.current
     val isLight = !florid.isDark
     val pureBlack = !isLight && palette.bg == Color.Black
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val parentLayoutDirection = LocalLayoutDirection.current
 
     val primaryDestinations = remember { buildRadialPrimaryDestinations() }
     val secondaryDestinations = remember(
@@ -240,7 +315,8 @@ fun RadialArcNavigation(
 
     var isExpanded by remember { mutableStateOf(false) }
     val expandProgress = remember { Animatable(0f) }
-    val scrollOffsetDeg = remember { Animatable(0f) }
+    var scrollOffsetDeg by remember { mutableFloatStateOf(0f) }
+    var activeFlingJob by remember { mutableStateOf<Job?>(null) }
     var lastHapticSlot by remember { mutableIntStateOf(0) }
     var angularVelocityDegPerSec by remember { mutableFloatStateOf(0f) }
     var lastDragTimeNanos by remember { mutableStateOf(0L) }
@@ -250,6 +326,7 @@ fun RadialArcNavigation(
 
     val currentOnNavigate by rememberUpdatedState(onNavigate)
     val currentOnReselect by rememberUpdatedState(onReselectTab)
+    val currentScreenState by rememberUpdatedState(currentScreen)
 
     LaunchedEffect(isExpanded) {
         if (isExpanded) {
@@ -261,6 +338,8 @@ fun RadialArcNavigation(
                 )
             )
         } else {
+            activeFlingJob?.cancel()
+            activeFlingJob = null
             expandProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
@@ -275,35 +354,70 @@ fun RadialArcNavigation(
         isExpanded = false
     }
 
-    val surfaceBase = when {
-        pureBlack -> Color(0xFF141418).copy(alpha = 0.92f)
-        isLight -> colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
-        else -> colorScheme.surfaceContainer.copy(alpha = 0.93f)
+    // Unified surface tones across pure-black, dark, and light themes
+    val ribbonBaseColor = when {
+        pureBlack -> Color(0xFF141418)
+        isLight -> colorScheme.surfaceContainerHigh
+        else -> colorScheme.surfaceContainer
     }
-    val triggerBg = when {
-        pureBlack -> Color(0xFF18181D).copy(alpha = 0.96f)
+    val triggerBaseColor = when {
+        pureBlack -> Color(0xFF1A1A20)
+        isLight -> colorScheme.surface
         else -> colorScheme.surfaceContainerHigh
     }
-    val softRibbonShadowColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.44f)
-    val totalBadgeCount = activeDownloadsCount
+    val unselectedCircleColor = when {
+        pureBlack -> Color(0xFF22222A)
+        isLight -> colorScheme.surface
+        else -> colorScheme.surfaceContainerHighest
+    }
+    val useHaze = hazeState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val ribbonSurfaceColor = ribbonBaseColor.copy(alpha = if (useHaze) 0.72f else 0.92f)
+    val triggerSurfaceColor = triggerBaseColor.copy(alpha = if (useHaze) 0.80f else 0.96f)
+    val ribbonBlurDp = 20.dp
+    val ribbonHazeStyle = remember(ribbonBaseColor, isLight) {
+        HazeStyle(
+            backgroundColor = ribbonBaseColor,
+            tint = HazeTint(ribbonBaseColor.copy(alpha = if (isLight) 0.74f else 0.70f)),
+            blurRadius = ribbonBlurDp,
+            noiseFactor = 0f
+        )
+    }
+    val triggerHazeStyle = remember(triggerBaseColor, isLight) {
+        HazeStyle(
+            backgroundColor = triggerBaseColor,
+            tint = HazeTint(triggerBaseColor.copy(alpha = if (isLight) 0.82f else 0.78f)),
+            blurRadius = 18.dp,
+            noiseFactor = 0f
+        )
+    }
 
-    // Always anchor on the bottom-left corner regardless of RTL/LTR locale.
+    val softShadowColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.44f)
+    val totalBadgeCount = activeDownloadsCount
+    val ribbonShadowPaint = remember {
+        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            style = AndroidPaint.Style.STROKE
+            strokeCap = AndroidPaint.Cap.ROUND
+            strokeJoin = AndroidPaint.Join.ROUND
+        }
+    }
+
+    // Always anchor on the bottom-left corner regardless of RTL/LTR locale; restore parent direction inside labels.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.systemBars)
         ) {
-            val progress = expandProgress.value
-            val showOverlay = isExpanded || progress > 0.01f
+            val rawProgress = expandProgress.value
+            val clampedProgress = rawProgress.coerceIn(0f, 1f)
+            val showOverlay = isExpanded || rawProgress > 0.01f
 
             // Dim scrim that dismisses the arcs on tap
             if (showOverlay) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = (0.36f * progress).coerceIn(0f, 0.36f)))
+                        .background(Color.Black.copy(alpha = 0.36f * clampedProgress))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -316,30 +430,75 @@ fun RadialArcNavigation(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val maxW = maxWidth
                 val maxH = maxHeight
-                val maxAvailableW = maxW - (TriggerStartPaddingDp + TriggerSizeDp / 2f + 46f).dp
-                val maxAvailableH = maxH - (TriggerBottomPaddingDp + TriggerSizeDp / 2f + 76f).dp
-                val outerArcRadiusDp = minOf(maxAvailableW, maxAvailableH, 248.dp).coerceAtLeast(196.dp)
-                val innerArcRadiusDp = (outerArcRadiusDp * 0.55f).coerceIn(112.dp, 138.dp)
+                val triggerRadiusDp = (TriggerSizeDp / 2f).dp
+                val maxAvailableW = maxW - (TriggerStartPaddingDp + TriggerSizeDp / 2f + 50f).dp
+                val maxAvailableH = maxH - (TriggerBottomPaddingDp + TriggerSizeDp / 2f + 78f).dp
+                val outerArcRadiusDp = minOf(maxAvailableW, maxAvailableH, 252.dp)
+                    .coerceAtLeast(156.dp)
 
-                val triggerRadiusPx = with(density) { (TriggerSizeDp / 2f).dp.toPx() }
+                val bandScale = ((outerArcRadiusDp.value - 156f) / (228f - 156f)).coerceIn(0.74f, 1f)
+                val innerBandDp = (InnerArcBandWidthDp * bandScale).dp
+                val outerBandDp = (OuterArcBandWidthDp * bandScale).dp
+                val minRibbonGapDp = if (outerArcRadiusDp >= 220.dp) 16.dp else 10.dp
+                val innerArcRadiusDp = minOf(
+                    outerArcRadiusDp * 0.54f,
+                    outerArcRadiusDp - (outerBandDp + innerBandDp) / 2f - minRibbonGapDp
+                ).coerceAtLeast(triggerRadiusDp + innerBandDp / 2f + 6.dp)
+
+                val triggerRadiusPx = with(density) { triggerRadiusDp.toPx() }
                 val anchorXPx = with(density) { TriggerStartPaddingDp.dp.toPx() } + triggerRadiusPx
                 val outerArcRadiusPx = with(density) { outerArcRadiusDp.toPx() }
                 val innerArcRadiusPx = with(density) { innerArcRadiusDp.toPx() }
-                val innerBandWidthPx = with(density) { InnerArcBandWidthDp.dp.toPx() }
-                val outerBandWidthPx = with(density) { OuterArcBandWidthDp.dp.toPx() }
+                val innerBandWidthPx = with(density) { innerBandDp.toPx() }
+                val outerBandWidthPx = with(density) { outerBandDp.toPx() }
                 val dragThresholdRadiusPx = (innerArcRadiusPx + outerArcRadiusPx) * 0.5f
 
-                // Dynamic angular spacing prevents overlap on narrow screens
+                // Dynamic angular spacing prevents item overlap on narrow screens
                 val minOuterChordPx = with(density) { 68.dp.toPx() }
                 val outerAngleStepDeg = remember(outerArcRadiusPx, minOuterChordPx) {
                     Math.toDegrees((minOuterChordPx / outerArcRadiusPx).toDouble()).toFloat()
-                        .coerceIn(20.5f, 27f)
+                        .coerceIn(20.5f, 29f)
                 }
                 val maxScrollDeg = remember(secondaryDestinations.size, outerAngleStepDeg) {
-                    ((secondaryDestinations.size - 1) * outerAngleStepDeg - VisibleArcSpanDeg).coerceAtLeast(0f)
+                    ((secondaryDestinations.size - 1) * outerAngleStepDeg - VisibleArcSpanDeg)
+                        .coerceAtLeast(0f)
                 }
 
-                // Evenly space the 4 inner primary buttons along the full arc span
+                // Keep scrollOffsetDeg strictly valid on orientation / split-screen resize
+                LaunchedEffect(maxScrollDeg) {
+                    scrollOffsetDeg = scrollOffsetDeg.coerceIn(0f, maxScrollDeg)
+                }
+
+                // Auto-scroll outer arc when opening if the active screen lives outside the visible window
+                LaunchedEffect(isExpanded, maxScrollDeg, outerAngleStepDeg) {
+                    if (isExpanded && maxScrollDeg > 0f) {
+                        val activeIndex = secondaryDestinations.indexOfFirst { it.targetScreen == currentScreenState }
+                        if (activeIndex >= 0) {
+                            val itemAngle = ArcStartAngleDeg + activeIndex * outerAngleStepDeg - scrollOffsetDeg
+                            val safeMin = ArcStartAngleDeg + 2f
+                            val safeMax = ArcEndAngleDeg - 2f
+                            if (itemAngle < safeMin || itemAngle > safeMax) {
+                                val targetOffset = (activeIndex * outerAngleStepDeg - VisibleArcSpanDeg * 0.5f)
+                                    .coerceIn(0f, maxScrollDeg)
+                                val anim = Animatable(scrollOffsetDeg)
+                                activeFlingJob?.cancel()
+                                activeFlingJob = scope.launch {
+                                    anim.animateTo(
+                                        targetValue = targetOffset,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.86f,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        )
+                                    ) {
+                                        scrollOffsetDeg = value
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Evenly space the 4 inner primary buttons along the full visible arc span
                 val innerAngleStepDeg = remember(primaryDestinations.size) {
                     if (primaryDestinations.size > 1) {
                         VisibleArcSpanDeg / (primaryDestinations.size - 1)
@@ -356,108 +515,158 @@ fun RadialArcNavigation(
                         .onSizeChanged { containerHeightPx = it.height.toFloat() }
                         .then(
                             if (isExpanded) {
-                                Modifier.pointerInput(
-                                    maxScrollDeg,
-                                    outerAngleStepDeg,
-                                    anchorXPx,
-                                    containerHeightPx,
-                                    dragThresholdRadiusPx
-                                ) {
-                                    detectDragGestures(
-                                        onDragStart = {
-                                            angularVelocityDegPerSec = 0f
-                                            lastDragTimeNanos = System.nanoTime()
-                                            scope.launch { scrollOffsetDeg.stop() }
-                                        },
-                                        onDrag = { change, dragAmount ->
+                                Modifier
+                                    .pointerInput(
+                                        innerArcRadiusPx,
+                                        outerArcRadiusPx,
+                                        innerBandWidthPx,
+                                        outerBandWidthPx,
+                                        anchorXPx,
+                                        containerHeightPx
+                                    ) {
+                                        // Absorb taps landing on empty space inside either ribbon so menu stays open
+                                        detectTapGestures { offset ->
                                             val anchorYPx = containerHeightPx -
                                                 with(density) { TriggerBottomPaddingDp.dp.toPx() } -
                                                 triggerRadiusPx
-                                            val curr = change.position
-                                            val prev = curr - dragAmount
-                                            val distFromAnchor = hypot(
-                                                (curr.x - anchorXPx).toDouble(),
-                                                (curr.y - anchorYPx).toDouble()
-                                            ).toFloat()
-
-                                            // Rotate when dragging on/near the outer scrollable arc
-                                            if (maxScrollDeg > 0f && distFromAnchor > dragThresholdRadiusPx) {
-                                                change.consume()
-                                                val prevAngle = atan2(prev.y - anchorYPx, prev.x - anchorXPx)
-                                                val currAngle = atan2(curr.y - anchorYPx, curr.x - anchorXPx)
-                                                var deltaDeg = Math.toDegrees((currAngle - prevAngle).toDouble()).toFloat()
-                                                if (deltaDeg > 180f) deltaDeg -= 360f
-                                                if (deltaDeg < -180f) deltaDeg += 360f
-
-                                                val nowNanos = System.nanoTime()
-                                                val dtSec = ((nowNanos - lastDragTimeNanos) / 1_000_000_000f)
-                                                    .coerceIn(0.004f, 0.1f)
-                                                lastDragTimeNanos = nowNanos
-
-                                                // Dragging counter-clockwise pulls higher-index items into view
-                                                val scrollDelta = -deltaDeg
-                                                val rawNext = scrollOffsetDeg.value + scrollDelta
-                                                val dampedNext = when {
-                                                    rawNext < 0f -> rawNext * 0.35f
-                                                    rawNext > maxScrollDeg -> maxScrollDeg + (rawNext - maxScrollDeg) * 0.35f
-                                                    else -> rawNext
-                                                }
-                                                val clampedSoft = dampedNext.coerceIn(-18f, maxScrollDeg + 18f)
-                                                val instVel = scrollDelta / dtSec
-                                                angularVelocityDegPerSec =
-                                                    angularVelocityDegPerSec * 0.6f + instVel * 0.4f
-
-                                                scope.launch { scrollOffsetDeg.snapTo(clampedSoft) }
-
-                                                val slot = ((scrollOffsetDeg.value + outerAngleStepDeg * 0.5f) / outerAngleStepDeg)
-                                                    .toInt()
-                                                    .coerceIn(0, secondaryDestinations.lastIndex)
-                                                if (slot != lastHapticSlot) {
-                                                    lastHapticSlot = slot
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            val vel = angularVelocityDegPerSec.coerceIn(-650f, 650f)
-                                            scope.launch {
-                                                val curr = scrollOffsetDeg.value
-                                                if (curr < 0f || curr > maxScrollDeg) {
-                                                    scrollOffsetDeg.animateTo(
-                                                        targetValue = curr.coerceIn(0f, maxScrollDeg),
-                                                        animationSpec = spring(
-                                                            dampingRatio = 0.78f,
-                                                            stiffness = Spring.StiffnessMedium
-                                                        )
-                                                    )
-                                                } else if (abs(vel) > 30f) {
-                                                    val decay = exponentialDecay<Float>(frictionMultiplier = 2.1f)
-                                                    val projected = decay.calculateTargetValue(curr, vel)
-                                                    val clampedTarget = projected.coerceIn(0f, maxScrollDeg)
-                                                    scrollOffsetDeg.animateTo(
-                                                        targetValue = clampedTarget,
-                                                        initialVelocity = vel,
-                                                        animationSpec = spring(
-                                                            dampingRatio = 0.88f,
-                                                            stiffness = Spring.StiffnessMediumLow
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            scope.launch {
-                                                scrollOffsetDeg.animateTo(
-                                                    targetValue = scrollOffsetDeg.value.coerceIn(0f, maxScrollDeg),
-                                                    animationSpec = spring(
-                                                        dampingRatio = 0.82f,
-                                                        stiffness = Spring.StiffnessMedium
-                                                    )
-                                                )
+                                            val inInner = isPointInRibbon(
+                                                x = offset.x,
+                                                y = offset.y,
+                                                anchorX = anchorXPx,
+                                                anchorY = anchorYPx,
+                                                radius = innerArcRadiusPx,
+                                                halfBand = innerBandWidthPx * 0.5f,
+                                                startDeg = ArcStartAngleDeg,
+                                                endDeg = ArcEndAngleDeg
+                                            )
+                                            val inOuter = isPointInRibbon(
+                                                x = offset.x,
+                                                y = offset.y,
+                                                anchorX = anchorXPx,
+                                                anchorY = anchorYPx,
+                                                radius = outerArcRadiusPx,
+                                                halfBand = outerBandWidthPx * 0.5f,
+                                                startDeg = ArcStartAngleDeg,
+                                                endDeg = ArcEndAngleDeg
+                                            )
+                                            if (!inInner && !inOuter) {
+                                                isExpanded = false
                                             }
                                         }
-                                    )
-                                }
+                                    }
+                                    .pointerInput(
+                                        maxScrollDeg,
+                                        outerAngleStepDeg,
+                                        anchorXPx,
+                                        containerHeightPx,
+                                        dragThresholdRadiusPx
+                                    ) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                angularVelocityDegPerSec = 0f
+                                                lastDragTimeNanos = System.nanoTime()
+                                                activeFlingJob?.cancel()
+                                                activeFlingJob = null
+                                            },
+                                            onDrag = { change, dragAmount ->
+                                                val anchorYPx = containerHeightPx -
+                                                    with(density) { TriggerBottomPaddingDp.dp.toPx() } -
+                                                    triggerRadiusPx
+                                                val curr = change.position
+                                                val prev = curr - dragAmount
+                                                val distFromAnchor = hypot(
+                                                    (curr.x - anchorXPx).toDouble(),
+                                                    (curr.y - anchorYPx).toDouble()
+                                                ).toFloat()
+
+                                                if (maxScrollDeg > 0f && distFromAnchor > dragThresholdRadiusPx) {
+                                                    change.consume()
+                                                    val prevAngle = atan2(prev.y - anchorYPx, prev.x - anchorXPx)
+                                                    val currAngle = atan2(curr.y - anchorYPx, curr.x - anchorXPx)
+                                                    var deltaDeg = Math.toDegrees((currAngle - prevAngle).toDouble()).toFloat()
+                                                    if (deltaDeg > 180f) deltaDeg -= 360f
+                                                    if (deltaDeg < -180f) deltaDeg += 360f
+
+                                                    val nowNanos = System.nanoTime()
+                                                    val dtSec = ((nowNanos - lastDragTimeNanos) / 1_000_000_000f)
+                                                        .coerceIn(0.004f, 0.1f)
+                                                    lastDragTimeNanos = nowNanos
+
+                                                    val scrollDelta = -deltaDeg
+                                                    val rawNext = scrollOffsetDeg + scrollDelta
+                                                    val dampedNext = when {
+                                                        rawNext < 0f -> rawNext * 0.35f
+                                                        rawNext > maxScrollDeg -> maxScrollDeg + (rawNext - maxScrollDeg) * 0.35f
+                                                        else -> rawNext
+                                                    }
+                                                    val clampedSoft = dampedNext.coerceIn(-18f, maxScrollDeg + 18f)
+                                                    val instVel = scrollDelta / dtSec
+                                                    angularVelocityDegPerSec =
+                                                        angularVelocityDegPerSec * 0.6f + instVel * 0.4f
+
+                                                    // Update synchronously so haptic slot & render match immediately
+                                                    scrollOffsetDeg = clampedSoft
+
+                                                    val slot = ((scrollOffsetDeg + outerAngleStepDeg * 0.5f) / outerAngleStepDeg)
+                                                        .toInt()
+                                                        .coerceIn(0, secondaryDestinations.lastIndex)
+                                                    if (slot != lastHapticSlot) {
+                                                        lastHapticSlot = slot
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val vel = angularVelocityDegPerSec.coerceIn(-650f, 650f)
+                                                val startOffset = scrollOffsetDeg
+                                                activeFlingJob?.cancel()
+                                                activeFlingJob = scope.launch {
+                                                    val anim = Animatable(startOffset)
+                                                    if (startOffset < 0f || startOffset > maxScrollDeg) {
+                                                        anim.animateTo(
+                                                            targetValue = startOffset.coerceIn(0f, maxScrollDeg),
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.78f,
+                                                                stiffness = Spring.StiffnessMedium
+                                                            )
+                                                        ) {
+                                                            scrollOffsetDeg = value
+                                                        }
+                                                    } else if (abs(vel) > 30f) {
+                                                        val decay = exponentialDecay<Float>(frictionMultiplier = 2.1f)
+                                                        val projected = decay.calculateTargetValue(startOffset, vel)
+                                                        val clampedTarget = projected.coerceIn(0f, maxScrollDeg)
+                                                        anim.animateTo(
+                                                            targetValue = clampedTarget,
+                                                            initialVelocity = vel,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.88f,
+                                                                stiffness = Spring.StiffnessMediumLow
+                                                            )
+                                                        ) {
+                                                            scrollOffsetDeg = value
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                val startOffset = scrollOffsetDeg
+                                                activeFlingJob?.cancel()
+                                                activeFlingJob = scope.launch {
+                                                    val anim = Animatable(startOffset)
+                                                    anim.animateTo(
+                                                        targetValue = startOffset.coerceIn(0f, maxScrollDeg),
+                                                        animationSpec = spring(
+                                                            dampingRatio = 0.82f,
+                                                            stiffness = Spring.StiffnessMedium
+                                                        )
+                                                    ) {
+                                                        scrollOffsetDeg = value
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                             } else {
                                 Modifier
                             }
@@ -468,153 +677,169 @@ fun RadialArcNavigation(
                         triggerRadiusPx).coerceAtLeast(0f)
 
                     if (showOverlay && containerHeightPx > 0f) {
-                        val innerProgress = (progress * 1.12f).coerceIn(0f, 1f)
-                        val outerProgress = ((progress - 0.08f) / 0.92f).coerceIn(0f, 1f)
-                        val animatedInnerRadiusPx = triggerRadiusPx + (innerArcRadiusPx - triggerRadiusPx) * innerProgress
-                        val animatedOuterRadiusPx = triggerRadiusPx + (outerArcRadiusPx - triggerRadiusPx) * outerProgress
-                        val animatedInnerBandPx = (TriggerSizeDp * density.density * 0.35f) +
-                            (innerBandWidthPx - TriggerSizeDp * density.density * 0.35f) * innerProgress
-                        val animatedOuterBandPx = (TriggerSizeDp * density.density * 0.35f) +
-                            (outerBandWidthPx - TriggerSizeDp * density.density * 0.35f) * outerProgress
+                        // Allow gentle elastic overshoot on radii while clamping alpha/lines to [0, 1]
+                        val innerRadiusProgress = (rawProgress * 1.06f).coerceAtLeast(0f)
+                        val outerRadiusProgress = ((rawProgress - 0.05f) / 0.95f).coerceAtLeast(0f)
+                        val innerAlphaProgress = (rawProgress * 1.15f).coerceIn(0f, 1f)
+                        val outerAlphaProgress = ((rawProgress - 0.05f) / 0.90f).coerceIn(0f, 1f)
+
+                        val animatedInnerRadiusPx = (triggerRadiusPx + (innerArcRadiusPx - triggerRadiusPx) * innerRadiusProgress)
+                            .coerceAtLeast(triggerRadiusPx * 0.8f)
+                        val animatedOuterRadiusPx = (triggerRadiusPx + (outerArcRadiusPx - triggerRadiusPx) * outerRadiusProgress)
+                            .coerceAtLeast(triggerRadiusPx * 0.8f)
+
+                        val minBandPx = TriggerSizeDp * density.density * 0.42f
+                        val animatedInnerBandPx = (minBandPx + (innerBandWidthPx - minBandPx) * innerRadiusProgress)
+                            .coerceAtLeast(minBandPx)
+                        val animatedOuterBandPx = (minBandPx + (outerBandWidthPx - minBandPx) * outerRadiusProgress)
+                            .coerceAtLeast(minBandPx)
 
                         val scrollFrac = if (maxScrollDeg > 0f) {
-                            (scrollOffsetDeg.value / maxScrollDeg).coerceIn(0f, 1f)
+                            (scrollOffsetDeg / maxScrollDeg).coerceIn(0f, 1f)
                         } else {
                             0f
                         }
 
-                        // Dual concentric translucent frosted arcs with soft shadows (no hard borders)
+                        val sweepStart = ArcStartAngleDeg - ArcEndCapPaddingDeg
+
+                        // 1) True Gaussian-blurred soft shadows behind both full-span ribbons
                         Canvas(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    alpha = (progress * 1.15f).coerceIn(0f, 1f)
-                                }
+                                .graphicsLayer { alpha = (rawProgress * 1.15f).coerceIn(0f, 1f) }
                         ) {
-                            val center = Offset(anchorXPx, anchorYPx)
-                            val sweepStart = ArcStartAngleDeg - 4f
-
-                            // 1) Outer larger arc ribbon
-                            val outerSweep = (VisibleArcSpanDeg + 8f) * outerProgress
-                            val outerTopLeft = Offset(
-                                center.x - animatedOuterRadiusPx,
-                                center.y - animatedOuterRadiusPx
+                            val blurPx = 14.dp.toPx()
+                            val shadowDy = 5.dp.toPx()
+                            val outerShadowRect = RectF(
+                                anchorXPx - animatedOuterRadiusPx,
+                                anchorYPx - animatedOuterRadiusPx + shadowDy,
+                                anchorXPx + animatedOuterRadiusPx,
+                                anchorYPx + animatedOuterRadiusPx + shadowDy
                             )
-                            val outerSize = Size(animatedOuterRadiusPx * 2f, animatedOuterRadiusPx * 2f)
+                            val innerShadowRect = RectF(
+                                anchorXPx - animatedInnerRadiusPx,
+                                anchorYPx - animatedInnerRadiusPx + shadowDy * 0.8f,
+                                anchorXPx + animatedInnerRadiusPx,
+                                anchorYPx + animatedInnerRadiusPx + shadowDy * 0.8f
+                            )
+                            drawIntoCanvas { canvas ->
+                                val native = canvas.nativeCanvas
+                                ribbonShadowPaint.maskFilter = BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+                                if (outerAlphaProgress > 0.02f) {
+                                    ribbonShadowPaint.color = softShadowColor
+                                        .copy(alpha = softShadowColor.alpha * outerAlphaProgress)
+                                        .toArgb()
+                                    ribbonShadowPaint.strokeWidth = animatedOuterBandPx
+                                    native.drawArc(
+                                        outerShadowRect,
+                                        sweepStart,
+                                        FullRibbonSweepDeg,
+                                        false,
+                                        ribbonShadowPaint
+                                    )
+                                }
+                                if (innerAlphaProgress > 0.02f) {
+                                    ribbonShadowPaint.color = softShadowColor
+                                        .copy(alpha = softShadowColor.alpha * 0.9f * innerAlphaProgress)
+                                        .toArgb()
+                                    ribbonShadowPaint.strokeWidth = animatedInnerBandPx
+                                    native.drawArc(
+                                        innerShadowRect,
+                                        sweepStart,
+                                        FullRibbonSweepDeg,
+                                        false,
+                                        ribbonShadowPaint
+                                    )
+                                }
+                                ribbonShadowPaint.maskFilter = null
+                            }
+                        }
 
-                            if (outerSweep > 1f) {
-                                // Layered soft diffused shadow
-                                drawArc(
-                                    color = softRibbonShadowColor.copy(alpha = softRibbonShadowColor.alpha * 0.45f),
-                                    startAngle = sweepStart,
-                                    sweepAngle = outerSweep,
-                                    useCenter = false,
-                                    topLeft = Offset(outerTopLeft.x, outerTopLeft.y + 8f),
-                                    size = outerSize,
-                                    style = Stroke(width = animatedOuterBandPx + 14f, cap = StrokeCap.Round)
+                        // 2) Curved frosted glass ribbons (live Haze blur on Android 12+, tinted fallback below)
+                        val settled = abs(rawProgress - 1f) < 0.005f
+                        val shapeKeyOuter = if (settled) outerArcRadiusPx else animatedOuterRadiusPx
+                        val bandKeyOuter = if (settled) outerBandWidthPx else animatedOuterBandPx
+                        val shapeKeyInner = if (settled) innerArcRadiusPx else animatedInnerRadiusPx
+                        val bandKeyInner = if (settled) innerBandWidthPx else animatedInnerBandPx
+
+                        val outerRibbonShape = remember(anchorXPx, anchorYPx, shapeKeyOuter, bandKeyOuter) {
+                            createArcRibbonShape(
+                                centerX = anchorXPx,
+                                centerY = anchorYPx,
+                                radius = shapeKeyOuter,
+                                bandWidth = bandKeyOuter,
+                                startAngleDeg = sweepStart,
+                                sweepAngleDeg = FullRibbonSweepDeg
+                            )
+                        }
+                        val innerRibbonShape = remember(anchorXPx, anchorYPx, shapeKeyInner, bandKeyInner) {
+                            createArcRibbonShape(
+                                centerX = anchorXPx,
+                                centerY = anchorYPx,
+                                radius = shapeKeyInner,
+                                bandWidth = bandKeyInner,
+                                startAngleDeg = sweepStart,
+                                sweepAngleDeg = FullRibbonSweepDeg
+                            )
+                        }
+
+                        if (hazeState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = outerAlphaProgress }
+                                    .hazeChild(
+                                        state = hazeState,
+                                        shape = outerRibbonShape,
+                                        style = ribbonHazeStyle
+                                    )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = innerAlphaProgress }
+                                    .hazeChild(
+                                        state = hazeState,
+                                        shape = innerRibbonShape,
+                                        style = ribbonHazeStyle
+                                    )
+                            )
+                        } else {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = clampedProgress }
+                            ) {
+                                val center = Offset(anchorXPx, anchorYPx)
+                                val outerTopLeft = Offset(
+                                    center.x - animatedOuterRadiusPx,
+                                    center.y - animatedOuterRadiusPx
+                                )
+                                val outerSize = androidx.compose.ui.geometry.Size(
+                                    animatedOuterRadiusPx * 2f,
+                                    animatedOuterRadiusPx * 2f
                                 )
                                 drawArc(
-                                    color = softRibbonShadowColor.copy(alpha = softRibbonShadowColor.alpha * 0.85f),
+                                    color = ribbonSurfaceColor.copy(alpha = ribbonSurfaceColor.alpha * outerAlphaProgress),
                                     startAngle = sweepStart,
-                                    sweepAngle = outerSweep,
-                                    useCenter = false,
-                                    topLeft = Offset(outerTopLeft.x, outerTopLeft.y + 5f),
-                                    size = outerSize,
-                                    style = Stroke(width = animatedOuterBandPx + 4f, cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            surfaceBase.copy(alpha = surfaceBase.alpha * 0.96f),
-                                            surfaceBase
-                                        ),
-                                        center = center,
-                                        radius = animatedOuterRadiusPx + animatedOuterBandPx
-                                    ),
-                                    startAngle = sweepStart,
-                                    sweepAngle = outerSweep,
+                                    sweepAngle = FullRibbonSweepDeg,
                                     useCenter = false,
                                     topLeft = outerTopLeft,
                                     size = outerSize,
                                     style = Stroke(width = animatedOuterBandPx, cap = StrokeCap.Round)
                                 )
-                            }
-
-                            // Curved scroll-progress track & thumb centered between the two arc ribbons
-                            if (maxScrollDeg > 0f && outerProgress > 0.35f) {
-                                val outerInnerRim = animatedOuterRadiusPx - animatedOuterBandPx * 0.5f
-                                val innerOuterRim = animatedInnerRadiusPx + animatedInnerBandPx * 0.5f
-                                val rimRadius = ((outerInnerRim + innerOuterRim) * 0.5f)
-                                    .coerceAtLeast(innerOuterRim + 4f * density.density)
-                                val rimTopLeft = Offset(center.x - rimRadius, center.y - rimRadius)
-                                val rimSize = Size(rimRadius * 2f, rimRadius * 2f)
-                                val trackStart = ArcStartAngleDeg + 14f
-                                val trackSweep = VisibleArcSpanDeg - 28f
-                                val totalSpan = ((secondaryDestinations.size - 1) * outerAngleStepDeg)
-                                    .coerceAtLeast(VisibleArcSpanDeg)
-                                val thumbSweep = (trackSweep * (VisibleArcSpanDeg / totalSpan))
-                                    .coerceIn(16f, trackSweep * 0.72f)
-                                val thumbStart = trackStart + (trackSweep - thumbSweep) * scrollFrac
-                                val indicatorAlpha = ((outerProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
-
-                                drawArc(
-                                    color = colorScheme.onSurface.copy(alpha = 0.16f * indicatorAlpha),
-                                    startAngle = trackStart,
-                                    sweepAngle = trackSweep,
-                                    useCenter = false,
-                                    topLeft = rimTopLeft,
-                                    size = rimSize,
-                                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                val innerTopLeft = Offset(
+                                    center.x - animatedInnerRadiusPx,
+                                    center.y - animatedInnerRadiusPx
+                                )
+                                val innerSize = androidx.compose.ui.geometry.Size(
+                                    animatedInnerRadiusPx * 2f,
+                                    animatedInnerRadiusPx * 2f
                                 )
                                 drawArc(
-                                    color = accent.copy(alpha = 0.92f * indicatorAlpha),
-                                    startAngle = thumbStart,
-                                    sweepAngle = thumbSweep,
-                                    useCenter = false,
-                                    topLeft = rimTopLeft,
-                                    size = rimSize,
-                                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
-                                )
-                            }
-
-                            // 2) Inner smaller arc ribbon (4 most-used screens)
-                            val innerSweep = (VisibleArcSpanDeg + 8f) * innerProgress
-                            val innerTopLeft = Offset(
-                                center.x - animatedInnerRadiusPx,
-                                center.y - animatedInnerRadiusPx
-                            )
-                            val innerSize = Size(animatedInnerRadiusPx * 2f, animatedInnerRadiusPx * 2f)
-
-                            if (innerSweep > 1f) {
-                                drawArc(
-                                    color = softRibbonShadowColor.copy(alpha = softRibbonShadowColor.alpha * 0.4f),
+                                    color = ribbonSurfaceColor.copy(alpha = ribbonSurfaceColor.alpha * innerAlphaProgress),
                                     startAngle = sweepStart,
-                                    sweepAngle = innerSweep,
-                                    useCenter = false,
-                                    topLeft = Offset(innerTopLeft.x, innerTopLeft.y + 7f),
-                                    size = innerSize,
-                                    style = Stroke(width = animatedInnerBandPx + 12f, cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    color = softRibbonShadowColor.copy(alpha = softRibbonShadowColor.alpha * 0.78f),
-                                    startAngle = sweepStart,
-                                    sweepAngle = innerSweep,
-                                    useCenter = false,
-                                    topLeft = Offset(innerTopLeft.x, innerTopLeft.y + 4f),
-                                    size = innerSize,
-                                    style = Stroke(width = animatedInnerBandPx + 3f, cap = StrokeCap.Round)
-                                )
-                                drawArc(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            surfaceBase.copy(alpha = surfaceBase.alpha * 0.98f),
-                                            surfaceBase
-                                        ),
-                                        center = center,
-                                        radius = animatedInnerRadiusPx + animatedInnerBandPx
-                                    ),
-                                    startAngle = sweepStart,
-                                    sweepAngle = innerSweep,
+                                    sweepAngle = FullRibbonSweepDeg,
                                     useCenter = false,
                                     topLeft = innerTopLeft,
                                     size = innerSize,
@@ -623,10 +848,60 @@ fun RadialArcNavigation(
                             }
                         }
 
-                        // Inner arc buttons: 4 most-used screens (fixed, always visible)
-                        val innerSlotWidthDp = 62.dp
+                        // 3) Curved scroll-progress indicator hugging the inner rim of the outer scrollable arc
+                        if (maxScrollDeg > 0f && outerAlphaProgress > 0.35f) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = clampedProgress }
+                            ) {
+                                val center = Offset(anchorXPx, anchorYPx)
+                                val outerInnerRim = animatedOuterRadiusPx - animatedOuterBandPx * 0.5f
+                                val rimRadius = (outerInnerRim - 5.dp.toPx()).coerceAtLeast(10f)
+                                val rimTopLeft = Offset(center.x - rimRadius, center.y - rimRadius)
+                                val rimSize = androidx.compose.ui.geometry.Size(rimRadius * 2f, rimRadius * 2f)
+                                val trackStart = ArcStartAngleDeg + 12f
+                                val trackSweep = VisibleArcSpanDeg - 24f
+                                val totalSpan = ((secondaryDestinations.size - 1) * outerAngleStepDeg)
+                                    .coerceAtLeast(VisibleArcSpanDeg)
+                                val thumbSweep = (trackSweep * (VisibleArcSpanDeg / totalSpan))
+                                    .coerceIn(14f, trackSweep)
+                                val thumbStart = trackStart + (trackSweep - thumbSweep) * scrollFrac
+                                val indicatorAlpha = ((outerAlphaProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
+
+                                drawArc(
+                                    color = colorScheme.onSurface.copy(alpha = 0.18f * indicatorAlpha),
+                                    startAngle = trackStart,
+                                    sweepAngle = trackSweep,
+                                    useCenter = false,
+                                    topLeft = rimTopLeft,
+                                    size = rimSize,
+                                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                                drawArc(
+                                    color = accent.copy(alpha = 0.94f * indicatorAlpha),
+                                    startAngle = thumbStart,
+                                    sweepAngle = thumbSweep,
+                                    useCenter = false,
+                                    topLeft = rimTopLeft,
+                                    size = rimSize,
+                                    style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                                )
+                            }
+                        }
+
+                        // Exact optical item height so circle + gap + label center cleanly on the arc midline
+                        val circleSizePx = with(density) { ItemCircleSizeDp.dp.toPx() }
+                        val labelGapPx = with(density) { ItemLabelGapDp.dp.toPx() }
+                        val innerLabelHeightPx = with(density) { 12.sp.toPx() }
+                        val outerLabelHeightPx = with(density) { 12.sp.toPx() }
+                        val innerTotalHeightHalf = (circleSizePx + labelGapPx + innerLabelHeightPx) * 0.5f
+                        val outerTotalHeightHalf = (circleSizePx + labelGapPx + outerLabelHeightPx) * 0.5f
+
+                        // 4) Inner arc buttons: 4 most-used screens (fixed, always visible)
+                        val innerSlotWidthDp = 68.dp
                         val innerSlotHalfW = with(density) { (innerSlotWidthDp / 2f).toPx() }
-                        val innerCircleHalf = with(density) { (InnerItemCircleSizeDp / 2f).dp.toPx() }
+                        val innerInteractive = innerAlphaProgress >= 0.3f
                         primaryDestinations.forEachIndexed { index, item ->
                             val angleDeg = ArcStartAngleDeg + (index * innerAngleStepDeg)
                             val rad = angleDeg * (PI / 180.0)
@@ -634,24 +909,29 @@ fun RadialArcNavigation(
                             val itemCenterY = anchorYPx + (sin(rad) * animatedInnerRadiusPx).toFloat()
 
                             val isSelected = currentScreen == item.targetScreen ||
-                                (item.id != "saved" && item.id.equals(selectedTabId, ignoreCase = true) && currentScreen.routePolicy.layer != com.example.ui.RouteLayer.SECONDARY)
+                                (item.id != "saved" &&
+                                    item.id.equals(selectedTabId, ignoreCase = true) &&
+                                    currentScreen.routePolicy.layer != RouteLayer.SECONDARY)
 
-                            val scale = 0.4f + 0.6f * innerProgress
+                            val scale = (0.4f + 0.6f * innerRadiusProgress).coerceIn(0.35f, 1.08f)
                             RadialArcItemButton(
                                 item = item,
                                 isSelected = isSelected,
+                                enabled = innerInteractive,
                                 accent = accent,
+                                onAccent = onAccentColor,
+                                unselectedCircleBg = unselectedCircleColor,
                                 isLight = isLight,
-                                circleSize = InnerItemCircleSizeDp.dp,
+                                layoutDirection = parentLayoutDirection,
+                                circleSize = ItemCircleSizeDp.dp,
                                 slotWidth = innerSlotWidthDp,
                                 iconSize = 20.5.dp,
-                                labelFontSize = 9.sp,
+                                labelFontSize = 9.5.sp,
+                                labelLineHeight = 12.sp,
                                 onClick = {
-                                    if (innerProgress < 0.3f) return@RadialArcItemButton
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     isExpanded = false
-                                    val coreTabIds = setOf("home", "actor_studio", "onlyhaven", "kanime", "settings")
-                                    if (isSelected && item.id in coreTabIds && item.targetScreen == currentScreen) {
+                                    if (isSelected && item.id in CoreTabIds && item.targetScreen == currentScreen) {
                                         currentOnReselect(item.id)
                                     } else {
                                         currentOnNavigate(item.targetScreen)
@@ -661,23 +941,22 @@ fun RadialArcNavigation(
                                     .offset {
                                         IntOffset(
                                             x = (itemCenterX - innerSlotHalfW).roundToInt(),
-                                            y = (itemCenterY - innerCircleHalf).roundToInt()
+                                            y = (itemCenterY - innerTotalHeightHalf).roundToInt()
                                         )
                                     }
                                     .graphicsLayer {
                                         scaleX = scale
                                         scaleY = scale
-                                        alpha = innerProgress
+                                        alpha = innerAlphaProgress
                                     }
                             )
                         }
 
-                        // Outer scrollable arc buttons: remaining screens
-                        val outerSlotWidthDp = 72.dp
+                        // 5) Outer scrollable arc buttons: remaining screens
+                        val outerSlotWidthDp = 76.dp
                         val outerSlotHalfW = with(density) { (outerSlotWidthDp / 2f).toPx() }
-                        val outerCircleHalf = with(density) { (OuterItemCircleSizeDp / 2f).dp.toPx() }
                         secondaryDestinations.forEachIndexed { index, item ->
-                            val angleDeg = ArcStartAngleDeg + (index * outerAngleStepDeg) - scrollOffsetDeg.value
+                            val angleDeg = ArcStartAngleDeg + (index * outerAngleStepDeg) - scrollOffsetDeg
                             val minVis = ArcStartAngleDeg - 18f
                             val maxVis = ArcEndAngleDeg + 18f
                             if (angleDeg in minVis..maxVis) {
@@ -690,26 +969,33 @@ fun RadialArcNavigation(
                                 val itemCenterY = anchorYPx + (sin(rad) * animatedOuterRadiusPx).toFloat()
 
                                 val isSelected = currentScreen == item.targetScreen ||
-                                    (item.id in setOf("onlyhaven", "kanime") && item.id.equals(selectedTabId, ignoreCase = true) && currentScreen.routePolicy.layer != com.example.ui.RouteLayer.SECONDARY)
+                                    (item.id in setOf("onlyhaven", "kanime") &&
+                                        item.id.equals(selectedTabId, ignoreCase = true) &&
+                                        currentScreen.routePolicy.layer != RouteLayer.SECONDARY)
 
-                                val scale = (0.4f + 0.6f * outerProgress) * (0.65f + 0.35f * edgeFactor)
-                                val itemAlpha = (outerProgress * edgeFactor).coerceIn(0f, 1f)
+                                val scale = ((0.4f + 0.6f * outerRadiusProgress) * (0.65f + 0.35f * edgeFactor))
+                                    .coerceIn(0.3f, 1.08f)
+                                val itemAlpha = (outerAlphaProgress * edgeFactor).coerceIn(0f, 1f)
+                                val itemInteractive = itemAlpha >= 0.3f
 
                                 RadialArcItemButton(
                                     item = item,
                                     isSelected = isSelected,
+                                    enabled = itemInteractive,
                                     accent = accent,
+                                    onAccent = onAccentColor,
+                                    unselectedCircleBg = unselectedCircleColor,
                                     isLight = isLight,
-                                    circleSize = OuterItemCircleSizeDp.dp,
+                                    layoutDirection = parentLayoutDirection,
+                                    circleSize = ItemCircleSizeDp.dp,
                                     slotWidth = outerSlotWidthDp,
                                     iconSize = 21.5.dp,
                                     labelFontSize = 9.5.sp,
+                                    labelLineHeight = 12.sp,
                                     onClick = {
-                                        if (itemAlpha < 0.3f) return@RadialArcItemButton
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         isExpanded = false
-                                        val coreTabIds = setOf("home", "actor_studio", "onlyhaven", "kanime", "settings")
-                                        if (isSelected && item.id in coreTabIds && item.targetScreen == currentScreen) {
+                                        if (isSelected && item.id in CoreTabIds && item.targetScreen == currentScreen) {
                                             currentOnReselect(item.id)
                                         } else {
                                             currentOnNavigate(item.targetScreen)
@@ -719,7 +1005,7 @@ fun RadialArcNavigation(
                                         .offset {
                                             IntOffset(
                                                 x = (itemCenterX - outerSlotHalfW).roundToInt(),
-                                                y = (itemCenterY - outerCircleHalf).roundToInt()
+                                                y = (itemCenterY - outerTotalHeightHalf).roundToInt()
                                             )
                                         }
                                         .graphicsLayer {
@@ -732,8 +1018,18 @@ fun RadialArcNavigation(
                         }
                     }
 
-                    // Bottom-left circular trigger button with neutral soft shadow (no border, no colored glow) and 3-line -> X morph
-                    val triggerShadowColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.48f)
+                    // Bottom-left circular trigger button with single ultra-soft neutral shadow, optional Haze blur & 3-line -> X morph
+                    val triggerShadowColor = Color.Black.copy(alpha = if (isLight) 0.18f else 0.50f)
+                    val triggerBgModifier = if (!isExpanded && hazeState != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Modifier.hazeChild(
+                            state = hazeState,
+                            shape = CircleShape,
+                            style = triggerHazeStyle
+                        )
+                    } else {
+                        Modifier.background(if (isExpanded) accent else triggerSurfaceColor)
+                    }
+
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -741,24 +1037,22 @@ fun RadialArcNavigation(
                             .size(TriggerSizeDp.dp)
                             .drawBehind {
                                 val r = size.minDimension / 2f
+                                val sc = Offset(center.x, center.y + 4.dp.toPx())
                                 drawCircle(
                                     brush = Brush.radialGradient(
-                                        colors = listOf(triggerShadowColor, Color.Transparent),
-                                        center = Offset(center.x, center.y + 4.dp.toPx()),
-                                        radius = r * 1.48f
+                                        0.0f to triggerShadowColor,
+                                        0.48f to triggerShadowColor.copy(alpha = triggerShadowColor.alpha * 0.55f),
+                                        0.76f to triggerShadowColor.copy(alpha = triggerShadowColor.alpha * 0.20f),
+                                        1.0f to Color.Transparent,
+                                        center = sc,
+                                        radius = r * 1.46f
                                     ),
-                                    radius = r * 1.48f,
-                                    center = Offset(center.x, center.y + 4.dp.toPx())
+                                    radius = r * 1.46f,
+                                    center = sc
                                 )
                             }
-                            .shadow(
-                                elevation = 10.dp,
-                                shape = CircleShape,
-                                ambientColor = triggerShadowColor,
-                                spotColor = triggerShadowColor
-                            )
                             .clip(CircleShape)
-                            .background(if (isExpanded) accent else triggerBg)
+                            .then(triggerBgModifier)
                             .clickable(
                                 role = Role.Button,
                                 interactionSource = remember { MutableInteractionSource() },
@@ -774,52 +1068,51 @@ fun RadialArcNavigation(
                             .testTag("radial_nav_trigger_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        val iconTint = if (isExpanded) {
-                            colorScheme.onPrimary
-                        } else {
-                            colorScheme.onSurface
-                        }
+                        val iconTint = if (isExpanded) onAccentColor else colorScheme.onSurface
 
-                        // Morphing 3-line hamburger icon -> X
+                        // Morphing 3-line hamburger icon -> balanced X matching the 3-line visual box
                         Canvas(modifier = Modifier.size(22.dp)) {
                             val w = size.width
                             val h = size.height
-                            val stroke = 2.4.dp.toPx()
-                            val gap = 6.2.dp.toPx()
-                            val centerY = h / 2f
-                            val leftX = w * 0.08f
-                            val rightX = w * 0.92f
-                            val p = progress.coerceIn(0f, 1f)
+                            val cx = w / 2f
+                            val cy = h / 2f
+                            val stroke = 2.3.dp.toPx()
+                            val gap = 6.0.dp.toPx()
+                            val lineHalf = w * 0.38f
+                            val xHalf = gap * 0.96f
+                            val p = clampedProgress
 
-                            val topYLeft = (centerY - gap) + gap * p - (w * 0.32f) * p
-                            val topYRight = (centerY - gap) + gap * p + (w * 0.32f) * p
-                            val topXInset = (w * 0.08f) * p
+                            val xStart = (cx - lineHalf) + (lineHalf - xHalf) * p
+                            val xEnd = (cx + lineHalf) - (lineHalf - xHalf) * p
+
+                            val topStartY = (cy - gap) + (gap - xHalf) * p
+                            val topEndY = (cy - gap) + (gap + xHalf) * p
                             drawLine(
                                 color = iconTint,
-                                start = Offset(leftX + topXInset, topYLeft),
-                                end = Offset(rightX - topXInset, topYRight),
+                                start = Offset(xStart, topStartY),
+                                end = Offset(xEnd, topEndY),
                                 strokeWidth = stroke,
                                 cap = StrokeCap.Round
                             )
 
-                            val midAlpha = (1f - p * 1.8f).coerceIn(0f, 1f)
+                            val midAlpha = (1f - p * 1.85f).coerceIn(0f, 1f)
                             if (midAlpha > 0.01f) {
-                                val midHalf = ((rightX - leftX) * 0.44f) * (1f - p * 0.65f)
+                                val midHalf = lineHalf * (1f - p * 0.65f)
                                 drawLine(
                                     color = iconTint.copy(alpha = midAlpha),
-                                    start = Offset(w / 2f - midHalf, centerY),
-                                    end = Offset(w / 2f + midHalf, centerY),
+                                    start = Offset(cx - midHalf, cy),
+                                    end = Offset(cx + midHalf, cy),
                                     strokeWidth = stroke,
                                     cap = StrokeCap.Round
                                 )
                             }
 
-                            val botYLeft = (centerY + gap) - gap * p + (w * 0.32f) * p
-                            val botYRight = (centerY + gap) - gap * p - (w * 0.32f) * p
+                            val botStartY = (cy + gap) + (-gap + xHalf) * p
+                            val botEndY = (cy + gap) + (-gap - xHalf) * p
                             drawLine(
                                 color = iconTint,
-                                start = Offset(leftX + topXInset, botYLeft),
-                                end = Offset(rightX - topXInset, botYRight),
+                                start = Offset(xStart, botStartY),
+                                end = Offset(xEnd, botEndY),
                                 strokeWidth = stroke,
                                 cap = StrokeCap.Round
                             )
@@ -833,7 +1126,7 @@ fun RadialArcNavigation(
                                     .padding(top = 10.dp, end = 10.dp)
                                     .size(9.dp)
                                     .clip(CircleShape)
-                                    .background(triggerBg)
+                                    .background(triggerBaseColor)
                                     .padding(1.5.dp)
                                     .clip(CircleShape)
                                     .background(accent)
@@ -851,143 +1144,147 @@ fun RadialArcNavigation(
 private fun RadialArcItemButton(
     item: RadialNavDestination,
     isSelected: Boolean,
+    enabled: Boolean,
     accent: Color,
+    onAccent: Color,
+    unselectedCircleBg: Color,
     isLight: Boolean,
+    layoutDirection: LayoutDirection,
     circleSize: Dp,
     slotWidth: Dp,
     iconSize: Dp,
-    labelFontSize: androidx.compose.ui.unit.TextUnit,
+    labelFontSize: TextUnit,
+    labelLineHeight: TextUnit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val circleBg = if (isSelected) {
-        accent
-    } else if (isLight) {
-        colorScheme.surface
-    } else {
-        colorScheme.surfaceContainerHighest
-    }
-    val iconTint = if (isSelected) {
-        colorScheme.onPrimary
-    } else {
-        colorScheme.onSurface
-    }
+    val label = stringResource(id = item.labelRes)
+    val circleBg = if (isSelected) accent else unselectedCircleBg
+    val iconTint = if (isSelected) onAccent else colorScheme.onSurface
     // Neutral soft shadow only — no colored glow on selected items (color fill indicates selection).
     val softShadowColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.46f)
     val badgeBg = if (item.badgeIsError) colorScheme.error else accent
-    val badgeFg = if (item.badgeIsError) colorScheme.onError else colorScheme.onPrimary
+    val badgeFg = if (item.badgeIsError) colorScheme.onError else onAccent
+    val interactionSource = remember { MutableInteractionSource() }
 
-    Column(
-        modifier = modifier.widthIn(min = slotWidth, max = slotWidth),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier.size(circleSize),
-            contentAlignment = Alignment.Center
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        Column(
+            modifier = modifier.widthIn(min = slotWidth, max = slotWidth),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Borderless circle with neutral soft shadow; ripple strictly bounded inside the circle
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val r = size.minDimension / 2f
-                        val shadowCenter = Offset(center.x, center.y + 3.5.dp.toPx())
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(softShadowColor, Color.Transparent),
-                                center = shadowCenter,
-                                radius = r * 1.44f
-                            ),
-                            radius = r * 1.44f,
-                            center = shadowCenter
-                        )
-                    }
-                    .shadow(
-                        elevation = 7.dp,
-                        shape = CircleShape,
-                        ambientColor = softShadowColor,
-                        spotColor = softShadowColor
-                    )
-                    .clip(CircleShape)
-                    .background(circleBg)
-                    .clickable(
-                        role = Role.Button,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = ripple(bounded = true),
-                        onClick = onClick
-                    )
-                    .testTag("radial_nav_item_${item.id}"),
+                modifier = Modifier.size(circleSize),
                 contentAlignment = Alignment.Center
             ) {
-                when {
-                    item.drawableRes != null -> {
-                        Icon(
-                            painter = painterResource(id = item.drawableRes),
-                            contentDescription = item.label,
-                            tint = iconTint,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                    item.iconRole != null -> {
-                        Icon(
-                            imageVector = appIcon(item.iconRole, isActive = isSelected || item.badgeCount > 0),
-                            contentDescription = item.label,
-                            tint = iconTint,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                }
-            }
-
-            // Count badge for Alerts / Downloads (no hard border)
-            if (item.badgeCount > 0) {
-                val badgeText = if (item.badgeCount > 99) "99+" else item.badgeCount.toString()
+                // Borderless circle with single multi-stop soft shadow; ripple strictly bounded inside the circle
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 3.dp, y = (-2).dp)
-                        .shadow(4.dp, CircleShape)
+                        .fillMaxSize()
+                        .drawBehind {
+                            val r = size.minDimension / 2f
+                            val sc = Offset(center.x, center.y + 3.5.dp.toPx())
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to softShadowColor,
+                                    0.50f to softShadowColor.copy(alpha = softShadowColor.alpha * 0.52f),
+                                    0.78f to softShadowColor.copy(alpha = softShadowColor.alpha * 0.18f),
+                                    1.0f to Color.Transparent,
+                                    center = sc,
+                                    radius = r * 1.44f
+                                ),
+                                radius = r * 1.44f,
+                                center = sc
+                            )
+                        }
                         .clip(CircleShape)
-                        .background(badgeBg)
-                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                        .background(circleBg)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Button,
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            onClick = onClick
+                        )
+                        .testTag("radial_nav_item_${item.id}"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = badgeText,
-                        color = badgeFg,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 11.sp,
-                        maxLines = 1
+                    when {
+                        item.drawableRes != null -> {
+                            Icon(
+                                painter = painterResource(id = item.drawableRes),
+                                contentDescription = label,
+                                tint = iconTint,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
+                        item.iconRole != null -> {
+                            Icon(
+                                imageVector = appIcon(item.iconRole, isActive = isSelected || item.badgeCount > 0),
+                                contentDescription = label,
+                                tint = iconTint,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
+                    }
+                }
+
+                // Count badge for active Downloads (no hard border)
+                if (item.badgeCount > 0) {
+                    val badgeText = if (item.badgeCount > 99) "99+" else item.badgeCount.toString()
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 3.dp, y = (-2).dp)
+                            .clip(CircleShape)
+                            .background(badgeBg)
+                            .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = badgeFg,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else if (item.showDot) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-1).dp, y = 2.dp)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(accent)
                     )
                 }
-            } else if (item.showDot) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-1).dp, y = 2.dp)
-                        .size(8.dp)
-                        .shadow(3.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
             }
+
+            Spacer(modifier = Modifier.height(ItemLabelGapDp.dp))
+
+            // Quiet clickable label forwards taps to the same action while keeping ripple inside the circle only
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = labelFontSize,
+                    lineHeight = labelLineHeight,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (isSelected) accent else colorScheme.onSurface,
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.clickable(
+                    enabled = enabled,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick
+                )
+            )
         }
-
-        Spacer(modifier = Modifier.height(3.dp))
-
-        Text(
-            text = item.label,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = labelFontSize,
-                lineHeight = 11.sp,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-            ),
-            color = if (isSelected) accent else colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
     }
 }

@@ -464,4 +464,10 @@
     <string name="radial_nav_open_cd">Open navigation arc menu</string>
     <string name="radial_nav_close_cd">Close navigation arc menu</string>
     <string name="radial_nav_swipe_hint">Swipe arc</string>
+    <string name="nav_saved">Saved</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_instagram">Instagram</string>
+    <string name="nav_pawchive">Pawchive</string>
+    <string name="nav_ekentai">E-Kentai</string>
+    <string name="nav_manhwa">Manhwa</string>
 </resources>
