@@ -256,7 +256,18 @@ fun NotificationsScreen(
         }
     }
 
-    LaunchedEffect(allStudios, allActors) {
+    val studiosSignature = remember(allStudios) {
+        allStudios.map { "${it.id}:${it.stashDbId.orEmpty()}:${it.name}" }.sorted().joinToString("|")
+    }
+    val sexMexActorsSignature = remember(allActors) {
+        allActors
+            .filter { com.example.network.SexMexScraper.isSexMexActorId(it.stashDbId) }
+            .map { "${it.id}:${it.stashDbId.orEmpty()}:${it.name}" }
+            .sorted()
+            .joinToString("|")
+    }
+
+    LaunchedEffect(studiosSignature, sexMexActorsSignature) {
         com.example.ui.components.awaitScreenTransitionSettled(transitionSettledState)
         delay(300L)
         viewModel.reconcileUnreadSubStudioNotifications()
@@ -279,17 +290,85 @@ fun NotificationsScreen(
     val savedPawchiveCreators by viewModel.savedPawchiveCreators.collectAsStateWithLifecycle()
     val backgroundSyncState by viewModel.backgroundSyncState.collectAsStateWithLifecycle()
 
-    val actorCount = remember(notifications) {
-        notifications.count {
-            it.sourceType.equals("ACTOR", ignoreCase = true) ||
-                it.sourceType.equals("ONLYHAVEN_CREATOR", ignoreCase = true)
+    val savedNonSexMexActorIndex = remember(allActors) {
+        com.example.data.util.ActorLookupIndex(
+            allActors.filterNot { com.example.network.SexMexScraper.isSexMexActorId(it.stashDbId) }
+        )
+    }
+    val followedSexMexActors = remember(allActors) {
+        allActors.filter { com.example.network.SexMexScraper.isSexMexActorId(it.stashDbId) }
+    }
+
+    val studiosByLookupKey = remember(allStudios) {
+        buildMap<String, StudioEntity> {
+            allStudios.forEach { studio ->
+                if (studio.id.isNotBlank()) put("id:${studio.id.trim().lowercase(Locale.US)}", studio)
+                if (!studio.stashDbId.isNullOrBlank()) put("stash:${studio.stashDbId.trim().lowercase(Locale.US)}", studio)
+                if (studio.name.isNotBlank()) put("name:${studio.name.trim().lowercase(Locale.US)}", studio)
+            }
         }
     }
-    val studioCount = remember(notifications) {
-        notifications.count { it.sourceType.equals("STUDIO", ignoreCase = true) }
+
+    val customCatalogueAvatarById = remember(customPornhubCatalogues, customXhamsterCatalogues) {
+        buildMap<String, String> {
+            customPornhubCatalogues.forEach { cat ->
+                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
+            }
+            customXhamsterCatalogues.forEach { cat ->
+                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
+            }
+        }
     }
-    val catalogueCount = remember(notifications) {
-        notifications.count { it.sourceType.equals("CATALOGUE", ignoreCase = true) }
+
+    val effectiveTabByNotificationId = remember(
+        notifications,
+        savedNonSexMexActorIndex,
+        followedSexMexActors,
+        studiosByLookupKey,
+        customCatalogueAvatarById
+    ) {
+        buildMap<String, NotificationFilterTab>(notifications.size) {
+            notifications.forEach { notification ->
+                val resolved = resolveNotificationMatchContext(
+                    notification = notification,
+                    savedNonSexMexActorIndex = savedNonSexMexActorIndex,
+                    followedSexMexActors = followedSexMexActors,
+                    studiosByLookupKey = studiosByLookupKey
+                )
+                val presentation = resolveNotificationRowPresentation(
+                    notification = notification,
+                    matchedActor = resolved.matchedActor,
+                    matchedStudio = resolved.matchedStudio,
+                    customCatalogueAvatarUrl = customCatalogueAvatarById[resolved.srcIdKey]
+                )
+                val isOnlyhaven = notification.sourceType.equals("ONLYHAVEN_CREATOR", ignoreCase = true)
+                val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
+                val isCustomCatalogue = notification.sourceType.equals("CATALOGUE", ignoreCase = true) && (
+                    notification.sourceId.startsWith(com.example.network.PornhubScraper.CUSTOM_CATALOGUE_ID_PREFIX, ignoreCase = true) ||
+                        notification.sourceId.startsWith(com.example.network.XhamsterCatalogScraper.CUSTOM_CATALOGUE_ID_PREFIX, ignoreCase = true)
+                    )
+                val category = when {
+                    isOnlyhaven -> NotificationFilterTab.ACTORS
+                    isCustomCatalogue -> NotificationFilterTab.CATALOGUES
+                    presentation.isPortraitAvatar -> NotificationFilterTab.ACTORS
+                    presentation.isSexMexStudio && isStudio && resolved.matchedStudio != null -> NotificationFilterTab.STUDIOS
+                    presentation.isSexMexStudio -> NotificationFilterTab.CATALOGUES
+                    isStudio -> NotificationFilterTab.STUDIOS
+                    else -> NotificationFilterTab.CATALOGUES
+                }
+                put(notification.id, category)
+            }
+        }
+    }
+
+    val actorCount = remember(effectiveTabByNotificationId) {
+        effectiveTabByNotificationId.values.count { it == NotificationFilterTab.ACTORS }
+    }
+    val studioCount = remember(effectiveTabByNotificationId) {
+        effectiveTabByNotificationId.values.count { it == NotificationFilterTab.STUDIOS }
+    }
+    val catalogueCount = remember(effectiveTabByNotificationId) {
+        effectiveTabByNotificationId.values.count { it == NotificationFilterTab.CATALOGUES }
     }
     val monitoredOnlyhavenCount = remember(
         backgroundSyncState.onlyhavenNotificationsEnabled,
@@ -329,27 +408,20 @@ fun NotificationsScreen(
         } else 0
         sexMex + phCount + xhCount
     }
-    val customCatalogueAvatarById = remember(customPornhubCatalogues, customXhamsterCatalogues) {
-        buildMap<String, String> {
-            customPornhubCatalogues.forEach { cat ->
-                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
-            }
-            customXhamsterCatalogues.forEach { cat ->
-                if (cat.avatarUrl.isNotBlank()) put(cat.id.trim().lowercase(Locale.US), cat.avatarUrl.trim())
-            }
-        }
-    }
 
-    val filteredNotifications = remember(notifications, selectedTab) {
+    val filteredNotifications = remember(notifications, selectedTab, effectiveTabByNotificationId) {
         when (selectedTab) {
             NotificationFilterTab.ALL -> notifications
             NotificationFilterTab.UNREAD -> notifications.filter { !it.isRead }
             NotificationFilterTab.ACTORS -> notifications.filter {
-                it.sourceType.equals("ACTOR", ignoreCase = true) ||
-                    it.sourceType.equals("ONLYHAVEN_CREATOR", ignoreCase = true)
+                effectiveTabByNotificationId[it.id] == NotificationFilterTab.ACTORS
             }
-            NotificationFilterTab.STUDIOS -> notifications.filter { it.sourceType.equals("STUDIO", ignoreCase = true) }
-            NotificationFilterTab.CATALOGUES -> notifications.filter { it.sourceType.equals("CATALOGUE", ignoreCase = true) }
+            NotificationFilterTab.STUDIOS -> notifications.filter {
+                effectiveTabByNotificationId[it.id] == NotificationFilterTab.STUDIOS
+            }
+            NotificationFilterTab.CATALOGUES -> notifications.filter {
+                effectiveTabByNotificationId[it.id] == NotificationFilterTab.CATALOGUES
+            }
         }
     }
 
@@ -367,25 +439,6 @@ fun NotificationsScreen(
         viewModel = viewModel,
         itemCount = notificationsListItemCount
     )
-
-    val savedNonSexMexActorIndex = remember(allActors) {
-        com.example.data.util.ActorLookupIndex(
-            allActors.filterNot { com.example.network.SexMexScraper.isSexMexActorId(it.stashDbId) }
-        )
-    }
-    val followedSexMexActors = remember(allActors) {
-        allActors.filter { com.example.network.SexMexScraper.isSexMexActorId(it.stashDbId) }
-    }
-
-    val studiosByLookupKey = remember(allStudios) {
-        buildMap<String, StudioEntity> {
-            allStudios.forEach { studio ->
-                if (studio.id.isNotBlank()) put("id:${studio.id.trim().lowercase(Locale.US)}", studio)
-                if (!studio.stashDbId.isNullOrBlank()) put("stash:${studio.stashDbId.trim().lowercase(Locale.US)}", studio)
-                if (studio.name.isNotBlank()) put("name:${studio.name.trim().lowercase(Locale.US)}", studio)
-            }
-        }
-    }
 
     // Header Filter & Actions Bottom Sheet (Settings UI Design Language)
     if (showFilterSheet) {
@@ -835,26 +888,15 @@ fun NotificationsScreen(
                                                         ) + com.example.ui.components.AppMotion.defaultScaleFadeOut(0.96f),
                                                         label = "notification_unread_row_collapse"
                                                     ) {
-                                                        val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
-                                                        val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
-                                                        val srcIdKey = notification.sourceId.trim().lowercase(Locale.US)
-                                                        val srcNameKey = notification.sourceName.trim().lowercase(Locale.US)
-                                                        val isSexMexContext = isSexMexRelatedNotification(notification)
-                                                        val matchedActor = when {
-                                                            isSexMexContext -> com.example.notifications.NotificationSyncEngine
-                                                                .findMatchingFollowedSexMexActorForNotification(followedSexMexActors, notification)
-                                                            isActor -> savedNonSexMexActorIndex.find(id = notification.sourceId, name = notification.sourceName)
-                                                            else -> null
-                                                        }
-                                                        val matchedStudio = if (isStudio) {
-                                                            resolveMatchedStudioForNotification(
-                                                                notification = notification,
-                                                                studiosByLookupKey = studiosByLookupKey,
-                                                                srcIdKey = srcIdKey,
-                                                                srcNameKey = srcNameKey
-                                                            )
-                                                        } else null
-                                                        val matchedCatalogueAvatar = customCatalogueAvatarById[srcIdKey]
+                                                        val resolvedMatch = resolveNotificationMatchContext(
+                                                            notification = notification,
+                                                            savedNonSexMexActorIndex = savedNonSexMexActorIndex,
+                                                            followedSexMexActors = followedSexMexActors,
+                                                            studiosByLookupKey = studiosByLookupKey
+                                                        )
+                                                        val matchedActor = resolvedMatch.matchedActor
+                                                        val matchedStudio = resolvedMatch.matchedStudio
+                                                        val matchedCatalogueAvatar = customCatalogueAvatarById[resolvedMatch.srcIdKey]
 
                                                         Column(modifier = Modifier.fillMaxWidth()) {
                                                             AnimatedVisibility(
@@ -934,26 +976,15 @@ fun NotificationsScreen(
                                                         ) + com.example.ui.components.AppMotion.defaultScaleFadeOut(0.96f),
                                                         label = "notification_earlier_row_collapse"
                                                     ) {
-                                                        val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
-                                                        val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
-                                                        val srcIdKey = notification.sourceId.trim().lowercase(Locale.US)
-                                                        val srcNameKey = notification.sourceName.trim().lowercase(Locale.US)
-                                                        val isSexMexContext = isSexMexRelatedNotification(notification)
-                                                        val matchedActor = when {
-                                                            isSexMexContext -> com.example.notifications.NotificationSyncEngine
-                                                                .findMatchingFollowedSexMexActorForNotification(followedSexMexActors, notification)
-                                                            isActor -> savedNonSexMexActorIndex.find(id = notification.sourceId, name = notification.sourceName)
-                                                            else -> null
-                                                        }
-                                                        val matchedStudio = if (isStudio) {
-                                                            resolveMatchedStudioForNotification(
-                                                                notification = notification,
-                                                                studiosByLookupKey = studiosByLookupKey,
-                                                                srcIdKey = srcIdKey,
-                                                                srcNameKey = srcNameKey
-                                                            )
-                                                        } else null
-                                                        val matchedCatalogueAvatar = customCatalogueAvatarById[srcIdKey]
+                                                        val resolvedMatch = resolveNotificationMatchContext(
+                                                            notification = notification,
+                                                            savedNonSexMexActorIndex = savedNonSexMexActorIndex,
+                                                            followedSexMexActors = followedSexMexActors,
+                                                            studiosByLookupKey = studiosByLookupKey
+                                                        )
+                                                        val matchedActor = resolvedMatch.matchedActor
+                                                        val matchedStudio = resolvedMatch.matchedStudio
+                                                        val matchedCatalogueAvatar = customCatalogueAvatarById[resolvedMatch.srcIdKey]
 
                                                         Column(modifier = Modifier.fillMaxWidth()) {
                                                             AnimatedVisibility(
@@ -1147,7 +1178,13 @@ private fun NotificationSettingsRow(
             val isActorLookup = presentation.isPortraitAvatar
             val lookupName = presentation.backfillLookupName
             val backfillCacheKey = "${if (isActorLookup) "A" else "S"}:${if (isJav) "J" else "M"}:${lookupName.lowercase(Locale.US)}"
-            if (lookupName.isNotBlank() && !shouldSkipNotificationBackfill(backfillCacheKey)) {
+            val shouldSkipPersistentMiss = isActorLookup &&
+                com.example.notifications.NotificationSyncEngine.shouldSkipStashAvatarLookup(
+                    context = context,
+                    performerName = lookupName,
+                    isJavStash = isJav
+                )
+            if (lookupName.isNotBlank() && !shouldSkipNotificationBackfill(backfillCacheKey) && !shouldSkipPersistentMiss) {
                 val apiKey = if (isJav) {
                     javstashApiKey.ifBlank { com.example.data.TestDefaults.JAVSTASH_KEY }
                 } else {
@@ -1168,17 +1205,37 @@ private fun NotificationSettingsRow(
                 }
                 val cleanResolved = resolved?.let { normalizeNotificationHttpsUrl(it) }?.takeIf { it.isNotEmpty() }
                 if (!cleanResolved.isNullOrBlank() && cleanResolved != primaryImageUrl) {
+                    if (isActorLookup) {
+                        com.example.notifications.NotificationSyncEngine.clearMissingStashAvatar(
+                            context = context,
+                            performerName = lookupName,
+                            isJavStash = isJav
+                        )
+                    }
                     fetchedLiveImageUrl = cleanResolved
                     onBackfillSourceImage(cleanResolved)
                 } else {
                     recordFailedNotificationBackfill(backfillCacheKey)
+                    if (isActorLookup) {
+                        com.example.notifications.NotificationSyncEngine.recordMissingStashAvatar(
+                            context = context,
+                            performerName = lookupName,
+                            isJavStash = isJav
+                        )
+                    }
                 }
             }
         } else if (!primaryImageUrl.isNullOrBlank() &&
             notification.sourceImageUrl.isBlank() &&
             (!presentation.isSexMexContext || matchedActor != null)
         ) {
-            onBackfillSourceImage(primaryImageUrl)
+            val isNoOpCatalogueActorBackfill =
+                notification.sourceType.equals("CATALOGUE", ignoreCase = true) &&
+                    matchedActor != null &&
+                    matchedActor.imageUrl.isNotBlank()
+            if (!isNoOpCatalogueActorBackfill) {
+                onBackfillSourceImage(primaryImageUrl)
+            }
         }
     }
 
@@ -1410,16 +1467,72 @@ internal data class NotificationRowPresentation(
     val backfillLookupName: String
 )
 
+private val NOTIFICATION_UUID_REGEX = Regex(
+    "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+private data class NotificationMatchContext(
+    val matchedActor: ActorEntity?,
+    val matchedStudio: StudioEntity?,
+    val srcIdKey: String
+)
+
+private fun resolveNotificationMatchContext(
+    notification: NotificationEntity,
+    savedNonSexMexActorIndex: com.example.data.util.ActorLookupIndex,
+    followedSexMexActors: List<ActorEntity>,
+    studiosByLookupKey: Map<String, StudioEntity>
+): NotificationMatchContext {
+    val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
+    val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
+    val srcIdKey = notification.sourceId.trim().lowercase(Locale.US)
+    val srcNameKey = notification.sourceName.trim().lowercase(Locale.US)
+    val isExplicitSexMexActor = isActor && com.example.network.SexMexScraper.isSexMexActorId(notification.sourceId)
+    val matchedNonSexMexActor = if (isActor && !isExplicitSexMexActor) {
+        savedNonSexMexActorIndex.find(id = notification.sourceId, name = notification.sourceName)
+    } else {
+        null
+    }
+    val isSexMexContext = matchedNonSexMexActor == null && isSexMexRelatedNotification(notification)
+    val matchedActor = when {
+        matchedNonSexMexActor != null -> matchedNonSexMexActor
+        isSexMexContext -> com.example.notifications.NotificationSyncEngine
+            .findMatchingFollowedSexMexActorForNotification(followedSexMexActors, notification)
+        isActor -> savedNonSexMexActorIndex.find(id = notification.sourceId, name = notification.sourceName)
+        else -> null
+    }
+    val matchedStudio = if (isStudio) {
+        resolveMatchedStudioForNotification(
+            notification = notification,
+            studiosByLookupKey = studiosByLookupKey,
+            srcIdKey = srcIdKey,
+            srcNameKey = srcNameKey
+        )
+    } else {
+        null
+    }
+    return NotificationMatchContext(
+        matchedActor = matchedActor,
+        matchedStudio = matchedStudio,
+        srcIdKey = srcIdKey
+    )
+}
+
 internal fun isSexMexRelatedNotification(notification: NotificationEntity): Boolean {
     val isCatalogue = notification.sourceType.equals("CATALOGUE", ignoreCase = true)
     val isActor = notification.sourceType.equals("ACTOR", ignoreCase = true)
     val isStudio = notification.sourceType.equals("STUDIO", ignoreCase = true)
+    val isUuidSourceId = NOTIFICATION_UUID_REGEX.matches(notification.sourceId.trim())
     return (isCatalogue && notification.sourceId.equals(com.example.notifications.NotificationSyncEngine.SEXMEX_CATALOG_ID, ignoreCase = true)) ||
         (isActor && com.example.network.SexMexScraper.isSexMexActorId(notification.sourceId)) ||
-        ((isActor || isCatalogue || isStudio) && (
+        ((isCatalogue || isStudio) && (
             notification.studioId.equals("sexmex", ignoreCase = true) ||
                 notification.studioName.equals("SexMex", ignoreCase = true) ||
                 (isStudio && notification.sourceName.equals("SexMex", ignoreCase = true))
+            )) ||
+        (isActor && !isUuidSourceId && (
+            notification.studioId.equals("sexmex", ignoreCase = true) ||
+                notification.studioName.equals("SexMex", ignoreCase = true)
             ))
 }
 
@@ -1445,7 +1558,11 @@ internal fun resolveNotificationRowPresentation(
             notification.studioName.equals("SexMex", ignoreCase = true) ||
             notification.sourceName.equals("SexMex", ignoreCase = true)
         )
-    val isSexMexContext = isSexMexRelatedNotification(notification) || isSexMexStudioNotification
+    val isMatchedNonSexMexActor = isActorSource &&
+        matchedActor != null &&
+        !com.example.network.SexMexScraper.isSexMexActorId(matchedActor.stashDbId)
+    val isSexMexContext = !isMatchedNonSexMexActor &&
+        (isSexMexRelatedNotification(notification) || isSexMexStudioNotification)
 
     // SexMex rule:
     // - If the actress is followed in SexMex -> show her portrait photo and clean performer name
@@ -1463,13 +1580,22 @@ internal fun resolveNotificationRowPresentation(
                 .ifBlank { com.example.network.SexMexScraper.stripSexMexCatalogSuffix(notification.sourceName) }
 
             val nonLogoSourceImage = notification.sourceImageUrl.trim()
-                .takeIf { it.isNotEmpty() && !it.equals(com.example.network.SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true) && !it.contains("sexmex", ignoreCase = true) }
+                .takeIf {
+                    it.isNotEmpty() &&
+                        !it.equals(com.example.network.SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true) &&
+                        !it.contains("/logo", ignoreCase = true) &&
+                        !it.contains("contentthumbs", ignoreCase = true)
+                }
             val scenePerfAvatar = extractFallbackImageFromSceneJson(
                 sceneJson = notification.sceneJson,
                 isActorSource = true,
                 sourceId = matchedActor.stashDbId ?: notification.sourceId,
                 sourceName = cleanActorName
-            )?.takeIf { !it.equals(com.example.network.SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true) && !it.contains("sexmex", ignoreCase = true) }
+            )?.takeIf {
+                !it.equals(com.example.network.SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true) &&
+                    !it.contains("/logo", ignoreCase = true) &&
+                    !it.contains("contentthumbs", ignoreCase = true)
+            }
 
             val portraitUrl = (matchedActor.imageUrl.trim().takeIf { it.isNotEmpty() }
                 ?: nonLogoSourceImage
@@ -1513,15 +1639,25 @@ internal fun resolveNotificationRowPresentation(
                 }
             }.joinToString(" • ")
 
+            val resolvedStudioName = if (isSexMexStudioNotification && matchedStudio != null) {
+                matchedStudio.name.trim().ifBlank { "SexMex" }
+            } else {
+                "SexMex"
+            }
+            val canBackfillSavedStudioLogo = isSexMexStudioNotification &&
+                matchedStudio != null &&
+                matchedStudio.logoUrl.isNullOrBlank() &&
+                matchedStudio.imageUrl.isNullOrBlank()
+
             return NotificationRowPresentation(
                 isSexMexContext = true,
                 isPortraitAvatar = false,
                 isSexMexStudio = true,
                 primaryImageUrl = studioLogo,
-                displaySourceName = "SexMex",
+                displaySourceName = resolvedStudioName,
                 metaParts = metaParts,
-                canBackfillFromStashDb = false,
-                backfillLookupName = ""
+                canBackfillFromStashDb = canBackfillSavedStudioLogo,
+                backfillLookupName = if (canBackfillSavedStudioLogo) resolvedStudioName else ""
             )
         }
     }

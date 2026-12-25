@@ -230,12 +230,16 @@ fun StashSceneDetailsScreen(
         viewModel.markSceneNotificationsAsRead(scene.id)
     }
 
-    LaunchedEffect(scene.id, effectivePerformerNamesKey) {
+    var initialPhotosetAttempted by remember(scene.id) { mutableStateOf(false) }
+    var lastPhotosetPerformerKey by remember(scene.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(scene.id) {
         com.example.ui.components.awaitScreenTransitionSettled(transitionSettledState)
         val activeSettings = latestSettings
         val baseScene = latestCurrentScene
         if (isCatalogueNativeAvatarScene) {
             photosetResult = null
+            initialPhotosetAttempted = true
             if (isPornhubScene) {
                 val phUrl = com.example.util.PornhubCoverCache.resolveVideoPageUrl(baseScene)
                 val cachedHd = viewModel.getCachedPornhubHdCover(baseScene)
@@ -286,105 +290,123 @@ fun StashSceneDetailsScreen(
                 baseScene.id.contains("sexmex", ignoreCase = true)
             )
 
-        if (isSexMexScene) {
-            val initialSnapshot = latestEffectiveScene
-            val initialHasInfo = initialSnapshot.femalePerformers.isNotEmpty() ||
-                initialSnapshot.allPerformers.isNotEmpty() ||
-                initialSnapshot.title.isNotBlank()
-            val initialPhotosetDeferred = if (photosetResult == null && initialHasInfo) {
-                async {
-                    com.example.network.Vipercrape.extractPhotosetForScene(
-                        scene = initialSnapshot,
-                        preferOriginalDirect = activeSettings.highQualityJavPhotoset
-                    )
-                }
-            } else {
-                null
-            }
-
-            val enrichedSexMex = com.example.network.StashDbApiService.enrichScenePerformersFromStashDb(latestCurrentScene, key)
-            if (isActive) {
-                currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, enrichedSexMex)
-            }
-            val updatedEffectiveScene = latestEffectiveScene
-            val initialExtracted = initialPhotosetDeferred?.await()
-            if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
-                photosetResult = initialExtracted
-            }
-            val needsRetry = isActive && photosetResult == null &&
-                (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
-            if (needsRetry) {
-                val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
-                    scene = updatedEffectiveScene,
-                    preferOriginalDirect = latestSettings.highQualityJavPhotoset
-                )
-                if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
-                    photosetResult = extracted
-                }
-            }
-        } else {
-            val initialSnapshot = latestEffectiveScene
-            val initialIsJav = com.example.network.StashDbApiService.isJavScene(initialSnapshot)
-            val initialHasJavInputs = initialIsJav && (
-                !com.example.network.StashDbApiService.extractStrictJavCode(initialSnapshot).isNullOrBlank() ||
-                    com.example.network.Vipercrape.extractJavContentIds(initialSnapshot).isNotEmpty() ||
-                    (initialSnapshot.isJavStash && !com.example.network.StashDbApiService.extractJavCode(initialSnapshot.code, initialSnapshot.title).isNullOrBlank())
-                )
-            val initialHasWesternInputs = !initialIsJav && (
-                initialSnapshot.femalePerformers.isNotEmpty() ||
+        try {
+            if (isSexMexScene) {
+                val initialSnapshot = latestEffectiveScene
+                val initialHasInfo = initialSnapshot.femalePerformers.isNotEmpty() ||
                     initialSnapshot.allPerformers.isNotEmpty() ||
                     initialSnapshot.title.isNotBlank()
-                )
-            val initialPhotosetDeferred = if (photosetResult == null && (initialHasJavInputs || initialHasWesternInputs)) {
-                async {
-                    com.example.network.Vipercrape.extractPhotosetForScene(
-                        scene = initialSnapshot,
-                        preferOriginalDirect = activeSettings.highQualityJavPhotoset
+                val initialPhotosetDeferred = if (photosetResult == null && initialHasInfo) {
+                    async {
+                        com.example.network.Vipercrape.extractPhotosetForScene(
+                            scene = initialSnapshot,
+                            preferOriginalDirect = activeSettings.highQualityJavPhotoset
+                        )
+                    }
+                } else {
+                    null
+                }
+
+                val enrichedSexMex = com.example.network.StashDbApiService.enrichScenePerformersFromStashDb(latestCurrentScene, key)
+                if (isActive) {
+                    currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, enrichedSexMex)
+                }
+                val updatedEffectiveScene = latestEffectiveScene
+                val initialExtracted = initialPhotosetDeferred?.await()
+                if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
+                    photosetResult = initialExtracted
+                }
+                val needsRetry = isActive && photosetResult == null &&
+                    (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
+                if (needsRetry) {
+                    val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
+                        scene = updatedEffectiveScene,
+                        preferOriginalDirect = latestSettings.highQualityJavPhotoset
                     )
+                    if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
+                        photosetResult = extracted
+                    }
                 }
             } else {
-                null
-            }
-
-            val snapForFetch = latestCurrentScene
-            if (latestManualLink == null && (
-                    snapForFetch.studioUrl.isNullOrBlank() ||
-                        snapForFetch.director.isNullOrBlank() ||
-                        snapForFetch.details.isNullOrBlank() ||
-                        snapForFetch.parentStudioName.isNullOrBlank() ||
-                        snapForFetch.code.isNullOrBlank() ||
-                        snapForFetch.tagNames.isEmpty() ||
-                        snapForFetch.durationSeconds == null
+                val initialSnapshot = latestEffectiveScene
+                val initialIsJav = com.example.network.StashDbApiService.isJavScene(initialSnapshot)
+                val initialHasJavInputs = initialIsJav && (
+                    !com.example.network.StashDbApiService.extractStrictJavCode(initialSnapshot).isNullOrBlank() ||
+                        com.example.network.Vipercrape.extractJavContentIds(initialSnapshot).isNotEmpty() ||
+                        (initialSnapshot.isJavStash && !com.example.network.StashDbApiService.extractJavCode(initialSnapshot.code, initialSnapshot.title).isNullOrBlank())
                     )
-            ) {
-                val res = com.example.network.StashDbApiService.fetchSceneById(
-                    id = scene.id,
-                    apiKey = key,
-                    isJavStash = isJavStash,
-                    blockMalePerformers = latestSettings.blockMalePerformers
-                )
-                val full = res.getOrNull()
-                if (full != null && isActive) {
-                    currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, full)
+                val initialHasWesternInputs = !initialIsJav && (
+                    initialSnapshot.femalePerformers.isNotEmpty() ||
+                        initialSnapshot.allPerformers.isNotEmpty() ||
+                        initialSnapshot.title.isNotBlank()
+                    )
+                val initialPhotosetDeferred = if (photosetResult == null && (initialHasJavInputs || initialHasWesternInputs)) {
+                    async {
+                        com.example.network.Vipercrape.extractPhotosetForScene(
+                            scene = initialSnapshot,
+                            preferOriginalDirect = activeSettings.highQualityJavPhotoset
+                        )
+                    }
+                } else {
+                    null
                 }
-            }
 
-            val updatedEffectiveScene = latestEffectiveScene
-            val initialExtracted = initialPhotosetDeferred?.await()
-            if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
-                photosetResult = initialExtracted
-            }
-            val needsRetry = isActive && photosetResult == null &&
-                (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
-            if (needsRetry) {
-                val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
-                    scene = updatedEffectiveScene,
-                    preferOriginalDirect = latestSettings.highQualityJavPhotoset
-                )
-                if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
-                    photosetResult = extracted
+                val snapForFetch = latestCurrentScene
+                if (latestManualLink == null && (
+                        snapForFetch.studioUrl.isNullOrBlank() ||
+                            snapForFetch.director.isNullOrBlank() ||
+                            snapForFetch.details.isNullOrBlank() ||
+                            snapForFetch.parentStudioName.isNullOrBlank() ||
+                            snapForFetch.code.isNullOrBlank() ||
+                            snapForFetch.tagNames.isEmpty() ||
+                            snapForFetch.durationSeconds == null
+                        )
+                ) {
+                    val res = com.example.network.StashDbApiService.fetchSceneById(
+                        id = scene.id,
+                        apiKey = key,
+                        isJavStash = isJavStash,
+                        blockMalePerformers = latestSettings.blockMalePerformers
+                    )
+                    val full = res.getOrNull()
+                    if (full != null && isActive) {
+                        currentScene = mergeEnrichedSceneMetadata(latestCurrentScene, full)
+                    }
+                }
+
+                val updatedEffectiveScene = latestEffectiveScene
+                val initialExtracted = initialPhotosetDeferred?.await()
+                if (isActive && photosetResult == null && initialExtracted != null && initialExtracted.items.isNotEmpty()) {
+                    photosetResult = initialExtracted
+                }
+                val needsRetry = isActive && photosetResult == null &&
+                    (initialPhotosetDeferred == null || hasNewPhotosetSearchInputs(initialSnapshot, updatedEffectiveScene))
+                if (needsRetry) {
+                    val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
+                        scene = updatedEffectiveScene,
+                        preferOriginalDirect = latestSettings.highQualityJavPhotoset
+                    )
+                    if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
+                        photosetResult = extracted
+                    }
                 }
             }
+        } finally {
+            lastPhotosetPerformerKey = effectivePerformerNamesKey
+            initialPhotosetAttempted = true
+        }
+    }
+
+    LaunchedEffect(scene.id, initialPhotosetAttempted, effectivePerformerNamesKey) {
+        if (!initialPhotosetAttempted || isCatalogueNativeAvatarScene) return@LaunchedEffect
+        if (photosetResult != null || effectivePerformerNamesKey == lastPhotosetPerformerKey) return@LaunchedEffect
+        lastPhotosetPerformerKey = effectivePerformerNamesKey
+        val extracted = com.example.network.Vipercrape.extractPhotosetForScene(
+            scene = latestEffectiveScene,
+            preferOriginalDirect = latestSettings.highQualityJavPhotoset
+        )
+        if (isActive && photosetResult == null && extracted != null && extracted.items.isNotEmpty()) {
+            photosetResult = extracted
         }
     }
 

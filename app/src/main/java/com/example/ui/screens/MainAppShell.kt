@@ -58,6 +58,7 @@ import dev.chrisbanes.haze.haze
 private val DialogScrim = Color.Black.copy(alpha = 0.65f)
 
 val LocalNavBarBottomInset = compositionLocalOf { 116.dp }
+val LocalIsRadialNavEnabled = compositionLocalOf { false }
 val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 data class LandscapeLogoOverlayState(
@@ -134,9 +135,16 @@ fun MainAppShell(viewModel: MainViewModel) {
     val resolvingCardId by viewModel.resolvingCardId.collectAsStateWithLifecycle()
     val videoResolutionError by viewModel.videoResolutionError.collectAsStateWithLifecycle()
     val currentSettings by viewModel.settings.collectAsStateWithLifecycle()
+    val isRadialNavEnabled = remember(currentSettings.navBarStyle) {
+        com.example.data.local.entity.NavBarStyle.fromId(currentSettings.navBarStyle) ==
+            com.example.data.local.entity.NavBarStyle.RADIAL_ARC
+    }
     LaunchedEffect(currentSettings.animationDurationMs) {
         AppMotion.updateDurationMs(currentSettings.animationDurationMs)
     }
+    val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
+    val activeDownloadsCount by viewModel.activeDownloadsCount.collectAsStateWithLifecycle()
+    val instagramSession by com.example.network.InstagramSessionStore.session.collectAsStateWithLifecycle()
     val activeInlineVideo by viewModel.activeInlineVideo.collectAsStateWithLifecycle()
     val activeSettingsSection by viewModel.activeSettingsSection.collectAsStateWithLifecycle()
     val allActors by viewModel.allActors.collectAsStateWithLifecycle()
@@ -330,12 +338,15 @@ fun MainAppShell(viewModel: MainViewModel) {
     val shouldReserveBottomBarInset = activeVideo == null && currentScreen.routePolicy.showBottomBar
     val navBarBottomInsetDp = remember(
         shouldReserveBottomBarInset,
+        isRadialNavEnabled,
         measuredNavBarHeightPx,
         sysNavBottomDp,
         density
     ) {
         if (!shouldReserveBottomBarInset) {
             sysNavBottomDp + 16.dp
+        } else if (isRadialNavEnabled) {
+            56.dp + 14.dp + sysNavBottomDp + 12.dp
         } else if (measuredNavBarHeightPx > 0) {
             with(density) { measuredNavBarHeightPx.toDp() } + 12.dp
         } else {
@@ -346,7 +357,7 @@ fun MainAppShell(viewModel: MainViewModel) {
     val navBarVisibleState = remember {
         androidx.compose.animation.core.MutableTransitionState(shouldShowBottomBar)
     }.apply { targetState = shouldShowBottomBar }
-    val keepHazeCapture = navBarVisibleState.currentState || navBarVisibleState.targetState
+    val keepHazeCapture = !isRadialNavEnabled && (navBarVisibleState.currentState || navBarVisibleState.targetState)
     val hazeState = remember { HazeState() }
 
     com.example.ui.components.ProvideSharedShimmer {
@@ -354,6 +365,7 @@ fun MainAppShell(viewModel: MainViewModel) {
         LocalLandscapeLogoState provides landscapeLogoState,
         LocalScreenTransitionSettledState provides screenTransitionSettledState,
         LocalNavBarBottomInset provides navBarBottomInsetDp,
+        LocalIsRadialNavEnabled provides isRadialNavEnabled,
         LocalHazeState provides (if (keepHazeCapture) hazeState else null),
         com.example.ui.components.LocalCardEdgeEffectEnabled provides false,
         com.example.ui.components.LocalSavedActorIndex provides savedActorIndex,
@@ -968,6 +980,21 @@ fun MainAppShell(viewModel: MainViewModel) {
                                                     viewModel = viewModel,
                                                     onBack = { viewModel.navigateBack() }
                                                 )
+                                                is ScreenState.Instagram -> com.example.ui.screens.instagram.InstagramScreen(
+                                                    mainViewModel = viewModel,
+                                                    onOpenProfile = { username ->
+                                                        viewModel.navigateTo(ScreenState.InstagramProfile(username))
+                                                    },
+                                                    onBack = { viewModel.navigateBack() }
+                                                )
+                                                is ScreenState.InstagramProfile -> com.example.ui.screens.instagram.InstagramProfileScreen(
+                                                    username = screen.username,
+                                                    mainViewModel = viewModel,
+                                                    onOpenProfile = { nextUsername ->
+                                                        viewModel.navigateTo(ScreenState.InstagramProfile(nextUsername))
+                                                    },
+                                                    onBack = { viewModel.navigateBack() }
+                                                )
                                                 else -> Unit
                                             }
                                         }
@@ -981,53 +1008,76 @@ fun MainAppShell(viewModel: MainViewModel) {
                             currentScreen.routePolicy.ownerTabId
                         }
 
-                        AnimatedVisibility(
-                            visibleState = navBarVisibleState,
-                            enter = slideInVertically(animationSpec = AppMotion.DefaultIntOffsetSpec) { it } + AppMotion.DefaultFadeIn,
-                            exit = slideOutVertically(animationSpec = AppMotion.DefaultIntOffsetSpec) { it } + AppMotion.DefaultFadeOut,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .onSizeChanged { size ->
-                                    if (shouldShowBottomBar && size.height > 0 && measuredNavBarHeightPx != size.height) {
-                                        measuredNavBarHeightPx = size.height
+                        val handleTabReselectedById: (String) -> Unit = { tabId ->
+                            if (currentScreen.routePolicy.layer == com.example.ui.RouteLayer.SECONDARY) {
+                                viewModel.navigateBack()
+                            } else {
+                                when (tabId) {
+                                    "home" -> {
+                                        if (viewModel.isHomeSearchExpanded.value || viewModel.searchQuery.value.isNotEmpty()) {
+                                            viewModel.collapseAndClearHomeSearch()
+                                        }
+                                        viewModel.triggerScrollToTop("home")
                                     }
-                                }
-                        ) {
-                            val handleTabSelected: (com.example.ui.components.glass.LiquidGlassNavItem) -> Unit = { item ->
-                                viewModel.navigateTo(item.targetScreen)
-                            }
-                            val handleTabReselected: (com.example.ui.components.glass.LiquidGlassNavItem) -> Unit = { item ->
-                                if (currentScreen.routePolicy.layer == com.example.ui.RouteLayer.SECONDARY) {
-                                    viewModel.navigateBack()
-                                } else {
-                                    when (item.id) {
-                                        "home" -> {
-                                            if (viewModel.isHomeSearchExpanded.value || viewModel.searchQuery.value.isNotEmpty()) {
-                                                viewModel.collapseAndClearHomeSearch()
-                                            }
-                                            viewModel.triggerScrollToTop("home")
+                                    "actor_studio" -> {
+                                        viewModel.triggerScrollToTop("actor_studio")
+                                    }
+                                    "onlyhaven" -> {
+                                        viewModel.triggerScrollToTop("onlyhaven")
+                                    }
+                                    "kanime" -> {
+                                        if (viewModel.kanimeSearchQuery.value.isNotEmpty()) {
+                                            viewModel.setKanimeSearchQuery("")
                                         }
-                                        "actor_studio" -> {
-                                            viewModel.triggerScrollToTop("actor_studio")
-                                        }
-                                        "onlyhaven" -> {
-                                            viewModel.triggerScrollToTop("onlyhaven")
-                                        }
-                                        "kanime" -> {
-                                            if (viewModel.kanimeSearchQuery.value.isNotEmpty()) {
-                                                viewModel.setKanimeSearchQuery("")
-                                            }
-                                            viewModel.triggerScrollToTop("kanime")
-                                        }
+                                        viewModel.triggerScrollToTop("kanime")
                                     }
                                 }
                             }
+                        }
 
-                            com.example.ui.components.glass.MochyNavigationBar(
-                                selectedId = selectedTabId,
-                                onItemSelected = handleTabSelected,
-                                onItemReselected = handleTabReselected
-                            )
+                        if (isRadialNavEnabled) {
+                            AnimatedVisibility(
+                                visibleState = navBarVisibleState,
+                                enter = AppMotion.DefaultFadeIn,
+                                exit = AppMotion.DefaultFadeOut,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                com.example.ui.components.glass.RadialArcNavigation(
+                                    selectedTabId = selectedTabId,
+                                    currentScreen = currentScreen,
+                                    unreadNotificationsCount = unreadNotificationsCount,
+                                    activeDownloadsCount = activeDownloadsCount,
+                                    isInstagramLoggedIn = instagramSession.isLoggedIn,
+                                    onNavigate = { target -> viewModel.navigateTo(target) },
+                                    onReselectTab = handleTabReselectedById
+                                )
+                            }
+                        } else {
+                            AnimatedVisibility(
+                                visibleState = navBarVisibleState,
+                                enter = slideInVertically(animationSpec = AppMotion.DefaultIntOffsetSpec) { it } + AppMotion.DefaultFadeIn,
+                                exit = slideOutVertically(animationSpec = AppMotion.DefaultIntOffsetSpec) { it } + AppMotion.DefaultFadeOut,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .onSizeChanged { size ->
+                                        if (shouldShowBottomBar && size.height > 0 && measuredNavBarHeightPx != size.height) {
+                                            measuredNavBarHeightPx = size.height
+                                        }
+                                    }
+                            ) {
+                                val handleTabSelected: (com.example.ui.components.glass.LiquidGlassNavItem) -> Unit = { item ->
+                                    viewModel.navigateTo(item.targetScreen)
+                                }
+                                val handleTabReselected: (com.example.ui.components.glass.LiquidGlassNavItem) -> Unit = { item ->
+                                    handleTabReselectedById(item.id)
+                                }
+
+                                com.example.ui.components.glass.MochyNavigationBar(
+                                    selectedId = selectedTabId,
+                                    onItemSelected = handleTabSelected,
+                                    onItemReselected = handleTabReselected
+                                )
+                            }
                         }
 
                         AnimatedVisibility(

@@ -22,6 +22,7 @@ import okhttp3.FormBody
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.io.IOException
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -63,10 +64,12 @@ internal data class JavTrailersPageData(
  * using vBulletin 4's `vBForum:Post` (`contenttypeid=1`) forum-scoped search without per-user restrictions.
  */
 object Vipercrape {
-    private const val VIPER_BASE_URL = "https://viper.to"
-    private const val VIPER_SEARCH_URL = "$VIPER_BASE_URL/search.php?do=process"
-    private const val VIPER_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    private const val VIPER_PRIMARY_BASE_URL = "https://viper.to"
+    private const val VIPER_MIRROR_BASE_URL = "https://vipergirls.to"
+    private val VIPER_BASE_URLS = listOf(VIPER_PRIMARY_BASE_URL, VIPER_MIRROR_BASE_URL)
+    @Volatile
+    private var activeViperBaseUrl: String = VIPER_PRIMARY_BASE_URL
+    private val VIPER_UA = NetworkClient.DEFAULT_BROWSER_UA
 
     // Forum IDs for Hardcore Photo Sets and Lesbian Photo Sets (plus their official archives)
     private val PHOTOSET_FORUM_IDS = listOf(
@@ -94,11 +97,12 @@ object Vipercrape {
     private var activeSceneId: String? = null
     private var activeSceneKey: String? = null
     private var activeJob: Job? = null
+    private val inFlightViperSearches = ConcurrentHashMap<String, Deferred<ViperPhotosetResult?>>()
     private val searchRateMutex = Mutex()
     @Volatile
     private var lastSearchTimestampMs: Long = 0L
     @Volatile
-    private var effectiveFloodIntervalMs: Long = 2150L
+    private var effectiveFloodIntervalMs: Long = 3200L
 
     private val viperDispatcher: Dispatcher by lazy {
         Dispatcher().apply {
@@ -111,9 +115,9 @@ object Vipercrape {
         NetworkClient.okHttpClient.newBuilder()
             .dispatcher(viperDispatcher)
             .cookieJar(CookieJar.NO_COOKIES)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -123,9 +127,9 @@ object Vipercrape {
         NetworkClient.okHttpClient.newBuilder()
             .dispatcher(viperDispatcher)
             .cookieJar(CookieJar.NO_COOKIES)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -134,7 +138,7 @@ object Vipercrape {
     fun prewarmConnection() {
         try {
             val req = Request.Builder()
-                .url(VIPER_BASE_URL)
+                .url(activeViperBaseUrl)
                 .head()
                 .header("User-Agent", VIPER_UA)
                 .build()
@@ -169,36 +173,39 @@ object Vipercrape {
      * Converts an original full-resolution ViperGirls image host URL into its lightweight thumbnail URL.
      */
     fun getThumbnailUrl(originalUrl: String): String {
-        val url = originalUrl.trim()
+        val url = normalizeImageHostUrl(originalUrl)
         if (url.isEmpty()) return url
 
-        if (url.contains("vipr.im/i/")) {
-            return url.replace("vipr.im/i/", "vipr.im/th/")
+        if (url.contains("vipr.im/i/", ignoreCase = true)) {
+            return url.replace(Regex("vipr\\.im/i/", RegexOption.IGNORE_CASE), "vipr.im/th/")
         }
 
-        if (url.contains("imx.to/")) {
+        if (url.contains("imx.to/", ignoreCase = true)) {
             return url
-                .replace("/u/i/", "/u/t/")
-                .replace("/i/", "/t/")
+                .replace(Regex("(//[^/]*imx\\.to)/(u/)?i/", RegexOption.IGNORE_CASE), "$1/$2t/")
         }
 
-        if (url.contains("pixhost.to/images/") || url.contains("pixhost.icu/images/") || url.contains("pixhost.cc/images/")) {
+        if (url.contains("pixhost.", ignoreCase = true)) {
             return url
-                .replace(Regex("//img(\\d+)\\.pixhost\\.(to|icu|cc)/images/"), "//t$1.pixhost.$2/thumbs/")
+                .replace(Regex("//img(\\d+)\\.pixhost\\.(to|icu|cc|org)/images/", RegexOption.IGNORE_CASE), "//t$1.pixhost.$2/thumbs/")
         }
 
-        if (url.contains("imgbox.com/")) {
+        if (url.contains("imgbox.com/", ignoreCase = true)) {
             return url
-                .replace(Regex("//images(\\d*)\\.imgbox\\.com/"), "//thumbs$1.imgbox.com/")
+                .replace(Regex("//images(\\d*)\\.imgbox\\.com/", RegexOption.IGNORE_CASE), "//thumbs$1.imgbox.com/")
                 .replace("_o.", "_t.")
         }
 
-        if (url.contains("turboimagehost.com/p/")) {
-            return url.replace("/p/", "/t/")
+        if (url.contains("turboimagehost.com/p/", ignoreCase = true)) {
+            return url.replace(Regex("turboimagehost\\.com/p/", RegexOption.IGNORE_CASE), "turboimagehost.com/t/")
         }
 
-        if (url.contains("i.postimg.cc/")) {
-            return url.replace("//i.postimg.cc/", "//t.postimg.cc/")
+        if (url.contains("i.postimg.cc/", ignoreCase = true)) {
+            return url.replace(Regex("//i\\.postimg\\.cc/", RegexOption.IGNORE_CASE), "//t.postimg.cc/")
+        }
+
+        if (url.contains("acidimg.cc/upload/big/", ignoreCase = true)) {
+            return url.replace(Regex("acidimg\\.cc/upload/big/", RegexOption.IGNORE_CASE), "acidimg.cc/upload/small/")
         }
 
         if (url.contains("pics.dmm.co.jp/", ignoreCase = true)) {
@@ -212,36 +219,39 @@ object Vipercrape {
      * Converts a ViperGirls or DMM thumbnail URL into its full-resolution original HD image URL.
      */
     fun getOriginalUrl(thumbnailUrl: String): String {
-        val url = thumbnailUrl.trim()
+        val url = normalizeImageHostUrl(thumbnailUrl)
         if (url.isEmpty()) return url
 
-        if (url.contains("vipr.im/th/")) {
-            return url.replace("vipr.im/th/", "vipr.im/i/")
+        if (url.contains("vipr.im/th/", ignoreCase = true)) {
+            return url.replace(Regex("vipr\\.im/th/", RegexOption.IGNORE_CASE), "vipr.im/i/")
         }
 
-        if (url.contains("imx.to/")) {
+        if (url.contains("imx.to/", ignoreCase = true)) {
             return url
-                .replace("/u/t/", "/u/i/")
-                .replace("/t/", "/i/")
+                .replace(Regex("(//[^/]*imx\\.to)/(u/)?t/", RegexOption.IGNORE_CASE), "$1/$2i/")
         }
 
-        if (url.contains("pixhost.to/thumbs/") || url.contains("pixhost.icu/thumbs/") || url.contains("pixhost.cc/thumbs/")) {
+        if (url.contains("pixhost.", ignoreCase = true)) {
             return url
-                .replace(Regex("//t(\\d+)\\.pixhost\\.(to|icu|cc)/thumbs/"), "//img$1.pixhost.$2/images/")
+                .replace(Regex("//t(\\d+)\\.pixhost\\.(to|icu|cc|org)/thumbs/", RegexOption.IGNORE_CASE), "//img$1.pixhost.$2/images/")
         }
 
-        if (url.contains("imgbox.com/")) {
+        if (url.contains("imgbox.com/", ignoreCase = true)) {
             return url
-                .replace(Regex("//thumbs(\\d*)\\.imgbox\\.com/"), "//images$1.imgbox.com/")
+                .replace(Regex("//thumbs(\\d*)\\.imgbox\\.com/", RegexOption.IGNORE_CASE), "//images$1.imgbox.com/")
                 .replace("_t.", "_o.")
         }
 
-        if (url.contains("turboimagehost.com/t/")) {
-            return url.replace("/t/", "/p/")
+        if (url.contains("turboimagehost.com/t/", ignoreCase = true)) {
+            return url.replace(Regex("turboimagehost\\.com/t/", RegexOption.IGNORE_CASE), "turboimagehost.com/p/")
         }
 
-        if (url.contains("t.postimg.cc/")) {
-            return url.replace("//t.postimg.cc/", "//i.postimg.cc/")
+        if (url.contains("t.postimg.cc/", ignoreCase = true)) {
+            return url.replace(Regex("//t\\.postimg\\.cc/", RegexOption.IGNORE_CASE), "//i.postimg.cc/")
+        }
+
+        if (url.contains("acidimg.cc/upload/small/", ignoreCase = true)) {
+            return url.replace(Regex("acidimg\\.cc/upload/small/", RegexOption.IGNORE_CASE), "acidimg.cc/upload/big/")
         }
 
         if (url.contains("pics.dmm.co.jp/", ignoreCase = true)) {
@@ -251,8 +261,35 @@ object Vipercrape {
         return url
     }
 
+    private fun normalizeImageHostUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+        if (withScheme.startsWith("http://", ignoreCase = true)) {
+            val lower = withScheme.lowercase(Locale.US)
+            val supportsHttps = lower.contains("imx.to/") ||
+                lower.contains("vipr.im/") ||
+                lower.contains("pixhost.") ||
+                lower.contains("imgbox.com/") ||
+                lower.contains("postimg.cc/") ||
+                lower.contains("turboimagehost.com/") ||
+                lower.contains("acidimg.cc/") ||
+                lower.contains("pics.dmm.co.jp/")
+            if (supportsHttps) {
+                return "https://" + withScheme.substring(7)
+            }
+        }
+        return withScheme
+    }
+
+    private fun foldDiacritics(input: String): String {
+        if (input.isEmpty()) return ""
+        val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
+        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+    }
+
     private fun cleanActorInputName(name: String): String {
-        return name
+        return foldDiacritics(name)
             .replace(Regex("\\s*\\([^)]*\\)"), "")
             .replace(Regex("\\s*\\[[^]]*\\]"), "")
             .trim()
@@ -363,6 +400,16 @@ object Vipercrape {
             }
         }
 
+        // Coalesce concurrent requests for the exact same scene instead of racing or cancelling each other.
+        inFlightViperSearches[key]?.takeIf { it.isActive }?.let { existingDeferred ->
+            val shared = existingDeferred.await()
+            return@withContext if (shared != null && isJav) {
+                applyJavPhotosetQuality(shared, preferOriginalDirect)
+            } else {
+                shared
+            }
+        }
+
         val currentJob = currentCoroutineContext()[Job]
         val jobToCancel = synchronized(activeSearchLock) {
             val prevJob = activeJob
@@ -382,76 +429,88 @@ object Vipercrape {
             }
         }
 
-        try {
-            coroutineScope {
-                // Strict routing: JAV scenes (from JAVStash or StashDB) use JavTrailers + DMM ONLY and never touch ViperGirls
-                val extracted = if (isJav) {
-                    extractJavTrailersPhotosetForScene(
-                        scene = scene,
-                        preferOriginalDirect = preferOriginalDirect
-                    )
-                } else {
-                    val performers = extractTargetPerformers(scene)
-                    val actorNames = performers
-                        .map { cleanActorInputName(it.name) }
-                        .filter { it.isNotBlank() }
+        val searchDeferred = javTrailersScope.async {
+            // Strict routing: JAV scenes (from JAVStash or StashDB) use JavTrailers + DMM ONLY and never touch ViperGirls
+            val extracted = if (isJav) {
+                extractJavTrailersPhotosetForScene(
+                    scene = scene,
+                    preferOriginalDirect = preferOriginalDirect
+                )
+            } else {
+                val performers = extractTargetPerformers(scene)
+                val actorNames = performers
+                    .map { cleanActorInputName(it.name) }
+                    .filter { it.isNotBlank() }
 
-                    val studioName = scene.studioName?.takeIf { it.isNotBlank() }
-                        ?: scene.parentStudioName?.takeIf { it.isNotBlank() }
-                        ?: ""
-                    val parentStudioName = scene.parentStudioName?.takeIf { it.isNotBlank() }.orEmpty()
+                val studioName = scene.studioName?.takeIf { it.isNotBlank() }
+                    ?: scene.parentStudioName?.takeIf { it.isNotBlank() }
+                    ?: ""
+                val parentStudioName = scene.parentStudioName?.takeIf { it.isNotBlank() }.orEmpty()
 
-                    val directViperUrls = scene.sceneUrls.mapNotNull { u ->
-                        val raw = u.url.trim()
-                        if (raw.contains("viper.to/threads/", ignoreCase = true) ||
-                            raw.contains("vipergirls.to/threads/", ignoreCase = true)
-                        ) {
-                            raw.replace("vipergirls.to", "viper.to")
-                        } else {
-                            null
-                        }
-                    }.distinct()
+                val directViperUrls = scene.sceneUrls.mapNotNull { u ->
+                    val raw = u.url.trim()
+                    if (raw.contains("viper.to/threads/", ignoreCase = true) ||
+                        raw.contains("vipergirls.to/threads/", ignoreCase = true)
+                    ) {
+                        val normalizedBase = activeViperBaseUrl
+                        raw.replace(Regex("https?://(?:www\\.)?(?:viper|vipergirls)\\.to", RegexOption.IGNORE_CASE), normalizedBase)
+                    } else {
+                        null
+                    }
+                }.distinct()
 
-                    if (directViperUrls.isNotEmpty()) {
+                if (directViperUrls.isNotEmpty()) {
+                    coroutineScope {
                         directViperUrls.take(2).map { directUrl ->
                             async { extractFromDirectThreadUrl(directUrl) }
                         }.awaitAll().firstOrNull { it != null && it.items.isNotEmpty() }
-                            ?: searchAndExtractInPhotoSetForums(
-                                title = scene.title,
-                                actors = actorNames,
-                                studio = studioName,
-                                date = scene.date.orEmpty(),
-                                parentStudio = parentStudioName
-                            )
-                    } else {
-                        searchAndExtractInPhotoSetForums(
-                            title = scene.title,
-                            actors = actorNames,
-                            studio = studioName,
-                            date = scene.date.orEmpty(),
-                            parentStudio = parentStudioName
-                        )
-                    }
-                }
-
-                if (extracted != null && extracted.items.isNotEmpty()) {
-                    if (resultCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
-                        resultCache.clear()
-                    }
-                    resultCache[key] = extracted
-                    if (trimmedId.isNotEmpty()) {
-                        resultCache[trimmedId] = extracted
-                    }
-                    extracted
+                    } ?: searchAndExtractInPhotoSetForums(
+                        title = scene.title,
+                        actors = actorNames,
+                        studio = studioName,
+                        date = scene.date.orEmpty(),
+                        parentStudio = parentStudioName
+                    )
                 } else {
-                    null
+                    searchAndExtractInPhotoSetForums(
+                        title = scene.title,
+                        actors = actorNames,
+                        studio = studioName,
+                        date = scene.date.orEmpty(),
+                        parentStudio = parentStudioName
+                    )
                 }
             }
+
+            if (extracted != null && extracted.items.isNotEmpty()) {
+                if (resultCache.size >= MAX_MEMORY_CACHE_ENTRIES) {
+                    resultCache.clear()
+                }
+                resultCache[key] = extracted
+                if (trimmedId.isNotEmpty()) {
+                    resultCache[trimmedId] = extracted
+                }
+                extracted
+            } else {
+                null
+            }
+        }
+        inFlightViperSearches[key] = searchDeferred
+
+        try {
+            val result = searchDeferred.await()
+            if (result != null && isJav) {
+                applyJavPhotosetQuality(result, preferOriginalDirect)
+            } else {
+                result
+            }
         } catch (ce: CancellationException) {
+            searchDeferred.cancel(ce)
             throw ce
         } catch (_: Exception) {
             null
         } finally {
+            inFlightViperSearches.remove(key, searchDeferred)
             synchronized(activeSearchLock) {
                 if (activeJob === currentJob) {
                     activeJob = null
@@ -821,32 +880,61 @@ object Vipercrape {
     }
 
     suspend fun extractFromDirectThreadUrl(targetUrl: String): ViperPhotosetResult? = withContext(Dispatchers.IO) {
-        try {
-            val cleanUrl = targetUrl
-                .replace(Regex("&highlight=.*"), "")
-                .replace(Regex("\\?highlight=.*"), "")
-            val html = fetchHtml(
-                url = cleanUrl,
-                headers = mapOf(
-                    "Referer" to "$VIPER_BASE_URL/",
-                    "User-Agent" to VIPER_UA
+        val cleanUrl = targetUrl
+            .trim()
+            .replace(Regex("&highlight=.*"), "")
+            .replace(Regex("\\?highlight=.*"), "")
+        val baseCandidates = buildBaseUrlOrder()
+        for (base in baseCandidates) {
+            val candidateUrl = rewriteUrlBase(cleanUrl, base)
+            try {
+                val html = fetchHtml(
+                    url = candidateUrl,
+                    baseUrl = base,
+                    headers = mapOf(
+                        "Referer" to "$base/",
+                        "User-Agent" to VIPER_UA
+                    )
                 )
-            )
-            val parsed = parsePostImagesFromThreadHtml(html)
-            if (parsed.items.isEmpty()) return@withContext null
-            buildResult(parsed.items, cleanUrl, "")
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
+                val parsed = parsePostImagesFromThreadHtml(html, base)
+                if (parsed.items.isNotEmpty()) {
+                    activeViperBaseUrl = base
+                    return@withContext buildResult(parsed.items, candidateUrl, "")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
         }
+        null
+    }
+
+    private fun buildBaseUrlOrder(): List<String> {
+        val current = activeViperBaseUrl
+        return listOf(current) + VIPER_BASE_URLS.filter { it != current }
+    }
+
+    private fun rewriteUrlBase(url: String, targetBase: String): String {
+        val upgraded = if (url.startsWith("http://", ignoreCase = true) &&
+            (url.contains("viper.to", ignoreCase = true) || url.contains("vipergirls.to", ignoreCase = true))
+        ) {
+            "https://" + url.substring(7)
+        } else {
+            url
+        }
+        return upgraded.replace(
+            Regex("https?://(?:www\\.)?(?:viper|vipergirls)\\.to", RegexOption.IGNORE_CASE),
+            targetBase
+        )
     }
 
     private suspend fun fetchHtml(
         url: String,
+        baseUrl: String = activeViperBaseUrl,
         headers: Map<String, String> = emptyMap()
     ): String = withContext(Dispatchers.IO) {
-        val reqBuilder = Request.Builder().url(url)
+        val safeUrl = rewriteUrlBase(url, baseUrl)
+        val reqBuilder = Request.Builder().url(safeUrl)
         for ((k, v) in headers) {
             reqBuilder.header(k, v)
         }
@@ -894,14 +982,15 @@ object Vipercrape {
         date: String,
         parentStudio: String = ""
     ): ViperPhotosetResult? = withContext(Dispatchers.IO) {
-        val safeTitle = title.trim()
-        val safeStudio = studio.trim()
-        val safeParentStudio = parentStudio.trim()
+        val safeTitle = foldDiacritics(title).trim()
+        val safeStudio = foldDiacritics(studio).trim()
+        val safeParentStudio = foldDiacritics(parentStudio).trim()
         val safeDate = date.trim()
 
         val allActorNames = mutableListOf<String>()
         for (a in actors) {
-            val parts = a.split(Regex("\\s*(?:&|and|,|/|\\+|\u0648)\\s*", RegexOption.IGNORE_CASE))
+            val foldedActor = foldDiacritics(a)
+            val parts = foldedActor.split(Regex("\\s*(?:&|and|,|/|\\+|\u0648)\\s*", RegexOption.IGNORE_CASE))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             for (p in parts) {
@@ -935,7 +1024,7 @@ object Vipercrape {
             .filter { w -> w.length >= minWordLen && !STOP_WORDS.contains(w.lowercase(Locale.US)) && !isActorWord(w) }
             .distinctBy { it.lowercase(Locale.US) }
 
-        // Sort distinctive words (longer words first, while also keeping original order available)
+        // Sort distinctive words (longer words first)
         val distinctiveWords = sceneTitleWords.sortedByDescending { it.length }
 
         val dateTokens = generateDateTokens(safeDate)
@@ -955,16 +1044,24 @@ object Vipercrape {
             addStudioVariants(safeParentStudio)
         }
 
-        // Build at most 2 high-impact queries:
-        //   Query 1 (Focused): Primary actor + top distinctive title word(s) or studio, or top title words if actor is absent.
-        //   Query 2 (Broad): Primary actor alone (fetches up to 100 threads and caches in RAM for future scenes), or title words fallback.
+        // Build up to 3 progressive queries:
+        //   Query 1 (Focused): Primary actor + top 2 title words (or 1 word / studio)
+        //   Query 2 (Semi-focused fallback): Primary actor + top 1 title word (when >=2 title words)
+        //   Query 3 (Broad): Primary actor alone (cached in RAM for subsequent scenes) or title words fallback
         val queries = linkedSetOf<String>()
         fun addQuery(raw: String) {
-            val sanitized = raw
+            val sanitized = foldDiacritics(raw)
                 .replace(Regex("['\u2019]s\\b", RegexOption.IGNORE_CASE), "")
                 .replace(Regex("[^a-zA-Z0-9\\s]"), " ")
                 .split(Regex("\\s+"))
-                .filter { w -> w.length >= 2 && !STOP_WORDS.contains(w.lowercase(Locale.US)) }
+                .filter { w -> w.length >= 3 && !STOP_WORDS.contains(w.lowercase(Locale.US)) }
+                .ifEmpty {
+                    foldDiacritics(raw)
+                        .replace(Regex("['\u2019]s\\b", RegexOption.IGNORE_CASE), "")
+                        .replace(Regex("[^a-zA-Z0-9\\s]"), " ")
+                        .split(Regex("\\s+"))
+                        .filter { w -> w.length >= 2 && !STOP_WORDS.contains(w.lowercase(Locale.US)) }
+                }
                 .joinToString(" ")
                 .trim()
             if (sanitized.length >= 3) {
@@ -975,7 +1072,10 @@ object Vipercrape {
         val primaryActor = allActorNames.firstOrNull()
         if (primaryActor != null) {
             when {
-                distinctiveWords.size >= 2 -> addQuery("$primaryActor ${distinctiveWords.take(2).joinToString(" ")}")
+                distinctiveWords.size >= 2 -> {
+                    addQuery("$primaryActor ${distinctiveWords.take(2).joinToString(" ")}")
+                    addQuery("$primaryActor ${distinctiveWords[0]}")
+                }
                 distinctiveWords.size == 1 -> addQuery("$primaryActor ${distinctiveWords[0]}")
                 safeStudio.isNotEmpty() -> addQuery("$primaryActor $safeStudio")
             }
@@ -990,7 +1090,7 @@ object Vipercrape {
             addQuery("$primaryActor $safeStudio")
         }
 
-        val limitedQueries = queries.take(2)
+        val limitedQueries = queries.take(3)
         if (limitedQueries.isEmpty()) return@withContext null
 
         val candidateMap = LinkedHashMap<String, ScoredThreadHit>()
@@ -1001,9 +1101,12 @@ object Vipercrape {
             RegexOption.IGNORE_CASE
         )
 
-        fun evaluateHit(hit: ForumThreadHit) {
+        fun evaluateHit(hit: ForumThreadHit, baseUrl: String) {
             val forumLower = hit.forumName.lowercase(Locale.US)
-            if (forumLower.isNotEmpty() && !forumLower.contains("photo set")) {
+            if (forumLower.isNotEmpty() &&
+                !forumLower.contains("photo set") &&
+                !forumLower.contains("photoset")
+            ) {
                 return
             }
 
@@ -1013,7 +1116,7 @@ object Vipercrape {
                 hit.rawTitle
             }
 
-            val cleanTitle = hit.rawTitle.lowercase(Locale.US)
+            val cleanTitle = foldDiacritics(hit.rawTitle).lowercase(Locale.US)
                 .replace(Regex("[\u2018\u2019`´]"), "'")
                 .replace(
                     Regex(
@@ -1024,7 +1127,7 @@ object Vipercrape {
                 )
             val cleanTitleAlnumSpace = cleanTitle.replace(Regex("[^a-z0-9]"), " ").replace(Regex("\\s+"), " ").trim()
             val cleanTitleCompact = cleanTitleAlnumSpace.replace(" ", "")
-            val prefixCompact = hit.prefixText.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            val prefixCompact = foldDiacritics(hit.prefixText).lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
 
             // 1. Date check
             val hasDateInThread = dateInThreadRegex.containsMatchIn(hit.rawTitle)
@@ -1055,7 +1158,7 @@ object Vipercrape {
                 for (av in generateActorVariants(act)) {
                     val avSpace = av.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), " ").replace(Regex("\\s+"), " ").trim()
                     if (avSpace.isEmpty()) continue
-                    val pattern = "(^|\\s)${avSpace.replace(" ", "\\\\s+")}(\\s|$)"
+                    val pattern = "(^|\\s)${avSpace.replace(" ", "\\s+")}(\\s|$)"
                     if (Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(cleanTitleAlnumSpace)) {
                         actorMatched = true
                         break
@@ -1115,9 +1218,9 @@ object Vipercrape {
             if (matchedTitleWords >= 2) score += 35
 
             val fullUrl = when {
-                hit.href.startsWith("http") -> hit.href
-                hit.href.startsWith("/") -> "$VIPER_BASE_URL${hit.href}"
-                else -> "$VIPER_BASE_URL/${hit.href}"
+                hit.href.startsWith("http", ignoreCase = true) -> rewriteUrlBase(hit.href, baseUrl)
+                hit.href.startsWith("/") -> "$baseUrl${hit.href}"
+                else -> "$baseUrl/${hit.href}"
             }
 
             val scored = ScoredThreadHit(
@@ -1163,15 +1266,19 @@ object Vipercrape {
         for (cachedKey in precheckKeys) {
             val cachedHits = getCachedQueryHits(cachedKey) ?: continue
             for (hit in cachedHits) {
-                evaluateHit(hit)
+                evaluateHit(hit, activeViperBaseUrl)
             }
         }
 
-        // 2. Execute at most 2 forum-scoped queries with instant early exit once a solid candidate is found
-        if (!hasHighConfidenceWinner() && bestCandidate == null) {
+        // 2. Execute progressive forum-scoped queries until a high-confidence candidate is found
+        if (!hasHighConfidenceWinner()) {
             for ((idx, queryStr) in limitedQueries.withIndex()) {
                 if (hasHighConfidenceWinner()) break
-                if (idx > 0 && bestCandidate != null) break
+                // If an earlier focused query already found a solid candidate (actor + title/date), skip broad actor-only query
+                val bc = bestCandidate
+                if (idx == limitedQueries.lastIndex && bc != null && bc.actorMatched && (bc.matchedTitleWords >= 1 || bc.dateMatched)) {
+                    break
+                }
 
                 val cacheKey = queryStr.trim().lowercase(Locale.US)
                 val cached = getCachedQueryHits(queryStr)
@@ -1193,7 +1300,7 @@ object Vipercrape {
                     }
                 }
                 for (hit in hits) {
-                    evaluateHit(hit)
+                    evaluateHit(hit, activeViperBaseUrl)
                 }
                 if (hasHighConfidenceWinner()) break
             }
@@ -1213,14 +1320,16 @@ object Vipercrape {
                         .replace(Regex("&highlight=.*"), "")
                         .replace(Regex("\\?highlight=.*"), "")
                     try {
+                        val base = activeViperBaseUrl
                         val threadHtml = fetchHtml(
                             url = cleanUrl,
+                            baseUrl = base,
                             headers = mapOf(
                                 "User-Agent" to VIPER_UA,
-                                "Referer" to "$VIPER_BASE_URL/"
+                                "Referer" to "$base/"
                             )
                         )
-                        val parsed = parsePostImagesFromThreadHtml(threadHtml)
+                        val parsed = parsePostImagesFromThreadHtml(threadHtml, base)
                         Triple(candidate, cleanUrl, parsed)
                     } catch (ce: CancellationException) {
                         throw ce
@@ -1244,10 +1353,26 @@ object Vipercrape {
 
     /**
      * Executes a single vBulletin 4 search scoped strictly to Hardcore Photo Sets (304, 238)
-     * and Lesbian Photo Sets (305, 239).
+     * and Lesbian Photo Sets (305, 239), with automatic failover between viper.to and vipergirls.to.
      */
     private suspend fun executeForumScopedSearch(query: String): ForumSearchOutcome = withContext(Dispatchers.IO) {
+        val baseOrder = buildBaseUrlOrder()
+        for (baseUrl in baseOrder) {
+            val outcome = executeForumScopedSearchOnBase(query, baseUrl)
+            if (outcome is ForumSearchOutcome.Success) {
+                activeViperBaseUrl = baseUrl
+                return@withContext outcome
+            }
+        }
+        ForumSearchOutcome.Failed
+    }
+
+    private suspend fun executeForumScopedSearchOnBase(
+        query: String,
+        baseUrl: String
+    ): ForumSearchOutcome {
         try {
+            val searchUrl = "$baseUrl/search.php?do=process"
             val formBuilder = FormBody.Builder()
                 .add("do", "process")
                 .add("searchfromtype", "vBForum:Post")
@@ -1266,11 +1391,11 @@ object Vipercrape {
 
             fun buildPostRequest(): Request {
                 return Request.Builder()
-                    .url(VIPER_SEARCH_URL)
+                    .url(searchUrl)
                     .post(formBody)
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .header("User-Agent", VIPER_UA)
-                    .header("Referer", "$VIPER_BASE_URL/search.php?search_type=1")
+                    .header("Referer", "$baseUrl/search.php?search_type=1")
                     .build()
             }
 
@@ -1278,7 +1403,7 @@ object Vipercrape {
             var location: String? = null
             var lastBodyText = ""
 
-            // Respect vBulletin's search flood interval cleanly when multiple queries run back-to-back
+            // Respect vBulletin's 3-second search flood interval cleanly across queries
             searchRateMutex.withLock {
                 val floodInterval = effectiveFloodIntervalMs
                 val elapsedSinceLast = System.currentTimeMillis() - lastSearchTimestampMs
@@ -1289,6 +1414,7 @@ object Vipercrape {
                 for (attempt in 0..2) {
                     val postResp = noRedirectClient.newCall(buildPostRequest()).await()
                     lastSearchTimestampMs = System.currentTimeMillis()
+                    val code = postResp.code
 
                     val cookies = postResp.headers("Set-Cookie")
                     if (cookies.isNotEmpty()) {
@@ -1301,10 +1427,12 @@ object Vipercrape {
                     postResp.close()
 
                     if (!location.isNullOrBlank()) break
+                    if (code >= 400) return ForumSearchOutcome.Failed
 
                     // Genuine vBulletin "no matches" response (200 HTML without flood warning)
                     val isExplicitNoMatches = (lastBodyText.contains("no matches", ignoreCase = true) ||
-                        lastBodyText.contains("did not match", ignoreCase = true)) &&
+                        lastBodyText.contains("did not match", ignoreCase = true) ||
+                        lastBodyText.contains("under the minimum word length", ignoreCase = true)) &&
                         !lastBodyText.contains("try again in", ignoreCase = true)
                     if (isExplicitNoMatches) break
 
@@ -1323,7 +1451,7 @@ object Vipercrape {
                         effectiveFloodIntervalMs = maxOf(
                             effectiveFloodIntervalMs,
                             (serverRuleSec * 1000L) + 350L
-                        ).coerceIn(2150L, 12_000L)
+                        ).coerceIn(3150L, 12_000L)
                     }
 
                     val waitSec = tryAgainSec ?: serverRuleSec ?: 3L
@@ -1334,8 +1462,9 @@ object Vipercrape {
 
             val redirectLoc = location?.takeIf { it.isNotBlank() } ?: run {
                 val isExplicitNoMatches = lastBodyText.contains("no matches", ignoreCase = true) ||
-                    lastBodyText.contains("did not match", ignoreCase = true)
-                return@withContext if (isExplicitNoMatches) {
+                    lastBodyText.contains("did not match", ignoreCase = true) ||
+                    lastBodyText.contains("under the minimum word length", ignoreCase = true)
+                return if (isExplicitNoMatches) {
                     ForumSearchOutcome.Success(emptyList())
                 } else {
                     ForumSearchOutcome.Failed
@@ -1343,39 +1472,48 @@ object Vipercrape {
             }
 
             val baseLocation = when {
-                redirectLoc.startsWith("http") -> redirectLoc
-                redirectLoc.startsWith("/") -> "$VIPER_BASE_URL$redirectLoc"
-                else -> "$VIPER_BASE_URL/$redirectLoc"
+                redirectLoc.startsWith("http", ignoreCase = true) -> rewriteUrlBase(redirectLoc, baseUrl)
+                redirectLoc.startsWith("/") -> "$baseUrl$redirectLoc"
+                else -> "$baseUrl/$redirectLoc"
             }
 
             val page1Url = if (baseLocation.contains("searchid=") && !baseLocation.contains("pp=")) {
-                "$baseLocation&pp=100&page=1"
+                val sep = if (baseLocation.contains('?')) "&" else "?"
+                "$baseLocation${sep}pp=100&page=1"
             } else {
                 baseLocation
             }
 
             val getHeaders = mutableMapOf(
                 "User-Agent" to VIPER_UA,
-                "Referer" to VIPER_SEARCH_URL
+                "Referer" to searchUrl
             )
             if (sessionCookie.isNotEmpty()) {
                 getHeaders["Cookie"] = sessionCookie
             }
 
-            val page1Html = fetchHtml(page1Url, getHeaders)
-            if (page1Html.isBlank()) return@withContext ForumSearchOutcome.Failed
+            val page1Html = fetchHtml(page1Url, baseUrl, getHeaders)
+            if (page1Html.isBlank()) return ForumSearchOutcome.Failed
+            if (page1Html.contains("try again in", ignoreCase = true) &&
+                page1Html.contains("between searches", ignoreCase = true)
+            ) {
+                return ForumSearchOutcome.Failed
+            }
 
-            ForumSearchOutcome.Success(parseSearchResultHtml(page1Html))
+            return ForumSearchOutcome.Success(parseSearchResultHtml(page1Html, baseUrl))
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            ForumSearchOutcome.Failed
+            return ForumSearchOutcome.Failed
         }
     }
 
-    private fun parseSearchResultHtml(html: String): List<ForumThreadHit> {
+    private fun parseSearchResultHtml(
+        html: String,
+        baseUrl: String = activeViperBaseUrl
+    ): List<ForumThreadHit> {
         val hits = mutableListOf<ForumThreadHit>()
-        val doc = Jsoup.parse(html, VIPER_BASE_URL)
+        val doc = Jsoup.parse(html, baseUrl)
         val threadLinks = doc.select("a.title[id^=thread_title_], a.title.thread-preview")
 
         for (el in threadLinks) {
@@ -1423,45 +1561,67 @@ object Vipercrape {
         return hits
     }
 
-    private fun parsePostImagesFromThreadHtml(html: String): ParsedPostImages {
-        val doc = Jsoup.parse(html, VIPER_BASE_URL)
-        val firstPost = doc.select(".postcontent").firstOrNull()
-            ?: return ParsedPostImages(emptyList(), false)
+    private fun parsePostImagesFromThreadHtml(
+        html: String,
+        baseUrl: String = activeViperBaseUrl
+    ): ParsedPostImages {
+        val doc = Jsoup.parse(html, baseUrl)
+        val posts = doc.select(".postcontent")
+        if (posts.isEmpty()) return ParsedPostImages(emptyList(), false)
 
-        val items = mutableListOf<ViperPhotosetItem>()
-        val seenOriginals = mutableSetOf<String>()
+        fun extractImagesFromElement(postEl: org.jsoup.nodes.Element): List<ViperPhotosetItem> {
+            val items = mutableListOf<ViperPhotosetItem>()
+            val seenOriginals = mutableSetOf<String>()
+            for (img in postEl.select("img")) {
+                val rawSrc = img.attr("src")
+                    .ifBlank { img.attr("data-src") }
+                    .ifBlank { img.attr("data-original") }
+                    .ifBlank { img.attr("data-lazy-src") }
+                    .ifBlank { img.absUrl("src") }
+                    .trim()
+                val normalized = normalizeImageHostUrl(rawSrc)
+                if (normalized.isEmpty() || !normalized.startsWith("http", ignoreCase = true)) continue
 
-        for (img in firstPost.select("img")) {
-            val src = (img.attr("src").ifBlank { img.attr("data-src") }).trim()
-            if (src.isEmpty() || !src.startsWith("http", ignoreCase = true)) continue
+                val srcLower = normalized.lowercase(Locale.US)
+                if (srcLower.contains("smilies") ||
+                    srcLower.contains("progress.gif") ||
+                    srcLower.contains("clear.gif") ||
+                    srcLower.contains("rating") ||
+                    srcLower.contains("viper.to/images/") ||
+                    srcLower.contains("vipergirls.to/images/")
+                ) {
+                    continue
+                }
 
-            val srcLower = src.lowercase(Locale.US)
-            if (srcLower.contains("smilies") ||
-                srcLower.contains("progress.gif") ||
-                srcLower.contains("clear.gif") ||
-                srcLower.contains("rating") ||
-                srcLower.contains("viper.to/images/") ||
-                srcLower.contains("vipergirls.to/images/")
-            ) {
-                continue
-            }
+                val thumbUrl = getThumbnailUrl(normalized)
+                val origUrl = getOriginalUrl(normalized)
 
-            val thumbUrl = getThumbnailUrl(src)
-            val origUrl = getOriginalUrl(src)
-
-            if (seenOriginals.add(origUrl)) {
-                items.add(
-                    ViperPhotosetItem(
-                        thumbnailUrl = thumbUrl,
-                        originalUrl = origUrl
+                if (seenOriginals.add(origUrl)) {
+                    items.add(
+                        ViperPhotosetItem(
+                            thumbnailUrl = thumbUrl,
+                            originalUrl = origUrl
+                        )
                     )
-                )
+                }
+            }
+            return items
+        }
+
+        var bestItems: List<ViperPhotosetItem> = emptyList()
+        for ((idx, postEl) in posts.take(4).withIndex()) {
+            val extracted = extractImagesFromElement(postEl)
+            if (extracted.size >= 5) {
+                return ParsedPostImages(items = extracted, isValid = true)
+            }
+            if (idx == 0 || extracted.size > bestItems.size) {
+                bestItems = extracted
             }
         }
 
         return ParsedPostImages(
-            items = items,
-            isValid = items.size >= 5
+            items = bestItems,
+            isValid = bestItems.size >= 5
         )
     }
 

@@ -337,7 +337,11 @@ private fun PhotosetMasonryCard(
         isLoaded = isLoaded,
         instantReveal = wasInstantMemoryHit,
         highQuality = preferOriginalDirect,
-        fallbackImageUrl = if (preferOriginalDirect) fallbackThumbUrl else null,
+        fallbackImageUrl = if (preferOriginalDirect) {
+            fallbackThumbUrl
+        } else {
+            item.originalUrl.takeIf { it.isNotBlank() && !it.equals(displayUrl, ignoreCase = true) }
+        },
         onImageSuccess = { state ->
             if (state.result.dataSource == coil.decode.DataSource.MEMORY_CACHE) {
                 wasInstantMemoryHit = true

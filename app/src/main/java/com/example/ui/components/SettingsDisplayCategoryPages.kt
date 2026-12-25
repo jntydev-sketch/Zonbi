@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.entity.NavBarStyle
 import com.example.data.local.entity.SettingsEntity
 import com.example.ui.SettingsSection
 import com.example.ui.theme.LocalAccentColor
@@ -213,6 +214,8 @@ fun SettingsDisplayThemeColorsPage(
 
 @Composable
 fun SettingsDisplayNavigationMotionPage(
+    navBarStyle: String = NavBarStyle.MOCHY_FROSTED.id,
+    onNavBarStyleChange: (String) -> Unit = {},
     showHeaderIconCircles: Boolean,
     onShowHeaderIconCirclesChange: (Boolean) -> Unit,
     animationDurationMs: Int,
@@ -221,6 +224,7 @@ fun SettingsDisplayNavigationMotionPage(
 ) {
     val settingsColors = rememberSettingsColors()
     val accent = LocalAccentColor.current
+    val activeNavBarStyle = NavBarStyle.fromId(navBarStyle)
     val clampedAnimationMs = animationDurationMs.coerceIn(AppMotion.MinDurationMs, AppMotion.MaxDurationMs)
     var draftAnimationMs by remember(clampedAnimationMs) { mutableStateOf(clampedAnimationMs) }
     val isDefaultAnimationMs = draftAnimationMs == AppMotion.DefaultNormalDurationMs
@@ -229,6 +233,40 @@ fun SettingsDisplayNavigationMotionPage(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
     ) {
+        // 0. Navigation Style
+        Column {
+            SettingsSectionHeader(text = "Navigation")
+            GroupedCard {
+                SettingsRow(
+                    title = NavBarStyle.MOCHY_FROSTED.label,
+                    subtitle = "Default floating bottom pill navigation bar",
+                    trailing = {
+                        SettingsRadioIndicator(
+                            selected = activeNavBarStyle == NavBarStyle.MOCHY_FROSTED,
+                            colors = settingsColors
+                        )
+                    },
+                    onClick = { onNavBarStyleChange(NavBarStyle.MOCHY_FROSTED.id) },
+                    modifier = Modifier.testTag("settings_nav_style_mochy_row")
+                )
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title = NavBarStyle.RADIAL_ARC.label,
+                    subtitle = "Bottom-left expanding arc menu with all screens (hides header shortcuts)",
+                    trailing = {
+                        SettingsRadioIndicator(
+                            selected = activeNavBarStyle == NavBarStyle.RADIAL_ARC,
+                            colors = settingsColors
+                        )
+                    },
+                    onClick = { onNavBarStyleChange(NavBarStyle.RADIAL_ARC.id) },
+                    modifier = Modifier.testTag("settings_nav_style_radial_row")
+                )
+            }
+        }
+
         // 1. Top Bar
         Column {
             SettingsSectionHeader(text = "Top Bar")

@@ -402,6 +402,7 @@ fun OnlyhavenScreen(
 
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottomInset = LocalNavBarBottomInset.current
+    val isRadialNavEnabled = LocalIsRadialNavEnabled.current
     val listBottomPadding = navBarBottomInset + 16.dp
     val scrollToTopBottomPadding = navBarBottomInset + 8.dp
 
@@ -436,8 +437,12 @@ fun OnlyhavenScreen(
                     },
                     onOpenSort = { showSortMenu = true },
                     hasActiveFilterDot = hasActiveFilterDot,
-                    onOpenPawchive = { viewModel.navigateTo(ScreenState.Pawchive) },
-                    onOpenSaved = { viewModel.navigateTo(ScreenState.OnlyhavenSavedCreators) },
+                    onOpenPawchive = if (isRadialNavEnabled) null else {
+                        { viewModel.navigateTo(ScreenState.Pawchive) }
+                    },
+                    onOpenSaved = if (isRadialNavEnabled) null else {
+                        { viewModel.navigateTo(ScreenState.OnlyhavenSavedCreators) }
+                    },
                     searchPlaceholder = if (displayTab == 0) "Search creators..." else "Search posts...",
                     colors = settingsColors
                 )

@@ -154,10 +154,12 @@ data class SettingsEntity(
 )
 
 enum class NavBarStyle(val id: String, val label: String) {
-    MOCHY_FROSTED("MOCHY_FROSTED", "Mochy Frosted");
+    MOCHY_FROSTED("MOCHY_FROSTED", "Mochy Frosted"),
+    RADIAL_ARC("RADIAL_ARC", "Radial Arc");
 
     companion object {
-        fun fromId(@Suppress("UNUSED_PARAMETER") raw: String?): NavBarStyle = MOCHY_FROSTED
+        fun fromId(raw: String?): NavBarStyle =
+            if (raw.equals(RADIAL_ARC.id, ignoreCase = true)) RADIAL_ARC else MOCHY_FROSTED
     }
 }
 

@@ -1146,7 +1146,11 @@ internal fun SceneDetailsPhotosetSection(
                         isBetaTest = isBetaTest,
                         isLoaded = isThumbLoaded,
                         highQuality = useDirectOriginal,
-                        fallbackImageUrl = if (useDirectOriginal) fallbackThumbUrl else null,
+                        fallbackImageUrl = if (useDirectOriginal) {
+                            fallbackThumbUrl
+                        } else {
+                            item.originalUrl.takeIf { it.isNotBlank() && !it.equals(displayUrl, ignoreCase = true) }
+                        },
                         useStageStyle = useStageCardsStyle,
                         stageIsLight = stageIsLight,
                         onImageSuccess = { isThumbLoaded = true },

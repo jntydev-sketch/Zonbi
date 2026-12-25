@@ -322,56 +322,58 @@ fun KanimeScreen(
                         }
                     }
 
-                    HeaderActionIconButton(
-                        onClick = { viewModel.navigateTo(ScreenState.EKentai) },
-                        openIconSize = 21.5.dp,
-                        modifier = Modifier.testTag("kanime_ekentai_button")
-                    ) { iconSize, _ ->
-                        Icon(
-                            imageVector = appIcon(AppIconRole.EKENTAI),
-                            contentDescription = stringResource(R.string.kanime_ekentai_cd),
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
+                    if (!LocalIsRadialNavEnabled.current) {
+                        HeaderActionIconButton(
+                            onClick = { viewModel.navigateTo(ScreenState.EKentai) },
+                            openIconSize = 21.5.dp,
+                            modifier = Modifier.testTag("kanime_ekentai_button")
+                        ) { iconSize, _ ->
+                            Icon(
+                                imageVector = appIcon(AppIconRole.EKENTAI),
+                                contentDescription = stringResource(R.string.kanime_ekentai_cd),
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
 
-                    HeaderActionIconButton(
-                        onClick = { viewModel.navigateTo(ScreenState.Manhwa) },
-                        openIconSize = 22.dp,
-                        modifier = Modifier.testTag("kanime_manhwa_button")
-                    ) { iconSize, _ ->
-                        Icon(
-                            imageVector = appIcon(AppIconRole.BOOK_OPEN),
-                            contentDescription = stringResource(R.string.kanime_manhwa_cd),
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
+                        HeaderActionIconButton(
+                            onClick = { viewModel.navigateTo(ScreenState.Manhwa) },
+                            openIconSize = 22.dp,
+                            modifier = Modifier.testTag("kanime_manhwa_button")
+                        ) { iconSize, _ ->
+                            Icon(
+                                imageVector = appIcon(AppIconRole.BOOK_OPEN),
+                                contentDescription = stringResource(R.string.kanime_manhwa_cd),
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
 
-                    HeaderActionIconButton(
-                        onClick = { viewModel.navigateTo(ScreenState.KanimeHistory) },
-                        openIconSize = 23.dp,
-                        modifier = Modifier.testTag("kanime_history_button")
-                    ) { iconSize, _ ->
-                        Icon(
-                            imageVector = appIcon(AppIconRole.HISTORY),
-                            contentDescription = stringResource(R.string.kanime_history_cd),
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
+                        HeaderActionIconButton(
+                            onClick = { viewModel.navigateTo(ScreenState.KanimeHistory) },
+                            openIconSize = 23.dp,
+                            modifier = Modifier.testTag("kanime_history_button")
+                        ) { iconSize, _ ->
+                            Icon(
+                                imageVector = appIcon(AppIconRole.HISTORY),
+                                contentDescription = stringResource(R.string.kanime_history_cd),
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
 
-                    HeaderActionIconButton(
-                        onClick = { viewModel.navigateTo(ScreenState.KanimeSaved) },
-                        openIconSize = 21.5.dp,
-                        modifier = Modifier.testTag("kanime_saved_button")
-                    ) { iconSize, _ ->
-                        Icon(
-                            imageVector = appIcon(AppIconRole.BOOKMARK),
-                            contentDescription = stringResource(R.string.kanime_saved_cd),
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(iconSize)
-                        )
+                        HeaderActionIconButton(
+                            onClick = { viewModel.navigateTo(ScreenState.KanimeSaved) },
+                            openIconSize = 21.5.dp,
+                            modifier = Modifier.testTag("kanime_saved_button")
+                        ) { iconSize, _ ->
+                            Icon(
+                                imageVector = appIcon(AppIconRole.BOOKMARK),
+                                contentDescription = stringResource(R.string.kanime_saved_cd),
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(iconSize)
+                            )
+                        }
                     }
 
                     TopheadSearchActionButton(

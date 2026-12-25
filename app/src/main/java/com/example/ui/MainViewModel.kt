@@ -587,6 +587,25 @@ sealed class ScreenState {
             preserveHomeSearch = true
         )
     }
+
+    object Instagram : ScreenState() {
+        override val canonicalKey: String = "secondary:instagram"
+        override val routePolicy: RoutePolicy = RoutePolicy(
+            layer = RouteLayer.SECONDARY,
+            ownerTabId = "actor_studio",
+            showBottomBar = false
+        )
+    }
+
+    data class InstagramProfile(val username: String) : ScreenState() {
+        override val canonicalKey: String
+            get() = "secondary:instagram_profile:${username.trim().lowercase()}"
+        override val routePolicy: RoutePolicy = RoutePolicy(
+            layer = RouteLayer.SECONDARY,
+            ownerTabId = "actor_studio",
+            showBottomBar = false
+        )
+    }
 }
 
 enum class CatalogFeedType(val title: String, val isDirectVideo: Boolean) {
@@ -5242,6 +5261,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val nameKey = NotificationSyncEngine.actorBaselineKey(it.name)
                         repository.deleteBaselineByKey(nameKey)
                         repository.deletePendingUpcomingBySourceKey(nameKey)
+                    } else {
+                        val legacyKey = NotificationSyncEngine.legacySexMexActorBaselineKey(it)
+                        repository.deleteBaselineByKey(legacyKey)
+                        repository.deletePendingUpcomingBySourceKey(legacyKey)
                     }
                 }
 
@@ -13895,6 +13918,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val homeSexMexError: StateFlow<String?> = _homeSexMexError.asStateFlow()
 
     private var homeSexMexNextPageUrl: String? = null
+    @Volatile
+    private var lastHomeSexMexFetchedAtMs: Long = 0L
     private var homeSexMexJob: Job? = null
     private var homeSexMexLoadMoreJob: Job? = null
 
@@ -15867,7 +15892,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val cached = _rawHomeSexMexScenes.value.takeIf { it.isNotEmpty() }
+                    val isHomeCacheFresh = lastHomeSexMexFetchedAtMs > 0L &&
+                        (System.currentTimeMillis() - lastHomeSexMexFetchedAtMs) < 5 * 60 * 1000L
+                    val cached = if (isHomeCacheFresh) {
+                        _rawHomeSexMexScenes.value.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
                     NotificationSyncEngine.syncBuiltInSexMexCatalogue(
                         context = app,
                         fetchedScenesOverride = cached
@@ -16066,15 +16097,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.deleteActorById(existing.id)
                 cleanupUnusedActorFraming(existing)
                 val baselineKey = NotificationSyncEngine.actorBaselineKey(existing)
+                val legacyBaselineKey = NotificationSyncEngine.legacySexMexActorBaselineKey(existing)
                 repository.deleteBaselineByKey(baselineKey)
                 repository.deletePendingUpcomingBySourceKey(baselineKey)
+                if (legacyBaselineKey != baselineKey) {
+                    repository.deleteBaselineByKey(legacyBaselineKey)
+                    repository.deletePendingUpcomingBySourceKey(legacyBaselineKey)
+                }
                 _rawSavedActorCatalogs.update { it - existing.name - storedCatalogName }
                 _savedActorCatalogs.update { it - existing.name - storedCatalogName }
                 _savedCatalogErrors.update { it - "ACTOR:${existing.name}" - "ACTOR:$storedCatalogName" }
                 NotificationSyncEngine.reconcileSexMexNotifications(getApplication(), repository)
             } else {
                 val cleanImage = performer.imageUrl?.trim()
-                    ?.takeIf { it.isNotEmpty() && !it.contains("sexmex", ignoreCase = true) }
+                    ?.takeIf {
+                        it.isNotEmpty() &&
+                            !it.equals(com.example.network.SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true) &&
+                            !it.contains("/logo", ignoreCase = true) &&
+                            !it.contains("contentthumbs", ignoreCase = true)
+                    }
                     .orEmpty()
                 val resolvedAvatar = if (cleanImage.isNotBlank()) {
                     cleanImage
@@ -16098,8 +16139,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (resolvedAvatar.isNotBlank()) {
                     scheduleOptimizeActorImage(newActor)
                 }
-                loadScenesForSavedActor(newActor)
                 NotificationSyncEngine.reconcileSexMexNotifications(getApplication(), repository)
+                loadScenesForSavedActor(newActor)
             }
             scheduleAutoCloudSync()
         }
@@ -16913,19 +16954,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val cleanUrl = resolvedImageUrl.trim()
         if (cleanUrl.isBlank()) return
+        val isCatalogueActorBackfill = matchedActor != null &&
+            notification.sourceType.equals("CATALOGUE", ignoreCase = true)
+        val needsNotifUpdate = notification.sourceImageUrl != cleanUrl && !isCatalogueActorBackfill
+        val needsActorUpdate = matchedActor != null && matchedActor.imageUrl.isBlank()
+        val needsStudioUpdate = matchedStudio != null && matchedStudio.logoUrl.isNullOrBlank()
+        if (!needsNotifUpdate && !needsActorUpdate && !needsStudioUpdate) return
         viewModelScope.launch(Dispatchers.IO) {
-            val isCatalogueActorBackfill = matchedActor != null &&
-                notification.sourceType.equals("CATALOGUE", ignoreCase = true)
-            if (notification.sourceImageUrl != cleanUrl && !isCatalogueActorBackfill) {
+            if (needsNotifUpdate) {
                 repository.updateNotificationSourceImageUrl(notification.id, cleanUrl)
             }
-            if (matchedActor != null && matchedActor.imageUrl.isBlank()) {
+            if (needsActorUpdate && matchedActor != null) {
                 val updatedRows = repository.backfillActorImageIfBlank(matchedActor.id, cleanUrl)
                 if (updatedRows > 0) {
                     repository.getActorById(matchedActor.id)?.let { scheduleOptimizeActorImage(it) }
                 }
             }
-            if (matchedStudio != null && matchedStudio.logoUrl.isNullOrBlank()) {
+            if (needsStudioUpdate && matchedStudio != null) {
                 repository.backfillStudioLogoIfBlank(matchedStudio.id, cleanUrl)
             }
         }
@@ -17426,8 +17471,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         homeSexMexJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val pageResult = com.example.network.SexMexScraper.getSexMexScenesWithPagination()
+                val pageResult = com.example.network.SexMexScraper.getSexMexScenesWithPagination(forceRefresh = force)
                 val distinct = pageResult.scenes.distinctBy { it.id }
+                if (!pageResult.fetchFailed && distinct.isNotEmpty()) {
+                    lastHomeSexMexFetchedAtMs = System.currentTimeMillis()
+                }
                 homeSexMexNextPageUrl = pageResult.nextPageUrl
                 _rawHomeSexMexScenes.value = distinct
                 _homeSexMexLatestScenes.value = applyHomeFeedFiltersAndOrder(distinct, settings.value, isLatestSorted = true)

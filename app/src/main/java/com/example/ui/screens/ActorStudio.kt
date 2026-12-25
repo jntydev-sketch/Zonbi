@@ -105,6 +105,12 @@ fun ActorStudioScreen(
         currentScreen is ScreenState.Studios
 
     val viewModelActiveTab by viewModel.actorStudioActiveTab.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val instagramSession by com.example.network.InstagramSessionStore.session.collectAsStateWithLifecycle()
+    val isRadialNavEnabled = LocalIsRadialNavEnabled.current
+    LaunchedEffect(Unit) {
+        com.example.network.InstagramSessionStore.load(context)
+    }
 
     // Actors state
     val actors by viewModel.allActors.collectAsStateWithLifecycle()
@@ -311,7 +317,14 @@ fun ActorStudioScreen(
                             "Add Studio"
                         },
                         accent = accent,
-                        colors = settingsColors
+                        colors = settingsColors,
+                        onInstagramClick = if (isRadialNavEnabled) null else {
+                            {
+                                focusManager.clearFocus()
+                                viewModel.navigateTo(ScreenState.Instagram)
+                            }
+                        },
+                        isInstagramLoggedIn = instagramSession.isLoggedIn
                     )
 
                     SlidingCapsuleTabBar(
@@ -438,6 +451,8 @@ internal fun DirectorySettingsTopBar(
     accent: Color,
     colors: SettingsColors = rememberSettingsColors(),
     onBack: (() -> Unit)? = null,
+    onInstagramClick: (() -> Unit)? = null,
+    isInstagramLoggedIn: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -518,6 +533,37 @@ internal fun DirectorySettingsTopBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
+                            if (onInstagramClick != null) {
+                                com.example.ui.components.HeaderActionIconButton(
+                                    onClick = onInstagramClick,
+                                    containerColor = colors.buttonContainer,
+                                    colors = colors,
+                                    modifier = Modifier.testTag("directory_instagram_button"),
+                                    overlay = if (isInstagramLoggedIn) {
+                                        { circles ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(
+                                                        x = if (circles) (-8).dp else (-10).dp,
+                                                        y = if (circles) 8.dp else 10.dp
+                                                    )
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent)
+                                            )
+                                        }
+                                    } else null
+                                ) { iconSize, _ ->
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_instagram),
+                                        contentDescription = androidx.compose.ui.res.stringResource(com.example.R.string.instagram_open_cd),
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(iconSize)
+                                    )
+                                }
+                            }
+
                             com.example.ui.components.HeaderActionIconButton(
                                 onClick = onToggleSearch,
                                 containerColor = colors.buttonContainer,

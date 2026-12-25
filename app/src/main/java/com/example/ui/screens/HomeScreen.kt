@@ -838,6 +838,7 @@ private fun HomeTopBar(viewModel: MainViewModel) {
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsStateWithLifecycle()
 
     val downloadsBadgeContentColor = if (accent.luminance() > 0.55f) Color.Black else Color.White
+    val isRadialNavEnabled = LocalIsRadialNavEnabled.current
 
     AppTophead(
         title = stringResource(R.string.home_title),
@@ -856,84 +857,86 @@ private fun HomeTopBar(viewModel: MainViewModel) {
         enableBackHandler = false,
         navIconType = NavIconType.NONE,
         actions = {
-            HeaderActionIconButton(
-                onClick = { viewModel.navigateTo(ScreenState.Notifications) },
-                openIconSize = 22.dp,
-                modifier = Modifier.testTag("home_notifications_button"),
-                overlay = if (unreadNotificationsCount > 0) {
-                    { showCircles ->
-                        HomeHeaderBadge(
-                            count = unreadNotificationsCount,
-                            showCircles = showCircles,
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                            borderColor = palette.surface,
-                            badgeTestTag = "home_notifications_badge",
-                            countTestTag = "home_notifications_badge_count"
-                        )
-                    }
-                } else null
-            ) { iconSize, _ ->
-                Icon(
-                    imageVector = appIcon(AppIconRole.NOTIFICATION),
-                    contentDescription = stringResource(R.string.home_cd_notifications),
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(iconSize)
-                )
-            }
+            if (!isRadialNavEnabled) {
+                HeaderActionIconButton(
+                    onClick = { viewModel.navigateTo(ScreenState.Notifications) },
+                    openIconSize = 22.dp,
+                    modifier = Modifier.testTag("home_notifications_button"),
+                    overlay = if (unreadNotificationsCount > 0) {
+                        { showCircles ->
+                            HomeHeaderBadge(
+                                count = unreadNotificationsCount,
+                                showCircles = showCircles,
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                                borderColor = palette.surface,
+                                badgeTestTag = "home_notifications_badge",
+                                countTestTag = "home_notifications_badge_count"
+                            )
+                        }
+                    } else null
+                ) { iconSize, _ ->
+                    Icon(
+                        imageVector = appIcon(AppIconRole.NOTIFICATION),
+                        contentDescription = stringResource(R.string.home_cd_notifications),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
 
-            HeaderActionIconButton(
-                onClick = { viewModel.navigateTo(ScreenState.Downloads) },
-                openIconSize = 22.dp,
-                modifier = Modifier.testTag("home_downloads_button"),
-                overlay = if (activeDownloadsCount > 0) {
-                    { showCircles ->
-                        HomeHeaderBadge(
-                            count = activeDownloadsCount,
-                            showCircles = showCircles,
-                            containerColor = accent,
-                            contentColor = downloadsBadgeContentColor,
-                            borderColor = palette.surface,
-                            badgeTestTag = "home_downloads_badge"
-                        )
-                    }
-                } else null
-            ) { iconSize, _ ->
-                Icon(
-                    imageVector = appIcon(
-                        AppIconRole.DOWNLOAD,
-                        isActive = activeDownloadsCount > 0
-                    ),
-                    contentDescription = stringResource(R.string.home_cd_downloads),
-                    tint = if (activeDownloadsCount > 0) accent else palette.textPrimary,
-                    modifier = Modifier.size(iconSize)
-                )
-            }
+                HeaderActionIconButton(
+                    onClick = { viewModel.navigateTo(ScreenState.Downloads) },
+                    openIconSize = 22.dp,
+                    modifier = Modifier.testTag("home_downloads_button"),
+                    overlay = if (activeDownloadsCount > 0) {
+                        { showCircles ->
+                            HomeHeaderBadge(
+                                count = activeDownloadsCount,
+                                showCircles = showCircles,
+                                containerColor = accent,
+                                contentColor = downloadsBadgeContentColor,
+                                borderColor = palette.surface,
+                                badgeTestTag = "home_downloads_badge"
+                            )
+                        }
+                    } else null
+                ) { iconSize, _ ->
+                    Icon(
+                        imageVector = appIcon(
+                            AppIconRole.DOWNLOAD,
+                            isActive = activeDownloadsCount > 0
+                        ),
+                        contentDescription = stringResource(R.string.home_cd_downloads),
+                        tint = if (activeDownloadsCount > 0) accent else palette.textPrimary,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
 
-            HeaderActionIconButton(
-                onClick = { viewModel.navigateTo(ScreenState.History) },
-                openIconSize = 23.dp,
-                modifier = Modifier.testTag("home_history_button")
-            ) { iconSize, _ ->
-                Icon(
-                    imageVector = appIcon(AppIconRole.HISTORY),
-                    contentDescription = stringResource(R.string.home_cd_watch_history),
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(iconSize)
-                )
-            }
+                HeaderActionIconButton(
+                    onClick = { viewModel.navigateTo(ScreenState.History) },
+                    openIconSize = 23.dp,
+                    modifier = Modifier.testTag("home_history_button")
+                ) { iconSize, _ ->
+                    Icon(
+                        imageVector = appIcon(AppIconRole.HISTORY),
+                        contentDescription = stringResource(R.string.home_cd_watch_history),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
 
-            HeaderActionIconButton(
-                onClick = { viewModel.navigateTo(ScreenState.Saved) },
-                openIconSize = 21.5.dp,
-                modifier = Modifier.testTag("home_saved_scenes_button")
-            ) { iconSize, _ ->
-                Icon(
-                    imageVector = appIcon(AppIconRole.BOOKMARK),
-                    contentDescription = stringResource(R.string.home_cd_saved_scenes),
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(iconSize)
-                )
+                HeaderActionIconButton(
+                    onClick = { viewModel.navigateTo(ScreenState.Saved) },
+                    openIconSize = 21.5.dp,
+                    modifier = Modifier.testTag("home_saved_scenes_button")
+                ) { iconSize, _ ->
+                    Icon(
+                        imageVector = appIcon(AppIconRole.BOOKMARK),
+                        contentDescription = stringResource(R.string.home_cd_saved_scenes),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
             }
 
             TopheadSearchActionButton(

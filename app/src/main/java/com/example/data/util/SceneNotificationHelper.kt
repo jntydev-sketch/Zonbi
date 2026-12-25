@@ -586,8 +586,10 @@ object SceneNotificationHelper {
             notification.sourceId.equals(NotificationSyncEngine.SEXMEX_CATALOG_ID, ignoreCase = true)
         val isSexMexNotification = isSexMexCatalogue ||
             (isActorSource && SexMexScraper.isSexMexActorId(notification.sourceId)) ||
-            notification.studioId.equals("sexmex", ignoreCase = true) ||
-            notification.studioName.equals("SexMex", ignoreCase = true)
+            (!isActorSource && !isOnlyhavenCreatorSource && (
+                notification.studioId.equals("sexmex", ignoreCase = true) ||
+                    notification.studioName.equals("SexMex", ignoreCase = true)
+                ))
 
         val usePortraitAvatar = isActorSource || isOnlyhavenCreatorSource || isPornhubCatalogue || isXhamsterCatalogue
         val isSexMexStudioAvatarFallback = isSexMexNotification && !usePortraitAvatar
@@ -617,7 +619,8 @@ object SceneNotificationHelper {
         }.let { raw ->
             if (usePortraitAvatar && (
                     raw.equals(PornhubScraper.PORNHUB_LANDSCAPE_LOGO_URL, ignoreCase = true) ||
-                        raw.equals(XhamsterCatalogScraper.XHAMSTER_LOGO_URL, ignoreCase = true)
+                        raw.equals(XhamsterCatalogScraper.XHAMSTER_LOGO_URL, ignoreCase = true) ||
+                        raw.equals(SexMexScraper.SEXMEX_LOGO_URL, ignoreCase = true)
                     )
             ) {
                 ""
@@ -644,6 +647,7 @@ object SceneNotificationHelper {
         }
 
         val sourceLabel = when {
+            isActorSource && isSexMexNotification -> "Saved Actor • SexMex"
             isActorSource -> "Saved Actor"
             isPawchiveCreator -> "Saved Pawchive Model"
             isOnlyhavenCreatorSource -> "Saved Onlyhaven Model"
@@ -674,10 +678,13 @@ object SceneNotificationHelper {
             baseSceneBody
         }
 
-        val summaryLine = if (sexMexPerformerNames.isNotEmpty()) {
-            "$displaySourceName (${sexMexPerformerNames.joinToString(", ")}): ${notification.sceneTitle}"
-        } else {
-            "$displaySourceName: ${notification.sceneTitle}"
+        val summaryLine = when {
+            sexMexPerformerNames.isNotEmpty() ->
+                "$displaySourceName (${sexMexPerformerNames.joinToString(", ")}): ${notification.sceneTitle}"
+            isActorSource && isSexMexNotification ->
+                "$displaySourceName (SexMex): ${notification.sceneTitle}"
+            else ->
+                "$displaySourceName: ${notification.sceneTitle}"
         }
 
         return SystemNotificationDisplaySpec(

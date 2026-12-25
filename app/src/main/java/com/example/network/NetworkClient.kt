@@ -320,6 +320,10 @@ object NetworkClient {
                 requestBuilder.header("Referer", "https://sexmex.xxx/")
             } else if (host.contains("phncdn", ignoreCase = true) || host.contains("pornhub", ignoreCase = true)) {
                 requestBuilder.header("Referer", "https://www.pornhub.com/")
+            } else if (host.contains("vipr.im", ignoreCase = true)) {
+                if (original.header("Referer") == null) {
+                    requestBuilder.header("Referer", "https://vipr.im/")
+                }
             } else if (host.contains("dmm.co.jp", ignoreCase = true) || host.contains("r18.com", ignoreCase = true)) {
                 if (original.header("Referer") == null) {
                     requestBuilder.header("Referer", "https://www.dmm.co.jp/")

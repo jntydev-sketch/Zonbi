@@ -446,6 +446,10 @@ fun SettingsScreen(
                                 contentBottomPadding = subSectionBottomPadding
                             ) { contentModifier ->
                                 SettingsDisplayNavigationMotionPage(
+                                    navBarStyle = currentSettings.navBarStyle,
+                                    onNavBarStyleChange = { next ->
+                                        viewModel.updateSettings { it.copy(navBarStyle = next) }
+                                    },
                                     showHeaderIconCircles = currentSettings.showHeaderIconCircles,
                                     onShowHeaderIconCirclesChange = { next ->
                                         viewModel.updateSettings { it.copy(showHeaderIconCircles = next) }

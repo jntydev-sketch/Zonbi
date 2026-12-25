@@ -9,7 +9,8 @@ import java.util.concurrent.ConcurrentHashMap
 data class SexMexScenesPage(
     val scenes: List<StashScene>,
     val nextPageUrl: String? = null,
-    val resolvedUrl: String? = null
+    val resolvedUrl: String? = null,
+    val fetchFailed: Boolean = false
 )
 
 data class SexMexSearchResult(
@@ -90,7 +91,7 @@ object SexMexScraper {
     private val FAST_PICTURE_SRCSET_REGEX = Regex("""<picture[^>]*>[\s\S]*?<source[^>]+srcset=[\"']([^\"']+)[\"']""", RegexOption.IGNORE_CASE)
     private val NUMERIC_DATE_REGEX = Regex("""\b(\d{1,4})[/\.-](\d{1,2})[/\.-](\d{2,4})\b""")
     private val TEXT_MONTH_DATE_REGEX = Regex(
-        """\b(?:(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+(\d{4}))\b""",
+        """\b(?:(Jan(?:uary)?|Ene(?:ro)?|Feb(?:ruary|rero)?|Mar(?:ch|zo)?|Apr(?:il)?|Abr(?:il)?|May(?:o)?|Jun(?:e|io)?|Jul(?:y|io)?|Aug(?:ust)?|Ago(?:sto)?|Sep(?:t(?:ember|iembre)?)?|Oct(?:ober|ubre)?|Nov(?:ember|iembre)?|Dec(?:ember)?|Dic(?:iembre)?)\s+(\d{1,2}),?\s+(\d{4})|(\d{1,2})\s+(?:de\s+)?(Jan(?:uary)?|Ene(?:ro)?|Feb(?:ruary|rero)?|Mar(?:ch|zo)?|Apr(?:il)?|Abr(?:il)?|May(?:o)?|Jun(?:e|io)?|Jul(?:y|io)?|Aug(?:ust)?|Ago(?:sto)?|Sep(?:t(?:ember|iembre)?)?|Oct(?:ober|ubre)?|Nov(?:ember|iembre)?|Dec(?:ember)?|Dic(?:iembre)?),?\s+(?:de\s+)?(\d{4}))\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -141,23 +142,39 @@ object SexMexScraper {
 
     private fun monthNameToNumber(monthName: String): String? {
         return when (monthName.take(3).lowercase()) {
-            "jan" -> "01"
+            "jan", "ene" -> "01"
             "feb" -> "02"
             "mar" -> "03"
-            "apr" -> "04"
+            "apr", "abr" -> "04"
             "may" -> "05"
             "jun" -> "06"
             "jul" -> "07"
-            "aug" -> "08"
+            "aug", "ago" -> "08"
             "sep" -> "09"
             "oct" -> "10"
             "nov" -> "11"
-            "dec" -> "12"
+            "dec", "dic" -> "12"
             else -> null
         }
     }
 
-    private fun formatToYyyyMmDd(raw: String): String {
+    private fun detectDayFirstDateOrder(texts: Iterable<String>): Boolean {
+        for (text in texts) {
+            for (match in NUMERIC_DATE_REGEX.findAll(text)) {
+                val p1 = match.groupValues[1]
+                val p2 = match.groupValues[2]
+                val p3 = match.groupValues[3]
+                if (p1.length != 4 && (p3.length == 4 || p3.length == 2)) {
+                    val n1 = p1.toIntOrNull() ?: continue
+                    val n2 = p2.toIntOrNull() ?: continue
+                    if (n1 in 13..31 && n2 in 1..12) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun formatToYyyyMmDd(raw: String, preferDayFirst: Boolean = false): String {
         val numericMatch = NUMERIC_DATE_REGEX.find(raw)
         if (numericMatch != null) {
             val p1 = numericMatch.groupValues[1]
@@ -165,16 +182,23 @@ object SexMexScraper {
             val p3 = numericMatch.groupValues[3]
 
             return if (p1.length == 4) {
-                val n2 = p2.toIntOrNull() ?: 1
-                val n3 = p3.toIntOrNull() ?: 1
-                val (month, day) = if (n2 > 12 && n3 <= 12) Pair(p3, p2) else Pair(p2, p3)
-                "$p1-${month.padStart(2, '0')}-${day.padStart(2, '0')}"
+                val n2 = p2.toIntOrNull() ?: return raw
+                val n3 = p3.toIntOrNull() ?: return raw
+                val (mNum, dNum) = if (n2 > 12 && n3 <= 12) Pair(n3, n2) else Pair(n2, n3)
+                if (mNum !in 1..12 || dNum !in 1..31) return raw
+                "$p1-${mNum.toString().padStart(2, '0')}-${dNum.toString().padStart(2, '0')}"
             } else if (p3.length == 4 || p3.length == 2) {
                 val year = if (p3.length == 2) "20$p3" else p3
-                val n1 = p1.toIntOrNull() ?: 1
-                val n2 = p2.toIntOrNull() ?: 1
-                val (month, day) = if (n1 > 12 && n2 <= 12) Pair(p2, p1) else Pair(p1, p2)
-                "$year-${month.padStart(2, '0')}-${day.padStart(2, '0')}"
+                val n1 = p1.toIntOrNull() ?: return raw
+                val n2 = p2.toIntOrNull() ?: return raw
+                val (mNum, dNum) = when {
+                    n1 > 12 && n2 <= 12 -> Pair(n2, n1)
+                    n2 > 12 && n1 <= 12 -> Pair(n1, n2)
+                    preferDayFirst -> Pair(n2, n1)
+                    else -> Pair(n1, n2)
+                }
+                if (mNum !in 1..12 || dNum !in 1..31) return raw
+                "$year-${mNum.toString().padStart(2, '0')}-${dNum.toString().padStart(2, '0')}"
             } else {
                 raw
             }
@@ -185,14 +209,16 @@ object SexMexScraper {
             val m1 = textMatch.groupValues[1]
             if (m1.isNotEmpty()) {
                 val month = monthNameToNumber(m1) ?: return raw
-                val day = textMatch.groupValues[2].padStart(2, '0')
+                val dayNum = textMatch.groupValues[2].toIntOrNull() ?: return raw
+                if (dayNum !in 1..31) return raw
                 val year = textMatch.groupValues[3]
-                return "$year-$month-$day"
+                return "$year-$month-${dayNum.toString().padStart(2, '0')}"
             } else {
-                val day = textMatch.groupValues[4].padStart(2, '0')
+                val dayNum = textMatch.groupValues[4].toIntOrNull() ?: return raw
+                if (dayNum !in 1..31) return raw
                 val month = monthNameToNumber(textMatch.groupValues[5]) ?: return raw
                 val year = textMatch.groupValues[6]
-                return "$year-$month-$day"
+                return "$year-$month-${dayNum.toString().padStart(2, '0')}"
             }
         }
 
@@ -630,19 +656,27 @@ object SexMexScraper {
 
         val scenes = mutableListOf<StashScene>()
         var nextPageUrl: String? = null
+        var fetchFailed = false
         try {
             val html = NetworkClient.getHtml(pageUrl)
             if (html.isNotEmpty()) {
                 val doc = Jsoup.parse(html, pageUrl)
                 scenes.addAll(parseScenesFromHtml(doc, pageUrl, extraSpacedLookup))
                 nextPageUrl = extractNextPageUrl(doc, pageUrl)
+            } else {
+                fetchFailed = true
             }
         } catch (e: Exception) {
+            fetchFailed = true
             Log.e(TAG, "Error scraping SexMex page: $pageUrl", e)
         }
 
         val distinctScenes = scenes.distinctBy { it.id }
-        val pageResult = SexMexScenesPage(distinctScenes, nextPageUrl)
+        val pageResult = SexMexScenesPage(
+            scenes = distinctScenes,
+            nextPageUrl = nextPageUrl,
+            fetchFailed = fetchFailed
+        )
         if (distinctScenes.isNotEmpty() && extraSpacedLookup.isEmpty()) {
             scenesPageCache[pageUrl] = CacheEntry(pageResult)
         }
@@ -754,6 +788,8 @@ object SexMexScraper {
             }
         }
 
+        var anyNetworkSuccess = false
+
         // 1. Direct SexMex performer profile URL if already known
         if (!directUrlCandidate.isNullOrBlank()) {
             val directPage = scrapeSexMexPageWithPaginationInternal(
@@ -761,11 +797,13 @@ object SexMexScraper {
                 forceRefresh = forceRefresh,
                 extraSpacedLookup = performerSpacedLookup
             )
+            if (!directPage.fetchFailed) anyNetworkSuccess = true
             if (directPage.scenes.isNotEmpty()) {
                 val result = SexMexScenesPage(
                     scenes = ensurePerformerPresentOnScenes(directPage.scenes, cleanName, directUrlCandidate),
                     nextPageUrl = directPage.nextPageUrl,
-                    resolvedUrl = directUrlCandidate
+                    resolvedUrl = directUrlCandidate,
+                    fetchFailed = false
                 )
                 performerScenesCache[cacheKey] = CacheEntry(result)
                 return result
@@ -782,6 +820,7 @@ object SexMexScraper {
             Log.d(TAG, "Searching SexMex performer scenes: $searchUrl")
             val html = NetworkClient.getHtml(searchUrl)
             if (html.isNotEmpty()) {
+                anyNetworkSuccess = true
                 val matchedModelUrl = resolveBestModelUrlFromSearchHtml(html, searchUrl, cleanName)
                 if (!matchedModelUrl.isNullOrBlank()) {
                     val modelPage = scrapeSexMexPageWithPaginationInternal(
@@ -789,11 +828,13 @@ object SexMexScraper {
                         forceRefresh = forceRefresh,
                         extraSpacedLookup = performerSpacedLookup
                     )
+                    if (!modelPage.fetchFailed) anyNetworkSuccess = true
                     if (modelPage.scenes.isNotEmpty()) {
                         val result = SexMexScenesPage(
                             scenes = ensurePerformerPresentOnScenes(modelPage.scenes, cleanName, matchedModelUrl),
                             nextPageUrl = modelPage.nextPageUrl,
-                            resolvedUrl = matchedModelUrl
+                            resolvedUrl = matchedModelUrl,
+                            fetchFailed = false
                         )
                         performerScenesCache[cacheKey] = CacheEntry(result)
                         return result
@@ -824,11 +865,13 @@ object SexMexScraper {
                 forceRefresh = forceRefresh,
                 extraSpacedLookup = performerSpacedLookup
             )
+            if (!page.fetchFailed) anyNetworkSuccess = true
             if (page.scenes.isNotEmpty()) {
                 val result = SexMexScenesPage(
                     scenes = ensurePerformerPresentOnScenes(page.scenes, cleanName, candidateUrl),
                     nextPageUrl = page.nextPageUrl,
-                    resolvedUrl = candidateUrl
+                    resolvedUrl = candidateUrl,
+                    fetchFailed = false
                 )
                 performerScenesCache[cacheKey] = CacheEntry(result)
                 return result
@@ -853,7 +896,8 @@ object SexMexScraper {
         val finalPage = SexMexScenesPage(
             scenes = ensurePerformerPresentOnScenes(filteredSearchScenes, cleanName),
             nextPageUrl = searchDirectNextPage,
-            resolvedUrl = null
+            resolvedUrl = null,
+            fetchFailed = !anyNetworkSuccess
         )
         if (finalPage.scenes.isNotEmpty()) {
             performerScenesCache[cacheKey] = CacheEntry(finalPage)
@@ -1035,6 +1079,7 @@ object SexMexScraper {
 
         val scenes = mutableListOf<StashScene>()
         var nextPageUrl: String? = null
+        var anyPageSucceeded = false
         val candidateUrls = listOf(
             "$BASE_URL/tour/categories/movies.html",
             "$BASE_URL/tour/"
@@ -1044,6 +1089,7 @@ object SexMexScraper {
                 Log.d(TAG, "Fetching latest SexMex scenes from: $url")
                 val html = NetworkClient.getHtml(url)
                 if (html.isNotEmpty()) {
+                    anyPageSucceeded = true
                     val doc = Jsoup.parse(html, url)
                     val parsed = parseScenesFromHtml(doc, url)
                     if (parsed.isNotEmpty()) {
@@ -1058,7 +1104,11 @@ object SexMexScraper {
         }
 
         val distinct = scenes.distinctBy { it.id }
-        val pageResult = SexMexScenesPage(distinct, nextPageUrl)
+        val pageResult = SexMexScenesPage(
+            scenes = distinct,
+            nextPageUrl = nextPageUrl,
+            fetchFailed = !anyPageSucceeded && distinct.isEmpty()
+        )
         if (distinct.isNotEmpty()) {
             latestScenesPageCache = CacheEntry(pageResult)
         }
@@ -1067,6 +1117,34 @@ object SexMexScraper {
 
     suspend fun getLatestSexMexScenes(forceRefresh: Boolean = false): List<StashScene> {
         return getSexMexScenesWithPagination(forceRefresh = forceRefresh).scenes
+    }
+
+    suspend fun getLatestSexMexScenesForNotifications(
+        forceRefresh: Boolean = true,
+        maxPages: Int = 2
+    ): SexMexScenesPage {
+        val firstPage = getSexMexScenesWithPagination(forceRefresh = forceRefresh)
+        if (firstPage.scenes.isEmpty() || maxPages <= 1 || firstPage.nextPageUrl.isNullOrBlank()) {
+            return firstPage
+        }
+        val merged = LinkedHashMap<String, StashScene>(firstPage.scenes.size * 2)
+        firstPage.scenes.forEach { merged[it.id] = it }
+        var currentNextUrl: String? = firstPage.nextPageUrl
+        var pagesFetched = 1
+        while (pagesFetched < maxPages && !currentNextUrl.isNullOrBlank()) {
+            val nextPage = scrapeSexMexPageWithPaginationInternal(
+                pageUrl = currentNextUrl,
+                forceRefresh = forceRefresh
+            )
+            if (nextPage.scenes.isEmpty()) break
+            nextPage.scenes.forEach { merged.putIfAbsent(it.id, it) }
+            currentNextUrl = nextPage.nextPageUrl
+            pagesFetched++
+        }
+        return firstPage.copy(
+            scenes = merged.values.toList(),
+            nextPageUrl = currentNextUrl
+        )
     }
 
     internal fun parseScenesHtml(
@@ -1209,6 +1287,16 @@ object SexMexScraper {
             }
         }
 
+        val preferDayFirst = detectDayFirstDateOrder(
+            buildList {
+                doc.select(".scene-date, time, .date, .update-date").forEach { add(it.text()) }
+                updateLinks.forEach { l ->
+                    val t = l.attr("title")
+                    if (t.isNotBlank()) add(t)
+                }
+            }
+        )
+
         for (link in updateLinks) {
             val rawHref = link.attr("abs:href").ifEmpty { link.attr("href") }
             val sceneUrl = canonicalizeSceneUrl(rawHref) ?: continue
@@ -1250,7 +1338,7 @@ object SexMexScraper {
             fun processPart(part: String) {
                 val trimmed = part.trim()
                 if (containsDatePattern(trimmed)) {
-                    extractedDateFromTitle = formatToYyyyMmDd(trimmed)
+                    extractedDateFromTitle = formatToYyyyMmDd(trimmed, preferDayFirst)
                 } else if (trimmed.isNotEmpty()) {
                     actorsFromTitleList.add(trimmed)
                 }
@@ -1279,20 +1367,34 @@ object SexMexScraper {
                 // Single part, check if it contains a date
                 val m = NUMERIC_DATE_REGEX.find(rawTitle) ?: TEXT_MONTH_DATE_REGEX.find(rawTitle)
                 if (m != null) {
-                    extractedDateFromTitle = formatToYyyyMmDd(m.value)
+                    extractedDateFromTitle = formatToYyyyMmDd(m.value, preferDayFirst)
                     cleanTitle = rawTitle.replace(m.value, "").replace(Regex("""\s+-\s+|\s+\.\s+|\s+&\s+"""), " ").trim()
                 }
             }
 
-            // Cover thumbnail (supports srcset with multiple descriptors + container fallback)
+            fun extractLazyImgUrl(img: org.jsoup.nodes.Element?): String? {
+                if (img == null) return null
+                return listOf("data-src", "data-original", "data-lazy-src", "data-lazy", "data-echo", "src")
+                    .asSequence()
+                    .map { img.attr(it).trim() }
+                    .firstOrNull { it.isNotEmpty() && !it.startsWith("data:", ignoreCase = true) }
+            }
+
+            fun extractBgImageUrl(el: org.jsoup.nodes.Element?): String? {
+                val style = el?.selectFirst("[style*='background-image']")?.attr("style")
+                    ?: el?.attr("style")
+                    ?: return null
+                val m = Regex("""background-image\s*:\s*url\((['"]?)([^'")]+)\1\)""", RegexOption.IGNORE_CASE).find(style)
+                return m?.groupValues?.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+
+            // Cover thumbnail (supports srcset, common lazy-load attributes, inline background-image, and container fallback)
             val rawCoverCandidate = extractCleanUrlFromSrcset(link.selectFirst("picture source")?.attr("srcset"))
-                ?: link.selectFirst("img")?.let { img ->
-                    img.attr("data-src").ifBlank { img.attr("src") }
-                }?.takeIf { it.isNotBlank() }
+                ?: extractLazyImgUrl(link.selectFirst("img"))
+                ?: extractBgImageUrl(link)
                 ?: extractCleanUrlFromSrcset(container?.selectFirst("picture source")?.attr("srcset"))
-                ?: container?.selectFirst("img")?.let { img ->
-                    img.attr("data-src").ifBlank { img.attr("src") }
-                }?.takeIf { it.isNotBlank() }
+                ?: extractLazyImgUrl(container?.selectFirst("img"))
+                ?: extractBgImageUrl(container)
 
             val cleanCoverUrl = normalizeUrl(rawCoverCandidate)
 
@@ -1302,7 +1404,7 @@ object SexMexScraper {
 
             // Process and format extracted date
             if (!dateStr.isNullOrBlank()) {
-                dateStr = formatToYyyyMmDd(dateStr)
+                dateStr = formatToYyyyMmDd(dateStr, preferDayFirst)
             } else if (!extractedDateFromTitle.isNullOrBlank()) {
                 dateStr = extractedDateFromTitle
             }
