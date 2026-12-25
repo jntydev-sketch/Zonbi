@@ -136,11 +136,10 @@ fun buildRadialPrimaryDestinations(): List<RadialNavDestination> = listOf(
 )
 
 /**
- * Outer scrollable arc: all remaining app screens.
- * Note: Kanime History and Kanime Saved intentionally remain in Kanime's original header.
+ * Outer scrollable arc: remaining app screens that are not kept in their original headers.
+ * Home keeps Notifications/History/Saved, Onlyhaven keeps Saved, and Kanime keeps K-History/K-Saved.
  */
 fun buildRadialSecondaryDestinations(
-    unreadNotificationsCount: Int,
     activeDownloadsCount: Int,
     isInstagramLoggedIn: Boolean
 ): List<RadialNavDestination> = listOf(
@@ -157,25 +156,11 @@ fun buildRadialSecondaryDestinations(
         iconRole = AppIconRole.FIRE
     ),
     RadialNavDestination(
-        id = "notifications",
-        label = "Alerts",
-        targetScreen = ScreenState.Notifications,
-        iconRole = AppIconRole.NOTIFICATION,
-        badgeCount = unreadNotificationsCount,
-        badgeIsError = true
-    ),
-    RadialNavDestination(
         id = "downloads",
         label = "Downloads",
         targetScreen = ScreenState.Downloads,
         iconRole = AppIconRole.DOWNLOAD,
         badgeCount = activeDownloadsCount
-    ),
-    RadialNavDestination(
-        id = "history",
-        label = "History",
-        targetScreen = ScreenState.History,
-        iconRole = AppIconRole.HISTORY
     ),
     RadialNavDestination(
         id = "instagram",
@@ -189,12 +174,6 @@ fun buildRadialSecondaryDestinations(
         label = "Pawchive",
         targetScreen = ScreenState.Pawchive,
         iconRole = AppIconRole.PAW
-    ),
-    RadialNavDestination(
-        id = "onlyhaven_saved",
-        label = "OH Saved",
-        targetScreen = ScreenState.OnlyhavenSavedCreators,
-        iconRole = AppIconRole.BOOKMARK
     ),
     RadialNavDestination(
         id = "ekentai",
@@ -213,10 +192,10 @@ fun buildRadialSecondaryDestinations(
 private const val TriggerSizeDp = 56f
 private const val TriggerStartPaddingDp = 16f
 private const val TriggerBottomPaddingDp = 14f
-private const val InnerItemCircleSizeDp = 44f
+private const val InnerItemCircleSizeDp = 48f
 private const val OuterItemCircleSizeDp = 48f
-private const val InnerArcBandWidthDp = 76f
-private const val OuterArcBandWidthDp = 86f
+private const val InnerArcBandWidthDp = 84f
+private const val OuterArcBandWidthDp = 88f
 private const val ArcStartAngleDeg = -86f
 private const val ArcEndAngleDeg = -4f
 private const val VisibleArcSpanDeg = ArcEndAngleDeg - ArcStartAngleDeg // 82 deg
@@ -231,7 +210,7 @@ private const val VisibleArcSpanDeg = ArcEndAngleDeg - ArcStartAngleDeg // 82 de
 fun RadialArcNavigation(
     selectedTabId: String,
     currentScreen: ScreenState,
-    unreadNotificationsCount: Int,
+    @Suppress("UNUSED_PARAMETER") unreadNotificationsCount: Int,
     activeDownloadsCount: Int,
     isInstagramLoggedIn: Boolean,
     onNavigate: (ScreenState) -> Unit,
@@ -250,12 +229,10 @@ fun RadialArcNavigation(
 
     val primaryDestinations = remember { buildRadialPrimaryDestinations() }
     val secondaryDestinations = remember(
-        unreadNotificationsCount,
         activeDownloadsCount,
         isInstagramLoggedIn
     ) {
         buildRadialSecondaryDestinations(
-            unreadNotificationsCount = unreadNotificationsCount,
             activeDownloadsCount = activeDownloadsCount,
             isInstagramLoggedIn = isInstagramLoggedIn
         )
@@ -308,7 +285,7 @@ fun RadialArcNavigation(
         else -> colorScheme.surfaceContainerHigh
     }
     val softRibbonShadowColor = Color.Black.copy(alpha = if (isLight) 0.14f else 0.44f)
-    val totalBadgeCount = unreadNotificationsCount + activeDownloadsCount
+    val totalBadgeCount = activeDownloadsCount
 
     // Always anchor on the bottom-left corner regardless of RTL/LTR locale.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -341,8 +318,8 @@ fun RadialArcNavigation(
                 val maxH = maxHeight
                 val maxAvailableW = maxW - (TriggerStartPaddingDp + TriggerSizeDp / 2f + 46f).dp
                 val maxAvailableH = maxH - (TriggerBottomPaddingDp + TriggerSizeDp / 2f + 76f).dp
-                val outerArcRadiusDp = minOf(maxAvailableW, maxAvailableH, 244.dp).coerceAtLeast(196.dp)
-                val innerArcRadiusDp = (outerArcRadiusDp * 0.56f).coerceIn(108.dp, 138.dp)
+                val outerArcRadiusDp = minOf(maxAvailableW, maxAvailableH, 248.dp).coerceAtLeast(196.dp)
+                val innerArcRadiusDp = (outerArcRadiusDp * 0.55f).coerceIn(112.dp, 138.dp)
 
                 val triggerRadiusPx = with(density) { (TriggerSizeDp / 2f).dp.toPx() }
                 val anchorXPx = with(density) { TriggerStartPaddingDp.dp.toPx() } + triggerRadiusPx
@@ -404,7 +381,7 @@ fun RadialArcNavigation(
                                             ).toFloat()
 
                                             // Rotate when dragging on/near the outer scrollable arc
-                                            if (distFromAnchor > dragThresholdRadiusPx) {
+                                            if (maxScrollDeg > 0f && distFromAnchor > dragThresholdRadiusPx) {
                                                 change.consume()
                                                 val prevAngle = atan2(prev.y - anchorYPx, prev.x - anchorXPx)
                                                 val currAngle = atan2(curr.y - anchorYPx, curr.x - anchorXPx)
@@ -563,17 +540,20 @@ fun RadialArcNavigation(
                                 )
                             }
 
-                            // Curved scroll-progress track & thumb nestled neatly along the inner rim of the outer arc
+                            // Curved scroll-progress track & thumb centered between the two arc ribbons
                             if (maxScrollDeg > 0f && outerProgress > 0.35f) {
-                                val rimRadius = (animatedOuterRadiusPx - animatedOuterBandPx * 0.5f - 9f * density.density)
-                                    .coerceAtLeast(animatedInnerRadiusPx + animatedInnerBandPx * 0.5f + 6f * density.density)
+                                val outerInnerRim = animatedOuterRadiusPx - animatedOuterBandPx * 0.5f
+                                val innerOuterRim = animatedInnerRadiusPx + animatedInnerBandPx * 0.5f
+                                val rimRadius = ((outerInnerRim + innerOuterRim) * 0.5f)
+                                    .coerceAtLeast(innerOuterRim + 4f * density.density)
                                 val rimTopLeft = Offset(center.x - rimRadius, center.y - rimRadius)
                                 val rimSize = Size(rimRadius * 2f, rimRadius * 2f)
                                 val trackStart = ArcStartAngleDeg + 14f
                                 val trackSweep = VisibleArcSpanDeg - 28f
-                                val totalSpan = (secondaryDestinations.size - 1) * outerAngleStepDeg
+                                val totalSpan = ((secondaryDestinations.size - 1) * outerAngleStepDeg)
+                                    .coerceAtLeast(VisibleArcSpanDeg)
                                 val thumbSweep = (trackSweep * (VisibleArcSpanDeg / totalSpan))
-                                    .coerceIn(14f, trackSweep * 0.65f)
+                                    .coerceIn(16f, trackSweep * 0.72f)
                                 val thumbStart = trackStart + (trackSweep - thumbSweep) * scrollFrac
                                 val indicatorAlpha = ((outerProgress - 0.35f) / 0.65f).coerceIn(0f, 1f)
 
@@ -644,7 +624,8 @@ fun RadialArcNavigation(
                         }
 
                         // Inner arc buttons: 4 most-used screens (fixed, always visible)
-                        val innerSlotHalfW = with(density) { 29.dp.toPx() }
+                        val innerSlotWidthDp = 62.dp
+                        val innerSlotHalfW = with(density) { (innerSlotWidthDp / 2f).toPx() }
                         val innerCircleHalf = with(density) { (InnerItemCircleSizeDp / 2f).dp.toPx() }
                         primaryDestinations.forEachIndexed { index, item ->
                             val angleDeg = ArcStartAngleDeg + (index * innerAngleStepDeg)
@@ -662,9 +643,9 @@ fun RadialArcNavigation(
                                 accent = accent,
                                 isLight = isLight,
                                 circleSize = InnerItemCircleSizeDp.dp,
-                                slotWidth = 58.dp,
-                                iconSize = 20.dp,
-                                labelFontSize = 8.8.sp,
+                                slotWidth = innerSlotWidthDp,
+                                iconSize = 20.5.dp,
+                                labelFontSize = 9.sp,
                                 onClick = {
                                     if (innerProgress < 0.3f) return@RadialArcItemButton
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -691,8 +672,9 @@ fun RadialArcNavigation(
                             )
                         }
 
-                        // Outer scrollable arc buttons: all remaining screens
-                        val outerSlotHalfW = with(density) { 34.dp.toPx() }
+                        // Outer scrollable arc buttons: remaining screens
+                        val outerSlotWidthDp = 72.dp
+                        val outerSlotHalfW = with(density) { (outerSlotWidthDp / 2f).toPx() }
                         val outerCircleHalf = with(density) { (OuterItemCircleSizeDp / 2f).dp.toPx() }
                         secondaryDestinations.forEachIndexed { index, item ->
                             val angleDeg = ArcStartAngleDeg + (index * outerAngleStepDeg) - scrollOffsetDeg.value
@@ -719,7 +701,7 @@ fun RadialArcNavigation(
                                     accent = accent,
                                     isLight = isLight,
                                     circleSize = OuterItemCircleSizeDp.dp,
-                                    slotWidth = 68.dp,
+                                    slotWidth = outerSlotWidthDp,
                                     iconSize = 21.5.dp,
                                     labelFontSize = 9.5.sp,
                                     onClick = {
@@ -750,12 +732,8 @@ fun RadialArcNavigation(
                         }
                     }
 
-                    // Bottom-left circular trigger button with soft shadow (no border) and 3-line -> X morph
-                    val triggerHaloColor = if (isExpanded) {
-                        accent.copy(alpha = if (isLight) 0.34f else 0.42f)
-                    } else {
-                        Color.Black.copy(alpha = if (isLight) 0.16f else 0.50f)
-                    }
+                    // Bottom-left circular trigger button with neutral soft shadow (no border, no colored glow) and 3-line -> X morph
+                    val triggerShadowColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.48f)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -765,7 +743,7 @@ fun RadialArcNavigation(
                                 val r = size.minDimension / 2f
                                 drawCircle(
                                     brush = Brush.radialGradient(
-                                        colors = listOf(triggerHaloColor, Color.Transparent),
+                                        colors = listOf(triggerShadowColor, Color.Transparent),
                                         center = Offset(center.x, center.y + 4.dp.toPx()),
                                         radius = r * 1.48f
                                     ),
@@ -776,8 +754,8 @@ fun RadialArcNavigation(
                             .shadow(
                                 elevation = 10.dp,
                                 shape = CircleShape,
-                                ambientColor = triggerHaloColor,
-                                spotColor = triggerHaloColor
+                                ambientColor = triggerShadowColor,
+                                spotColor = triggerShadowColor
                             )
                             .clip(CircleShape)
                             .background(if (isExpanded) accent else triggerBg)
@@ -847,7 +825,7 @@ fun RadialArcNavigation(
                             )
                         }
 
-                        // Compact alert dot on collapsed circle when notifications/downloads are active
+                        // Compact alert dot on collapsed circle when downloads are active
                         if (!isExpanded && totalBadgeCount > 0) {
                             Box(
                                 modifier = Modifier
@@ -858,9 +836,7 @@ fun RadialArcNavigation(
                                     .background(triggerBg)
                                     .padding(1.5.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        if (unreadNotificationsCount > 0) colorScheme.error else accent
-                                    )
+                                    .background(accent)
                                     .testTag("radial_nav_trigger_badge")
                             )
                         }
@@ -897,31 +873,20 @@ private fun RadialArcItemButton(
     } else {
         colorScheme.onSurface
     }
-    val softShadowColor = when {
-        isSelected -> accent.copy(alpha = if (isLight) 0.40f else 0.48f)
-        isLight -> Color.Black.copy(alpha = 0.16f)
-        else -> Color.Black.copy(alpha = 0.48f)
-    }
+    // Neutral soft shadow only — no colored glow on selected items (color fill indicates selection).
+    val softShadowColor = Color.Black.copy(alpha = if (isLight) 0.16f else 0.46f)
     val badgeBg = if (item.badgeIsError) colorScheme.error else accent
     val badgeFg = if (item.badgeIsError) colorScheme.onError else colorScheme.onPrimary
 
     Column(
-        modifier = modifier
-            .widthIn(min = slotWidth, max = slotWidth)
-            .clickable(
-                role = Role.Button,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = false, radius = circleSize * 0.65f),
-                onClick = onClick
-            )
-            .testTag("radial_nav_item_${item.id}"),
+        modifier = modifier.widthIn(min = slotWidth, max = slotWidth),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier.size(circleSize),
             contentAlignment = Alignment.Center
         ) {
-            // Borderless circle with diffused soft ambient shadow
+            // Borderless circle with neutral soft shadow; ripple strictly bounded inside the circle
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -932,20 +897,27 @@ private fun RadialArcItemButton(
                             brush = Brush.radialGradient(
                                 colors = listOf(softShadowColor, Color.Transparent),
                                 center = shadowCenter,
-                                radius = r * 1.46f
+                                radius = r * 1.44f
                             ),
-                            radius = r * 1.46f,
+                            radius = r * 1.44f,
                             center = shadowCenter
                         )
                     }
                     .shadow(
-                        elevation = if (isSelected) 10.dp else 7.dp,
+                        elevation = 7.dp,
                         shape = CircleShape,
                         ambientColor = softShadowColor,
                         spotColor = softShadowColor
                     )
                     .clip(CircleShape)
-                    .background(circleBg),
+                    .background(circleBg)
+                    .clickable(
+                        role = Role.Button,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = true),
+                        onClick = onClick
+                    )
+                    .testTag("radial_nav_item_${item.id}"),
                 contentAlignment = Alignment.Center
             ) {
                 when {

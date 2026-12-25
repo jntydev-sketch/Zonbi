@@ -118,7 +118,7 @@ fun InstagramScreen(
     }
 
     SafeScreenBackHandler(
-        enabled = activePostViewer == null && state.activeStoryReel == null,
+        enabled = activePostViewer == null && state.activeStoryReel == null && !showLoginSheet,
         onBack = onBack
     )
 
@@ -342,17 +342,17 @@ fun InstagramScreen(
                 onDismiss = { igViewModel.dismissStoryViewer() }
             )
         }
-    }
 
-    if (showLoginSheet) {
-        InstagramLoginSheet(
-            colors = colors,
-            onSessionCaptured = { captured ->
-                showLoginSheet = false
-                igViewModel.onWebSessionCaptured(captured)
-            },
-            onDismiss = { showLoginSheet = false }
-        )
+        if (showLoginSheet) {
+            InstagramLoginSheet(
+                colors = colors,
+                onSessionCaptured = { captured ->
+                    showLoginSheet = false
+                    igViewModel.onWebSessionCaptured(captured)
+                },
+                onDismiss = { showLoginSheet = false }
+            )
+        }
     }
 
     if (showAccountSheet) {

@@ -440,9 +440,7 @@ fun OnlyhavenScreen(
                     onOpenPawchive = if (isRadialNavEnabled) null else {
                         { viewModel.navigateTo(ScreenState.Pawchive) }
                     },
-                    onOpenSaved = if (isRadialNavEnabled) null else {
-                        { viewModel.navigateTo(ScreenState.OnlyhavenSavedCreators) }
-                    },
+                    onOpenSaved = { viewModel.navigateTo(ScreenState.OnlyhavenSavedCreators) },
                     searchPlaceholder = if (displayTab == 0) "Search creators..." else "Search posts...",
                     colors = settingsColors
                 )

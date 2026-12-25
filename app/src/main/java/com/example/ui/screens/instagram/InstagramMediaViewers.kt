@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -92,26 +93,45 @@ import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
 import kotlinx.coroutines.delay
 
+private const val INSTAGRAM_DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
 @SuppressLint("SetJavaScriptEnabled")
-@kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun InstagramLoginSheet(
     colors: SettingsColors,
     onSessionCaptured: (InstagramSession) -> Unit,
     onDismiss: () -> Unit
 ) {
+    SafeScreenBackHandler(onBack = onDismiss)
+
     val context = LocalContext.current
     val latestOnCaptured by rememberUpdatedState(onSessionCaptured)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var defaultMobileUa by remember { mutableStateOf("") }
     var isDisposed by remember { mutableStateOf(false) }
     var autoCompleted by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf<String?>(null) }
+    var loadProgress by remember { mutableIntStateOf(0) }
+    var useDesktopMode by remember { mutableStateOf(true) }
+    var currentUrl by remember { mutableStateOf(InstagramClient.LOGIN_URL) }
+
+    fun readAllInstagramCookies(cm: CookieManager): String {
+        val primary = cm.getCookie(InstagramClient.BASE_URL).orEmpty()
+        if (primary.contains("sessionid=")) return primary
+        val alt = cm.getCookie("https://instagram.com").orEmpty()
+        return when {
+            alt.contains("sessionid=") -> alt
+            primary.isNotBlank() -> primary
+            else -> alt
+        }
+    }
 
     fun tryCapture(view: WebView?, manual: Boolean = false) {
         if (isDisposed) return
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
-        val cookies = cm.getCookie(InstagramClient.BASE_URL).orEmpty()
+        val cookies = readAllInstagramCookies(cm)
         val ua = view?.settings?.userAgentString
         val saved = InstagramSessionStore.saveWebViewCookies(context, cookies, ua)
         if (saved != null && (!autoCompleted || manual)) {
@@ -120,70 +140,224 @@ internal fun InstagramLoginSheet(
         }
     }
 
+    fun applyModeAndReload(view: WebView?, desktop: Boolean) {
+        useDesktopMode = desktop
+        val wv = view ?: return
+        pageError = null
+        loadProgress = 10
+        wv.settings.userAgentString = if (desktop) {
+            INSTAGRAM_DESKTOP_USER_AGENT
+        } else {
+            InstagramSessionStore.sanitizeWebViewUserAgent(defaultMobileUa)
+                ?: defaultMobileUa.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+        }
+        wv.loadUrl(InstagramClient.LOGIN_URL)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             isDisposed = true
             webViewRef?.let { wv ->
-                wv.stopLoading()
-                wv.webViewClient = WebViewClient()
-                wv.destroy()
+                runCatching {
+                    wv.stopLoading()
+                    wv.webViewClient = WebViewClient()
+                    wv.webChromeClient = null
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
             }
             webViewRef = null
         }
     }
 
-    SettingsModalBottomSheet(
-        title = stringResource(R.string.instagram_sign_in_web),
-        subtitle = "Sign in to save encrypted session cookies locally",
-        onDismissRequest = onDismiss,
-        colors = colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
     ) {
+        // Top header bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SettingsCircleIconButton(
+                icon = appIcon(AppIconRole.CLOSE),
+                contentDescription = stringResource(R.string.instagram_close_viewer_cd),
+                onClick = onDismiss,
+                colors = colors,
+                modifier = Modifier.testTag("instagram_login_close_button")
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.instagram_sign_in_web),
+                    color = colors.textPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (useDesktopMode) "Desktop view • instagram.com" else "Mobile view • instagram.com",
+                    color = colors.textSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = { applyModeAndReload(webViewRef, !useDesktopMode) },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.buttonContainer,
+                    contentColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("instagram_login_toggle_mode_button")
+            ) {
+                Text(
+                    text = if (useDesktopMode) "Mobile" else "Desktop",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+            SettingsCircleIconButton(
+                icon = appIcon(AppIconRole.REFRESH),
+                contentDescription = "Reload login page",
+                onClick = {
+                    pageError = null
+                    webViewRef?.reload()
+                },
+                colors = colors
+            )
+        }
+
+        // Loading progress bar
+        if (loadProgress in 1..99) {
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { (loadProgress / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = colors.textPrimary,
+                trackColor = colors.buttonContainer
+            )
+        }
+
         if (!pageError.isNullOrBlank()) {
             Text(
                 text = pageError.orEmpty(),
                 color = colors.danger,
                 fontSize = 12.sp,
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
             )
         }
 
+        // Full-height WebView container
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(440.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.buttonContainer)
+                .weight(1f)
+                .background(Color.White)
         ) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+
                         val cm = CookieManager.getInstance()
                         cm.setAcceptCookie(true)
                         cm.setAcceptThirdPartyCookies(this, true)
+
+                        defaultMobileUa = settings.userAgentString.orEmpty()
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(false)
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkImage = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.mediaPlaybackRequiresUserGesture = false
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
-                        InstagramSessionStore.sanitizeWebViewUserAgent(settings.userAgentString)?.let { clean ->
-                            settings.userAgentString = clean
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+                        settings.userAgentString = if (useDesktopMode) {
+                            INSTAGRAM_DESKTOP_USER_AGENT
+                        } else {
+                            InstagramSessionStore.sanitizeWebViewUserAgent(defaultMobileUa)
+                                ?: defaultMobileUa.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
                         }
+
                         setOnTouchListener { v, _ ->
                             v.parent?.requestDisallowInterceptTouchEvent(true)
                             false
                         }
-                        webChromeClient = WebChromeClient()
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                if (!isDisposed) {
+                                    loadProgress = newProgress
+                                }
+                            }
+                        }
+
                         webViewClient = object : WebViewClient() {
-                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                if (isDisposed) return true
+                                val nextUrl = request?.url?.toString().orEmpty()
+                                if (nextUrl.startsWith("http://") || nextUrl.startsWith("https://")) {
+                                    if (request?.isForMainFrame != false) {
+                                        currentUrl = nextUrl
+                                        pageError = null
+                                    }
+                                    return false
+                                }
+                                // Block intent://, instagram://, fb:// app handoff links that freeze WebView
+                                return true
+                            }
+
+                            override fun doUpdateVisitedHistory(
+                                view: WebView?,
+                                url: String?,
+                                isReload: Boolean
+                            ) {
                                 super.doUpdateVisitedHistory(view, url, isReload)
-                                if (url != null && !url.contains("/accounts/login", ignoreCase = true) && !url.contains("/challenge", ignoreCase = true)) {
+                                if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
+                                currentUrl = url
+                                if (!url.contains("/accounts/login", ignoreCase = true) &&
+                                    !url.contains("/challenge", ignoreCase = true)
+                                ) {
                                     tryCapture(view, manual = false)
                                 }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
+                                if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
                                 pageError = null
-                                if (url != null && !url.contains("/accounts/login", ignoreCase = true) && !url.contains("/challenge", ignoreCase = true)) {
+                                currentUrl = url
+                                runCatching { CookieManager.getInstance().flush() }
+                                if (!url.contains("/accounts/login", ignoreCase = true) &&
+                                    !url.contains("/challenge", ignoreCase = true)
+                                ) {
                                     tryCapture(view, manual = false)
                                 }
                             }
@@ -194,39 +368,40 @@ internal fun InstagramLoginSheet(
                                 error: WebResourceError?
                             ) {
                                 super.onReceivedError(view, request, error)
-                                if (request?.isForMainFrame == true) {
+                                if (!isDisposed && request?.isForMainFrame == true) {
                                     pageError = error?.description?.toString()?.takeIf { it.isNotBlank() }
                                 }
                             }
                         }
+
+                        requestFocus()
                         loadUrl(InstagramClient.LOGIN_URL)
                         webViewRef = this
                     }
+                },
+                onRelease = { wv ->
+                    runCatching {
+                        wv.stopLoading()
+                        wv.webViewClient = WebViewClient()
+                        wv.webChromeClient = null
+                        wv.removeAllViews()
+                        wv.destroy()
+                    }
+                    webViewRef = null
                 },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        // Bottom Save & Continue bar
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.background)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Button(
-                onClick = { webViewRef?.reload() },
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.buttonContainer,
-                    contentColor = colors.textPrimary
-                ),
-                modifier = Modifier.height(48.dp)
-            ) {
-                Icon(
-                    imageVector = appIcon(AppIconRole.REFRESH),
-                    contentDescription = "Reload login page",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
             Button(
                 onClick = { tryCapture(webViewRef, manual = true) },
                 shape = CircleShape,
@@ -235,14 +410,13 @@ internal fun InstagramLoginSheet(
                     contentColor = colors.primaryButtonText
                 ),
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .height(48.dp)
                     .testTag("instagram_login_save_button")
             ) {
                 Text(stringResource(R.string.instagram_save_continue), fontWeight = FontWeight.Bold)
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
