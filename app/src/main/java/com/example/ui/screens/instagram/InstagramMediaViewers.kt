@@ -113,8 +113,11 @@ internal fun InstagramLoginSheet(
     var autoCompleted by remember { mutableStateOf(false) }
     var pageError by remember { mutableStateOf<String?>(null) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var useDesktopMode by remember { mutableStateOf(true) }
+    var useDesktopMode by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf(InstagramClient.LOGIN_URL) }
+    var showCookieDialog by remember { mutableStateOf(false) }
+    var cookieInput by remember { mutableStateOf("") }
+    var cookieError by remember { mutableStateOf<String?>(null) }
 
     fun readAllInstagramCookies(cm: CookieManager): String {
         val primary = cm.getCookie(InstagramClient.BASE_URL).orEmpty()
@@ -145,11 +148,12 @@ internal fun InstagramLoginSheet(
         val wv = view ?: return
         pageError = null
         loadProgress = 10
+        // Use the WebView's genuine unmodified UA in Mobile mode so Sec-CH-UA / GPU / platform
+        // stay consistent and do not trigger reCAPTCHA Enterprise fingerprint mismatches.
         wv.settings.userAgentString = if (desktop) {
             INSTAGRAM_DESKTOP_USER_AGENT
         } else {
-            InstagramSessionStore.sanitizeWebViewUserAgent(defaultMobileUa)
-                ?: defaultMobileUa.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+            defaultMobileUa.ifBlank { wv.settings.userAgentString }
         }
         wv.loadUrl(InstagramClient.LOGIN_URL)
     }
@@ -296,11 +300,10 @@ internal fun InstagramLoginSheet(
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
                         settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                        settings.userAgentString = if (useDesktopMode) {
-                            INSTAGRAM_DESKTOP_USER_AGENT
-                        } else {
-                            InstagramSessionStore.sanitizeWebViewUserAgent(defaultMobileUa)
-                                ?: defaultMobileUa.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+                        // Keep the genuine unmodified WebView User-Agent in Mobile mode to avoid
+                        // Sec-CH-UA / WebGL / platform mismatch loops in reCAPTCHA Enterprise.
+                        if (useDesktopMode) {
+                            settings.userAgentString = INSTAGRAM_DESKTOP_USER_AGENT
                         }
 
                         setOnTouchListener { v, _ ->
@@ -393,7 +396,7 @@ internal fun InstagramLoginSheet(
             )
         }
 
-        // Bottom Save & Continue bar
+        // Bottom actions: Paste Cookie (bypasses reCAPTCHA) + Save & Continue
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -403,6 +406,22 @@ internal fun InstagramLoginSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Button(
+                onClick = {
+                    cookieError = null
+                    showCookieDialog = true
+                },
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.buttonContainer,
+                    contentColor = colors.textPrimary
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("instagram_login_paste_cookie_button")
+            ) {
+                Text("Cookie", fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            Button(
                 onClick = { tryCapture(webViewRef, manual = true) },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
@@ -410,13 +429,108 @@ internal fun InstagramLoginSheet(
                     contentColor = colors.primaryButtonText
                 ),
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .height(48.dp)
                     .testTag("instagram_login_save_button")
             ) {
                 Text(stringResource(R.string.instagram_save_continue), fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showCookieDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showCookieDialog = false },
+            containerColor = colors.sheetBackground,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = {
+                Text(
+                    text = "Paste Instagram Cookie",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Sign in once in Chrome or another browser, then paste your sessionid value or full Cookie header to bypass reCAPTCHA completely. Saved encrypted locally on this device.",
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        color = colors.textSecondary
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = cookieInput,
+                        onValueChange = {
+                            cookieInput = it
+                            cookieError = null
+                        },
+                        placeholder = {
+                            Text(
+                                text = "sessionid=... or full Cookie header",
+                                color = colors.textSecondary,
+                                fontSize = 12.5.sp
+                            )
+                        },
+                        singleLine = false,
+                        maxLines = 4,
+                        isError = !cookieError.isNullOrBlank(),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary,
+                            focusedBorderColor = colors.textPrimary,
+                            unfocusedBorderColor = colors.divider,
+                            focusedContainerColor = colors.buttonContainer,
+                            unfocusedContainerColor = colors.buttonContainer
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("instagram_cookie_input")
+                    )
+                    if (!cookieError.isNullOrBlank()) {
+                        Text(
+                            text = cookieError.orEmpty(),
+                            color = colors.danger,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showCookieDialog = false }
+                ) {
+                    Text("Cancel", color = colors.textSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val saved = InstagramSessionStore.saveManualSession(
+                            context = context,
+                            rawInput = cookieInput,
+                            userAgent = defaultMobileUa.ifBlank { null }
+                        )
+                        if (saved != null) {
+                            showCookieDialog = false
+                            autoCompleted = true
+                            latestOnCaptured(saved)
+                        } else {
+                            cookieError = "Invalid cookie. Paste a valid sessionid value or full Cookie header."
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primaryButtonBg,
+                        contentColor = colors.primaryButtonText
+                    ),
+                    modifier = Modifier.testTag("instagram_cookie_save_confirm_button")
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 

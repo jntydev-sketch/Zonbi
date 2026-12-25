@@ -86,6 +86,73 @@ object InstagramSessionStore {
         return updated
     }
 
+    /**
+     * Parses either a full browser Cookie header (containing sessionid=...) or a bare sessionid
+     * token copied from a logged-in desktop/mobile browser session to bypass WebView reCAPTCHA loops.
+     */
+    fun saveManualSession(
+        context: Context,
+        rawInput: String?,
+        userAgent: String? = null
+    ): InstagramSession? {
+        val cleaned = rawInput
+            ?.trim()
+            ?.removePrefix("Cookie:")
+            ?.removePrefix("cookie:")
+            ?.trim()
+            .orEmpty()
+        if (cleaned.isBlank()) return null
+
+        val cookieHeader = if (cleaned.contains("sessionid=")) {
+            cleaned
+        } else if (!cleaned.contains(';') && !cleaned.contains('=') && cleaned.length >= 16) {
+            "sessionid=$cleaned"
+        } else {
+            return null
+        }
+
+        val map = parseCookieMap(cookieHeader).toMutableMap()
+        val sessionId = map["sessionid"].orEmpty().trim()
+        if (sessionId.isBlank()) return null
+
+        val dsUserId = map["ds_user_id"].orEmpty().trim().ifBlank {
+            extractUserIdFromSessionId(sessionId)
+        }
+        if (dsUserId.isBlank()) return null
+        map["ds_user_id"] = dsUserId
+
+        val normalizedHeader = map.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        val previous = load(context)
+        val sameUser = previous.dsUserId == dsUserId
+        val resolvedUa = sanitizeWebViewUserAgent(userAgent)
+            ?: previous.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+
+        val updated = InstagramSession(
+            sessionId = sessionId,
+            csrfToken = map["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
+            dsUserId = dsUserId,
+            mid = map["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
+            igDid = map["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
+            rur = map["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
+            rawCookieHeader = normalizedHeader,
+            userAgent = resolvedUa,
+            username = if (sameUser) previous.username else "",
+            fullName = if (sameUser) previous.fullName else "",
+            profilePicUrl = if (sameUser) previous.profilePicUrl else "",
+            savedAtMs = System.currentTimeMillis()
+        )
+        persist(context, updated)
+        return updated
+    }
+
+    private fun extractUserIdFromSessionId(sessionId: String): String {
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(sessionId, "UTF-8")
+        }.getOrDefault(sessionId)
+        val prefix = decoded.substringBefore(':').trim()
+        return if (prefix.isNotEmpty() && prefix.all { it.isDigit() }) prefix else ""
+    }
+
     fun updateAccountIdentity(
         context: Context,
         username: String,
