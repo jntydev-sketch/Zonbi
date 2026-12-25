@@ -348,32 +348,32 @@ fun KanimeScreen(
                                 modifier = Modifier.size(iconSize)
                             )
                         }
+                    }
 
-                        HeaderActionIconButton(
-                            onClick = { viewModel.navigateTo(ScreenState.KanimeHistory) },
-                            openIconSize = 23.dp,
-                            modifier = Modifier.testTag("kanime_history_button")
-                        ) { iconSize, _ ->
-                            Icon(
-                                imageVector = appIcon(AppIconRole.HISTORY),
-                                contentDescription = stringResource(R.string.kanime_history_cd),
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(iconSize)
-                            )
-                        }
+                    HeaderActionIconButton(
+                        onClick = { viewModel.navigateTo(ScreenState.KanimeHistory) },
+                        openIconSize = 23.dp,
+                        modifier = Modifier.testTag("kanime_history_button")
+                    ) { iconSize, _ ->
+                        Icon(
+                            imageVector = appIcon(AppIconRole.HISTORY),
+                            contentDescription = stringResource(R.string.kanime_history_cd),
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
 
-                        HeaderActionIconButton(
-                            onClick = { viewModel.navigateTo(ScreenState.KanimeSaved) },
-                            openIconSize = 21.5.dp,
-                            modifier = Modifier.testTag("kanime_saved_button")
-                        ) { iconSize, _ ->
-                            Icon(
-                                imageVector = appIcon(AppIconRole.BOOKMARK),
-                                contentDescription = stringResource(R.string.kanime_saved_cd),
-                                tint = palette.textPrimary,
-                                modifier = Modifier.size(iconSize)
-                            )
-                        }
+                    HeaderActionIconButton(
+                        onClick = { viewModel.navigateTo(ScreenState.KanimeSaved) },
+                        openIconSize = 21.5.dp,
+                        modifier = Modifier.testTag("kanime_saved_button")
+                    ) { iconSize, _ ->
+                        Icon(
+                            imageVector = appIcon(AppIconRole.BOOKMARK),
+                            contentDescription = stringResource(R.string.kanime_saved_cd),
+                            tint = palette.textPrimary,
+                            modifier = Modifier.size(iconSize)
+                        )
                     }
 
                     TopheadSearchActionButton(
