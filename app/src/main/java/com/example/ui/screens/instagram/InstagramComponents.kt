@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -190,13 +191,18 @@ internal fun InstagramStoryTrayItem(
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun InstagramPostCard(
     post: InstagramPost,
+    userAgent: String,
     colors: SettingsColors,
     accent: Color,
     blurCovers: Boolean,
     isTogglingBookmark: Boolean,
+    isInlineVideoActive: Boolean,
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
     onOpenProfile: (String) -> Unit,
     onOpenMedia: (InstagramPost) -> Unit,
     onToggleBookmark: (InstagramPost) -> Unit,
@@ -206,17 +212,21 @@ internal fun InstagramPostCard(
     val shouldBlur = blurCovers || isBetaPrivacy
     val ctx = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { post.mediaItems.size.coerceAtLeast(1) })
-    val firstAspect = post.mediaItems.firstOrNull()?.aspectRatio ?: 1f
+    val activeAspect = post.mediaItems.getOrNull(pagerState.currentPage)?.aspectRatio
+        ?: post.mediaItems.firstOrNull()?.aspectRatio
+        ?: 1f
 
-    GroupedCard(
-        modifier = modifier.fillMaxWidth().testTag("instagram_post_card_${post.id}"),
-        colors = colors,
-        contentPadding = PaddingValues(0.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.background)
+            .testTag("instagram_post_card_${post.id}")
     ) {
         // Author header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .clickable { onOpenProfile(post.owner.username) }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -262,34 +272,14 @@ internal fun InstagramPostCard(
                     )
                 }
             }
-            IconButton(
-                onClick = { onToggleBookmark(post) },
-                enabled = !isTogglingBookmark,
-                modifier = Modifier.testTag("instagram_bookmark_${post.id}")
-            ) {
-                if (isTogglingBookmark) {
-                    CircularProgressIndicator(
-                        color = accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = appIcon(AppIconRole.BOOKMARK),
-                        contentDescription = stringResource(R.string.instagram_bookmark_cd),
-                        tint = if (post.hasSaved) accent else colors.textSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            }
         }
 
-        // Media pager (image / carousel / video preview)
+        // Full-bleed edge-to-edge media pager (zero side gaps)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(firstAspect)
-                .background(colors.buttonContainer)
+                .aspectRatio(activeAspect)
+                .background(Color.Black)
                 .clickable { onOpenMedia(post) }
         ) {
             HorizontalPager(
@@ -297,21 +287,39 @@ internal fun InstagramPostCard(
                 modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
                 val item = post.mediaItems.getOrNull(pageIndex) ?: return@HorizontalPager
+                val showVideo = item.isVideo &&
+                    isInlineVideoActive &&
+                    pagerState.currentPage == pageIndex &&
+                    (item.videoUrl.isNotBlank() || item.dashManifest.isNotBlank())
+
                 Box(modifier = Modifier.fillMaxSize()) {
-                    AsyncImage(
-                        model = remember(item.imageUrl) {
-                            ImageRequest.Builder(ctx)
-                                .data(item.imageUrl)
-                                .crossfade(180)
-                                .build()
-                        },
-                        contentDescription = post.caption.take(80).ifBlank { post.owner.username },
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .privacyImageBlur(enabled = shouldBlur)
-                    )
-                    if (item.isVideo) {
+                    if (item.imageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = remember(item.imageUrl) {
+                                ImageRequest.Builder(ctx)
+                                    .data(item.imageUrl)
+                                    .crossfade(180)
+                                    .build()
+                            },
+                            contentDescription = post.caption.take(80).ifBlank { post.owner.username },
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .privacyImageBlur(enabled = shouldBlur)
+                        )
+                    }
+                    if (showVideo) {
+                        InstagramExoVideoSurface(
+                            videoUrl = item.videoUrl,
+                            dashManifest = item.dashManifest,
+                            userAgent = userAgent,
+                            isMuted = isMuted,
+                            isPaused = false,
+                            blur = shouldBlur,
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (item.isVideo) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -322,10 +330,37 @@ internal fun InstagramPostCard(
                         ) {
                             Icon(
                                 imageVector = appIcon(AppIconRole.PLAY),
-                                contentDescription = "Play video",
+                                contentDescription = stringResource(R.string.instagram_play_video_cd),
                                 tint = Color.White,
                                 modifier = Modifier.size(28.dp)
                             )
+                        }
+                    }
+
+                    if (showVideo) {
+                        IconButton(
+                            onClick = onToggleMute,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(6.dp)
+                                .testTag("instagram_inline_mute_${post.id}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.6f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = appIcon(
+                                        if (isMuted) AppIconRole.VOLUME_MUTE else AppIconRole.VOLUME_UP
+                                    ),
+                                    contentDescription = stringResource(R.string.instagram_mute_cd),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -350,44 +385,95 @@ internal fun InstagramPostCard(
             }
         }
 
-        // Caption & engagement stats
-        Column(
+        // Bottom bar: Heart + Likes count, Comment + Comments count, and Saved bookmark button
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clickable { onOpenMedia(post) }
+                    .padding(horizontal = 4.dp, vertical = 8.dp)
             ) {
-                if (post.likeCount > 0L) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = appIcon(AppIconRole.HEART, isActive = post.hasLiked),
+                        contentDescription = stringResource(R.string.instagram_likes_cd),
+                        tint = if (post.hasLiked) Color(0xFFFF3040) else colors.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
                     Text(
-                        text = "${formatCompactCount(post.likeCount)} likes",
+                        text = formatCompactCount(post.likeCount),
                         color = colors.textPrimary,
-                        fontSize = 12.5.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                if (post.commentCount > 0L) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_comment),
+                        contentDescription = stringResource(R.string.instagram_comments_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
-                        text = "${formatCompactCount(post.commentCount)} comments",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
+                        text = formatCompactCount(post.commentCount),
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
-            if (post.caption.isNotBlank()) {
-                Text(
-                    text = post.caption,
-                    color = colors.textPrimary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+            IconButton(
+                onClick = { onToggleBookmark(post) },
+                enabled = !isTogglingBookmark,
+                modifier = Modifier.testTag("instagram_bookmark_${post.id}")
+            ) {
+                if (isTogglingBookmark) {
+                    CircularProgressIndicator(
+                        color = accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = appIcon(AppIconRole.BOOKMARK, isActive = post.hasSaved),
+                        contentDescription = stringResource(R.string.instagram_bookmark_cd),
+                        tint = if (post.hasSaved) accent else colors.textPrimary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
+
+        if (post.caption.isNotBlank()) {
+            Text(
+                text = post.caption,
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+            )
+        } else {
+            Spacer(modifier = Modifier.height(4.dp))
+        }
+
+        SettingsDivider(colors = colors)
     }
 }
 

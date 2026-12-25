@@ -69,12 +69,13 @@ data class InstagramMediaItem(
     val isVideo: Boolean = false,
     val imageUrl: String = "",
     val videoUrl: String = "",
+    val dashManifest: String = "",
     val width: Int = 1,
     val height: Int = 1
 ) {
     val aspectRatio: Float
         get() = if (width > 0 && height > 0) {
-            (width.toFloat() / height.toFloat()).coerceIn(0.75f, 1.91f)
+            (width.toFloat() / height.toFloat()).coerceIn(0.50f, 2.0f)
         } else {
             1f
         }
@@ -112,6 +113,7 @@ data class InstagramStoryItem(
     val isVideo: Boolean = false,
     val imageUrl: String = "",
     val videoUrl: String = "",
+    val dashManifest: String = "",
     val takenAtSeconds: Long = 0L,
     val expiringAtSeconds: Long = 0L,
     val videoDurationSeconds: Float = 5f

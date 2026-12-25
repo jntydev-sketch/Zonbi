@@ -71,17 +71,30 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.ByteArrayDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.network.InstagramApiResult
 import com.example.network.InstagramClient
 import com.example.network.InstagramPost
 import com.example.network.InstagramSession
@@ -99,10 +112,8 @@ import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
 import com.example.ui.theme.privacyImageBlur
 import kotlinx.coroutines.delay
-
-import androidx.compose.runtime.rememberCoroutineScope
-import com.example.network.InstagramApiResult
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 private fun isInstagramAuthGateUrl(url: String): Boolean {
     val lower = url.lowercase()
@@ -127,6 +138,18 @@ private fun destroyWebViewSafely(wv: WebView?) {
     }
 }
 
+private const val INSTAGRAM_DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+private fun resolveLoginEntryUrl(rawInitialUrl: String): String {
+    val trimmed = rawInitialUrl.trim()
+    return when {
+        trimmed.isBlank() || trimmed == InstagramClient.LOGIN_URL ->
+            "${InstagramClient.LOGIN_URL}?next=%2F"
+        else -> trimmed
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun InstagramLoginSheet(
@@ -143,13 +166,16 @@ internal fun InstagramLoginSheet(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var defaultMobileUa by remember { mutableStateOf("") }
+    var isDesktopMode by remember { mutableStateOf(false) }
     var isDisposed by remember { mutableStateOf(false) }
     var autoCompleted by remember { mutableStateOf(false) }
     var isVerifying by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var currentUrl by remember { mutableStateOf(initialUrl.ifBlank { InstagramClient.LOGIN_URL }) }
+    var pageFinishTick by remember { mutableIntStateOf(0) }
+    var autoSplashRecoveryCount by remember { mutableIntStateOf(0) }
+    var currentUrl by remember { mutableStateOf(resolveLoginEntryUrl(initialUrl)) }
     var initialSessionId by remember {
         mutableStateOf(
             runCatching {
@@ -309,6 +335,44 @@ internal fun InstagramLoginSheet(
         }
     }
 
+    fun unregisterServiceWorkersAndReload(wv: WebView, targetUrl: String) {
+        runCatching {
+            wv.evaluateJavascript(
+                "(function(){try{if(navigator.serviceWorker){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){r.unregister();});});}}catch(e){}})();"
+            ) {
+                if (!isDisposed) {
+                    runCatching { wv.clearCache(true) }
+                    wv.loadUrl(targetUrl)
+                }
+            }
+        }.onFailure {
+            if (!isDisposed) wv.loadUrl(targetUrl)
+        }
+    }
+
+    fun switchUserAgentMode(useDesktop: Boolean) {
+        val wv = webViewRef ?: return
+        isDesktopMode = useDesktop
+        autoSplashRecoveryCount = 0
+        statusMessage = if (useDesktop) {
+            "Switched to Desktop Chrome view."
+        } else {
+            "Switched to Mobile Chrome view."
+        }
+        statusIsError = false
+        val targetUa = if (useDesktop) {
+            INSTAGRAM_DESKTOP_USER_AGENT
+        } else {
+            defaultMobileUa.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+        }
+        runCatching {
+            wv.stopLoading()
+            wv.settings.userAgentString = targetUa
+            wv.clearCache(true)
+        }
+        unregisterServiceWorkersAndReload(wv, resolveLoginEntryUrl(initialUrl))
+    }
+
     fun resetWebViewAndCookies() {
         val wv = webViewRef ?: return
         destroyWebViewSafely(popupWebView)
@@ -319,6 +383,7 @@ internal fun InstagramLoginSheet(
         rejectedSessionId = ""
         autoCompleted = false
         isVerifying = false
+        autoSplashRecoveryCount = 0
         loadProgress = 10
         runCatching {
             InstagramSessionStore.clearAllInstagramWebCookies(CookieManager.getInstance())
@@ -327,7 +392,85 @@ internal fun InstagramLoginSheet(
             wv.clearFormData()
             wv.clearHistory()
         }
-        wv.loadUrl(InstagramClient.LOGIN_URL)
+        unregisterServiceWorkersAndReload(wv, resolveLoginEntryUrl(initialUrl))
+    }
+
+    // Watchdog: detect if Instagram's Comet JS splash overlay gets stuck without rendering login inputs
+    LaunchedEffect(webViewRef, pageFinishTick, isDesktopMode) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (pageFinishTick == 0 || isDisposed || autoCompleted || isVerifying) return@LaunchedEffect
+        val lower = currentUrl.lowercase()
+        if (!lower.contains("instagram.com")) return@LaunchedEffect
+        if (lower.contains("/challenge") || lower.contains("/checkpoint") || lower.contains("recaptcha")) return@LaunchedEffect
+
+        // Quick check at 1.4s: unhide #splash-screen if inputs have already mounted underneath
+        delay(1400L)
+        if (isDisposed || autoCompleted || isVerifying) return@LaunchedEffect
+        wv.evaluateJavascript(
+            """
+            (function(){
+              var inp = document.querySelector('input[name="username"],input[name="email"],input[name="pass"],input[type="password"],input[type="text"]');
+              var splash = document.getElementById('splash-screen');
+              var splashVisible = !!(splash && getComputedStyle(splash).display !== 'none' && getComputedStyle(splash).visibility !== 'hidden');
+              if (inp && splashVisible && splash) {
+                splash.style.display = 'none';
+                splashVisible = false;
+              }
+              var hasRecaptcha = !!document.querySelector('iframe[src*="recaptcha"],#recaptcha');
+              var bodyLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+              return JSON.stringify({hasInput: !!inp, splashVisible: splashVisible, hasRecaptcha: hasRecaptcha, bodyLen: bodyLen});
+            })();
+            """.trimIndent()
+        ) { raw ->
+            if (isDisposed || autoCompleted) return@evaluateJavascript
+            val parsed = runCatching {
+                val cleaned = decodeJsCookieString(raw)
+                org.json.JSONObject(cleaned)
+            }.getOrNull() ?: return@evaluateJavascript
+            if (parsed.optBoolean("hasInput") || parsed.optBoolean("hasRecaptcha")) {
+                return@evaluateJavascript
+            }
+            // Wait a bit more for React hydration before intervening
+            scope.launch {
+                delay(2800L)
+                if (isDisposed || autoCompleted || isVerifying) return@launch
+                wv.evaluateJavascript(
+                    """
+                    (function(){
+                      var inp = document.querySelector('input[name="username"],input[name="email"],input[name="pass"],input[type="password"],input[type="text"]');
+                      var splash = document.getElementById('splash-screen');
+                      var splashVisible = !!(splash && getComputedStyle(splash).display !== 'none' && getComputedStyle(splash).visibility !== 'hidden');
+                      if (inp && splashVisible && splash) {
+                        splash.style.display = 'none';
+                        return 'mounted';
+                      }
+                      if (inp) return 'mounted';
+                      var hasRecaptcha = !!document.querySelector('iframe[src*="recaptcha"],#recaptcha');
+                      if (hasRecaptcha) return 'recaptcha';
+                      var bodyLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+                      return (splashVisible || bodyLen < 25) ? 'stuck' : 'other';
+                    })();
+                    """.trimIndent()
+                ) { stateRaw ->
+                    if (isDisposed || autoCompleted) return@evaluateJavascript
+                    val state = decodeJsCookieString(stateRaw)
+                    if (state == "stuck") {
+                        if (autoSplashRecoveryCount == 0) {
+                            autoSplashRecoveryCount = 1
+                            statusIsError = false
+                            statusMessage = "Refreshing Instagram login form..."
+                            unregisterServiceWorkersAndReload(wv, "${InstagramClient.LOGIN_URL}?next=%2F")
+                        } else if (!isDesktopMode && autoSplashRecoveryCount == 1) {
+                            autoSplashRecoveryCount = 2
+                            switchUserAgentMode(true)
+                        } else {
+                            statusIsError = true
+                            statusMessage = "Login form did not render. Tap Mobile/Desktop, Reload, or Cookie below."
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Poll cookies periodically to catch SPA logins (history.replaceState) that skip onPageFinished
@@ -402,12 +545,38 @@ internal fun InstagramLoginSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isVerifying) "Verifying session..." else "Native mobile WebView • instagram.com",
+                        text = when {
+                            isVerifying -> "Verifying session..."
+                            isDesktopMode -> "Desktop Chrome • instagram.com"
+                            else -> "Mobile Chrome • instagram.com"
+                        },
                         color = colors.textSecondary,
                         fontSize = 11.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                androidx.compose.material3.Surface(
+                    onClick = { switchUserAgentMode(!isDesktopMode) },
+                    shape = CircleShape,
+                    color = colors.buttonContainer,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(34.dp)
+                        .testTag("instagram_login_ua_toggle")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isDesktopMode) "Mobile" else "Desktop",
+                            color = colors.textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
                 SettingsCircleIconButton(
                     icon = appIcon(AppIconRole.DELETE),
@@ -437,6 +606,7 @@ internal fun InstagramLoginSheet(
                     onClick = {
                         statusMessage = null
                         statusIsError = false
+                        autoSplashRecoveryCount = 0
                         webViewRef?.reload()
                     },
                     colors = colors
@@ -507,15 +677,19 @@ internal fun InstagramLoginSheet(
                         WebView(ctx).apply {
                             isFocusable = true
                             isFocusableInTouchMode = true
-                            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
 
                             val cm = CookieManager.getInstance()
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(this, true)
 
-                            // Always keep genuine unmodified mobile WebView UA so Sec-CH-UA / WebGL /
-                            // platform / touch capabilities stay consistent and avoid reCAPTCHA loops.
-                            defaultMobileUa = settings.userAgentString.orEmpty()
+                            // Strip Android "; wv" & "Version/x.x" markers so Meta's Comet JS renders
+                            // login inputs instead of stalling on the WebView splash gate, while
+                            // preserving the device's genuine Chrome major version & platform.
+                            val sanitizedMobile = InstagramSessionStore.sanitizeWebViewUserAgent(
+                                settings.userAgentString
+                            ) ?: InstagramSession.DEFAULT_WEB_USER_AGENT
+                            defaultMobileUa = sanitizedMobile
+                            settings.userAgentString = sanitizedMobile
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
@@ -530,10 +704,15 @@ internal fun InstagramLoginSheet(
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
+                            settings.textZoom = 100
+                            settings.allowContentAccess = true
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
 
-                            setOnTouchListener { v, _ ->
+                            setOnTouchListener { v, event ->
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
+                                if (event.action == android.view.MotionEvent.ACTION_UP) {
+                                    v.requestFocusFromTouch()
+                                }
                                 false
                             }
 
@@ -550,13 +729,18 @@ internal fun InstagramLoginSheet(
                                     isUserGesture: Boolean,
                                     resultMsg: Message?
                                 ): Boolean {
-                                    if (isDisposed || resultMsg == null) return false
+                                    if (isDisposed || !isUserGesture || resultMsg == null) return false
                                     val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                                    val parentUa = view?.settings?.userAgentString ?: defaultMobileUa
                                     val newPopup = WebView(ctx).apply {
-                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                                        isFocusable = true
+                                        isFocusableInTouchMode = true
                                         val popupCm = CookieManager.getInstance()
                                         popupCm.setAcceptCookie(true)
                                         popupCm.setAcceptThirdPartyCookies(this, true)
+                                        if (parentUa.isNotBlank()) {
+                                            settings.userAgentString = parentUa
+                                        }
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
                                         settings.databaseEnabled = true
@@ -639,6 +823,7 @@ internal fun InstagramLoginSheet(
                                     super.onPageFinished(view, url)
                                     if (isDisposed || url.isNullOrBlank() || url == "about:blank") return
                                     currentUrl = url
+                                    pageFinishTick += 1
                                     runCatching { CookieManager.getInstance().flush() }
                                     val lower = url.lowercase()
                                     if (lower.contains("/challenge") || lower.contains("/checkpoint")) {
@@ -668,7 +853,7 @@ internal fun InstagramLoginSheet(
                             }
 
                             requestFocus()
-                            loadUrl(initialUrl.ifBlank { InstagramClient.LOGIN_URL })
+                            loadUrl(resolveLoginEntryUrl(initialUrl))
                             webViewRef = this
                         }
                     },
@@ -985,9 +1170,10 @@ internal fun InstagramStoryViewer(
                 }
             }
             else -> {
-                if (activeItem.isVideo && activeItem.videoUrl.isNotBlank()) {
+                if (activeItem.isVideo && (activeItem.videoUrl.isNotBlank() || activeItem.dashManifest.isNotBlank())) {
                     InstagramExoVideoSurface(
                         videoUrl = activeItem.videoUrl,
+                        dashManifest = activeItem.dashManifest,
                         userAgent = session.userAgent,
                         isMuted = isMuted,
                         isPaused = isPaused,
@@ -1252,11 +1438,12 @@ internal fun InstagramPostDetailViewer(
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
         ) {
-            val firstAspect = post.mediaItems.firstOrNull()?.aspectRatio ?: 1f
+            val currentItem = post.mediaItems.getOrNull(pagerState.currentPage)
+            val activeAspect = currentItem?.aspectRatio ?: post.mediaItems.firstOrNull()?.aspectRatio ?: 1f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(firstAspect)
+                    .aspectRatio(activeAspect)
                     .background(Color.Black)
             ) {
                 HorizontalPager(
@@ -1264,13 +1451,15 @@ internal fun InstagramPostDetailViewer(
                     modifier = Modifier.fillMaxSize()
                 ) { idx ->
                     val item = post.mediaItems.getOrNull(idx) ?: return@HorizontalPager
-                    if (item.isVideo && item.videoUrl.isNotBlank() && pagerState.currentPage == idx) {
+                    if (item.isVideo && (item.videoUrl.isNotBlank() || item.dashManifest.isNotBlank()) && pagerState.currentPage == idx) {
                         InstagramExoVideoSurface(
                             videoUrl = item.videoUrl,
+                            dashManifest = item.dashManifest,
                             userAgent = session.userAgent,
                             isMuted = isMuted,
                             isPaused = false,
                             blur = shouldBlur,
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -1280,7 +1469,7 @@ internal fun InstagramPostDetailViewer(
                                 .crossfade(160)
                                 .build(),
                             contentDescription = post.caption.take(80).ifBlank { post.owner.username },
-                            contentScale = ContentScale.Fit,
+                            contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .privacyImageBlur(enabled = shouldBlur)
@@ -1306,29 +1495,50 @@ internal fun InstagramPostDetailViewer(
                 }
             }
 
-            Column(
+            // Bottom engagement row: Heart + Likes, Comment + Comments, Bookmark
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    if (post.likeCount > 0L) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = appIcon(AppIconRole.HEART, isActive = post.hasLiked),
+                            contentDescription = stringResource(R.string.instagram_likes_cd),
+                            tint = if (post.hasLiked) Color(0xFFFF3040) else colors.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
                         Text(
-                            text = "${formatCompactCount(post.likeCount)} likes",
+                            text = formatCompactCount(post.likeCount),
                             color = colors.textPrimary,
                             fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    if (post.commentCount > 0L) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_comment),
+                            contentDescription = stringResource(R.string.instagram_comments_cd),
+                            tint = colors.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Text(
-                            text = "${formatCompactCount(post.commentCount)} comments",
-                            color = colors.textSecondary,
-                            fontSize = 13.sp
+                            text = formatCompactCount(post.commentCount),
+                            color = colors.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                     val timeLabel = formatInstagramRelativeTime(post.takenAtSeconds)
@@ -1336,18 +1546,80 @@ internal fun InstagramPostDetailViewer(
                         Text(
                             text = timeLabel,
                             color = colors.textSecondary,
-                            fontSize = 12.5.sp
+                            fontSize = 12.sp
                         )
                     }
                 }
-                if (post.caption.isNotBlank()) {
-                    Text(
-                        text = post.caption,
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp
-                    )
+                IconButton(
+                    onClick = { onToggleBookmark(post) },
+                    enabled = !isTogglingBookmark
+                ) {
+                    if (isTogglingBookmark) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = appIcon(AppIconRole.BOOKMARK, isActive = post.hasSaved),
+                            contentDescription = stringResource(R.string.instagram_bookmark_cd),
+                            tint = if (post.hasSaved) accent else colors.textPrimary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
+            }
+
+            if (post.caption.isNotBlank()) {
+                Text(
+                    text = post.caption,
+                    color = colors.textPrimary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@UnstableApi
+private class InMemoryDashDataSourceFactory(
+    private val dashManifestXml: String,
+    private val httpFactory: DataSource.Factory
+) : DataSource.Factory {
+    override fun createDataSource(): DataSource {
+        val manifestBytes = dashManifestXml.toByteArray(Charsets.UTF_8)
+        val httpDelegate = httpFactory.createDataSource()
+        val memDelegate = ByteArrayDataSource(manifestBytes)
+        return object : DataSource {
+            private var active: DataSource = httpDelegate
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                memDelegate.addTransferListener(transferListener)
+                httpDelegate.addTransferListener(transferListener)
+            }
+
+            override fun open(dataSpec: DataSpec): Long {
+                active = if (dataSpec.uri.scheme.equals("memdash", ignoreCase = true)) {
+                    memDelegate
+                } else {
+                    httpDelegate
+                }
+                return active.open(dataSpec)
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                return active.read(buffer, offset, length)
+            }
+
+            override fun getUri(): Uri? = active.uri
+
+            override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
+
+            override fun close() {
+                active.close()
             }
         }
     }
@@ -1355,17 +1627,20 @@ internal fun InstagramPostDetailViewer(
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun InstagramExoVideoSurface(
+internal fun InstagramExoVideoSurface(
     videoUrl: String,
+    dashManifest: String = "",
     userAgent: String,
     isMuted: Boolean,
     isPaused: Boolean,
     blur: Boolean,
+    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val player = remember(videoUrl, userAgent) {
-        val dataSourceFactory = OkHttpMediaDataSource.Factory(NetworkClient.mediaHttpClient)
+    val hasDash = remember(dashManifest) { dashManifest.contains("<MPD", ignoreCase = true) }
+    val player = remember(videoUrl, dashManifest, userAgent) {
+        val httpFactory = OkHttpMediaDataSource.Factory(NetworkClient.mediaHttpClient)
             .setUserAgent(userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT })
             .setDefaultRequestProperties(
                 mapOf(
@@ -1373,15 +1648,54 @@ private fun InstagramExoVideoSurface(
                     "Origin" to InstagramClient.BASE_URL
                 )
             )
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setForceHighestSupportedBitrate(true)
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setMinVideoBitrate(0)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .build()
+        }
+        val exo = ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_ONE
-                setMediaItem(MediaItem.fromUri(videoUrl))
-                prepare()
-                playWhenReady = true
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
+
+        var fellBackToProgressive = false
+        if (hasDash) {
+            val dashFactory = DashMediaSource.Factory(
+                InMemoryDashDataSourceFactory(dashManifest, httpFactory)
+            )
+            val dashItem = MediaItem.Builder()
+                .setUri("memdash://manifest.mpd")
+                .setMimeType(MimeTypes.APPLICATION_MPD)
+                .build()
+            exo.addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    if (!fellBackToProgressive && videoUrl.isNotBlank()) {
+                        fellBackToProgressive = true
+                        val progSource = ProgressiveMediaSource.Factory(httpFactory)
+                            .createMediaSource(MediaItem.fromUri(videoUrl))
+                        exo.setMediaSource(progSource)
+                        exo.prepare()
+                        exo.playWhenReady = !isPaused
+                    }
+                }
+            })
+            exo.setMediaSource(dashFactory.createMediaSource(dashItem))
+        } else if (videoUrl.isNotBlank()) {
+            val progSource = ProgressiveMediaSource.Factory(httpFactory)
+                .createMediaSource(MediaItem.fromUri(videoUrl))
+            exo.setMediaSource(progSource)
+        }
+        exo.prepare()
+        exo.playWhenReady = !isPaused
+        exo
     }
 
     LaunchedEffect(player, isMuted) {
@@ -1398,11 +1712,14 @@ private fun InstagramExoVideoSurface(
         factory = { ctx ->
             PlayerView(ctx).apply {
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                this.resizeMode = resizeMode
                 this.player = player
             }
         },
-        update = { it.player = player },
+        update = {
+            it.resizeMode = resizeMode
+            it.player = player
+        },
         modifier = modifier.privacyImageBlur(enabled = blur)
     )
 }

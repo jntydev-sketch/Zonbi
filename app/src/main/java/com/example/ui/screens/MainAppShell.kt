@@ -987,6 +987,16 @@ fun MainAppShell(viewModel: MainViewModel) {
                                                     onOpenProfile = { username ->
                                                         viewModel.navigateTo(ScreenState.InstagramProfile(username))
                                                     },
+                                                    onOpenSaved = {
+                                                        viewModel.navigateTo(ScreenState.InstagramSaved)
+                                                    },
+                                                    onBack = { viewModel.navigateBack() }
+                                                )
+                                                is ScreenState.InstagramSaved -> com.example.ui.screens.instagram.InstagramSavedScreen(
+                                                    mainViewModel = viewModel,
+                                                    onOpenProfile = { username ->
+                                                        viewModel.navigateTo(ScreenState.InstagramProfile(username))
+                                                    },
                                                     onBack = { viewModel.navigateBack() }
                                                 )
                                                 is ScreenState.InstagramProfile -> com.example.ui.screens.instagram.InstagramProfileScreen(

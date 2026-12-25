@@ -447,7 +447,9 @@
     <string name="history_empty_show_all">Show All Watched Scenes</string>
     <string name="history_remove_item_cd">Remove %1$s from Watch History</string>
     <string name="instagram_title">Instagram</string>
+    <string name="instagram_saved_title">Saved</string>
     <string name="instagram_open_cd">Open Instagram</string>
+    <string name="instagram_open_saved_cd">Open Saved Instagram posts</string>
     <string name="instagram_search_profile_cd">Open Instagram profile by username</string>
     <string name="instagram_account_cd">Instagram account and session</string>
     <string name="instagram_tab_feed">Feed</string>
@@ -459,6 +461,9 @@
     <string name="instagram_sign_out">Sign Out &amp; Clear Cookies</string>
     <string name="instagram_verified_cd">Verified account</string>
     <string name="instagram_bookmark_cd">Toggle bookmark on Instagram</string>
+    <string name="instagram_likes_cd">Likes</string>
+    <string name="instagram_comments_cd">Comments</string>
+    <string name="instagram_play_video_cd">Play video</string>
     <string name="instagram_close_viewer_cd">Close viewer</string>
     <string name="instagram_mute_cd">Toggle mute</string>
     <string name="radial_nav_open_cd">Open navigation arc menu</string>

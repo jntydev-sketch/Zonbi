@@ -97,61 +97,67 @@ object InstagramClient {
         maxId: String? = null
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
-        val url = buildString {
-            append("$BASE_URL/api/v1/feed/timeline/")
+        val activeSession = ensureCsrfToken(session)
+        val postUrl = "$BASE_URL/api/v1/feed/timeline/"
+        val reason = if (maxId.isNullOrBlank()) "cold_start_fetch" else "pagination"
+        val formBodyStr = buildString {
+            append("reason=").append(reason)
+            append("&is_async_ads_in_headload_enabled=0")
+            append("&is_async_ads_double_request=0")
+            append("&is_async_ads_rti=0")
+            append("&rti_delivery_backend=0")
+            append("&feed_view_info=")
             if (!maxId.isNullOrBlank()) {
-                append("?max_id=")
-                append(URLEncoder.encode(maxId, "UTF-8"))
+                append("&max_id=").append(URLEncoder.encode(maxId, "UTF-8"))
             }
         }
-        val firstAttempt = executeJsonGet(url, session)
-        val res = if (firstAttempt is InstagramApiResult.Error) {
-            val formBodyStr = buildString {
-                append("reason=cold_start_fetch&is_async_ads_in_headload_enabled=0&is_async_ads_double_request=0")
-                if (!maxId.isNullOrBlank()) {
-                    append("&max_id=")
-                    append(URLEncoder.encode(maxId, "UTF-8"))
+        val postBody = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val postRes = executeJsonPost(postUrl, activeSession, body = postBody)
+
+        val postPosts = (postRes as? InstagramApiResult.Success)?.let { extractFeedPosts(it.data) }.orEmpty()
+        val chosenRes: InstagramApiResult<JSONObject> = when {
+            postRes is InstagramApiResult.AuthRequired ||
+                postRes is InstagramApiResult.ChallengeRequired ||
+                postRes is InstagramApiResult.RateLimited -> postRes
+            postRes is InstagramApiResult.Success && postPosts.isNotEmpty() -> postRes
+            else -> {
+                val getUrl = buildString {
+                    append("$BASE_URL/api/v1/feed/timeline/")
+                    if (!maxId.isNullOrBlank()) {
+                        append("?max_id=").append(URLEncoder.encode(maxId, "UTF-8"))
+                    }
+                }
+                val latestSession = InstagramSessionStore.session.value
+                    .takeIf { it.isLoggedIn && it.sessionId == activeSession.sessionId } ?: activeSession
+                val getRes = executeJsonGet(getUrl, latestSession)
+                val getPosts = (getRes as? InstagramApiResult.Success)?.let { extractFeedPosts(it.data) }.orEmpty()
+                when {
+                    getRes is InstagramApiResult.Success && getPosts.isNotEmpty() -> getRes
+                    postRes is InstagramApiResult.Success -> postRes
+                    else -> getRes
                 }
             }
-            val body = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
-            executeJsonPost(url, session, body = body)
-        } else {
-            firstAttempt
         }
-        return when (res) {
+
+        return when (chosenRes) {
             is InstagramApiResult.Success -> {
-                val posts = mutableListOf<InstagramPost>()
-                val feedItems = res.data.optJSONArray("feed_items")
-                if (feedItems != null) {
-                    for (i in 0 until feedItems.length()) {
-                        val media = feedItems.optJSONObject(i)?.optJSONObject("media_or_ad") ?: continue
-                        if (media.has("injected") || media.optString("ad_action").isNotBlank()) continue
-                        parsePost(media)?.let(posts::add)
-                    }
-                }
-                if (posts.isEmpty()) {
-                    val items = res.data.optJSONArray("items")
-                    if (items != null) {
-                        for (i in 0 until items.length()) {
-                            val media = items.optJSONObject(i) ?: continue
-                            parsePost(media)?.let(posts::add)
-                        }
-                    }
-                }
-                val nextMaxId = res.data.optString("next_max_id").takeIf { it.isNotBlank() && it != "null" }
-                val moreAvailable = res.data.optBoolean("more_available", nextMaxId != null)
+                val posts = extractFeedPosts(chosenRes.data)
+                val rawNextMax = chosenRes.data.takeIf { !it.isNull("next_max_id") }
+                    ?.optString("next_max_id")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+                val moreAvailable = chosenRes.data.optBoolean("more_available", rawNextMax != null)
                 InstagramApiResult.Success(
                     InstagramPagedResult(
                         items = posts.distinctBy { it.id },
-                        nextMaxId = nextMaxId,
-                        moreAvailable = moreAvailable && nextMaxId != null
+                        nextMaxId = rawNextMax,
+                        moreAvailable = moreAvailable && rawNextMax != null
                     )
                 )
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> chosenRes
+            is InstagramApiResult.ChallengeRequired -> chosenRes
+            is InstagramApiResult.RateLimited -> chosenRes
+            is InstagramApiResult.Error -> chosenRes
         }
     }
 
@@ -159,27 +165,42 @@ object InstagramClient {
         session: InstagramSession
     ): InstagramApiResult<List<InstagramStoryReel>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
-        val url = "$BASE_URL/api/v1/feed/reels_tray/"
-        return when (val res = executeJsonGet(url, session)) {
-            is InstagramApiResult.Success -> {
-                val reels = mutableListOf<InstagramStoryReel>()
-                val trayArr = res.data.optJSONArray("tray")
-                if (trayArr != null) {
-                    for (i in 0 until trayArr.length()) {
-                        val obj = trayArr.optJSONObject(i) ?: continue
-                        parseStoryReel(obj)?.let(reels::add)
-                    }
+        val activeSession = ensureCsrfToken(session)
+        val primaryUrl = "$BASE_URL/api/v1/feed/reels_tray/"
+        val firstRes = executeJsonGet(primaryUrl, activeSession)
+        val firstReels = (firstRes as? InstagramApiResult.Success)?.let { extractStoryReels(it.data) }.orEmpty()
+
+        val chosenRes: InstagramApiResult<JSONObject> = when {
+            firstRes is InstagramApiResult.AuthRequired ||
+                firstRes is InstagramApiResult.ChallengeRequired ||
+                firstRes is InstagramApiResult.RateLimited -> firstRes
+            firstRes is InstagramApiResult.Success && firstReels.isNotEmpty() -> firstRes
+            else -> {
+                val fallbackUrl = "$BASE_URL/api/v1/feed/reels_tray/?reason=pull_to_refresh"
+                val latestSession = InstagramSessionStore.session.value
+                    .takeIf { it.isLoggedIn && it.sessionId == activeSession.sessionId } ?: activeSession
+                val secondRes = executeJsonGet(fallbackUrl, latestSession)
+                val secondReels = (secondRes as? InstagramApiResult.Success)?.let { extractStoryReels(it.data) }.orEmpty()
+                when {
+                    secondRes is InstagramApiResult.Success && secondReels.isNotEmpty() -> secondRes
+                    firstRes is InstagramApiResult.Success -> firstRes
+                    else -> secondRes
                 }
-                val sorted = reels.sortedWith(
+            }
+        }
+
+        return when (chosenRes) {
+            is InstagramApiResult.Success -> {
+                val sorted = extractStoryReels(chosenRes.data).sortedWith(
                     compareByDescending<InstagramStoryReel> { it.hasUnseen }
                         .thenByDescending { it.latestReelMedia }
                 )
                 InstagramApiResult.Success(sorted)
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> chosenRes
+            is InstagramApiResult.ChallengeRequired -> chosenRes
+            is InstagramApiResult.RateLimited -> chosenRes
+            is InstagramApiResult.Error -> chosenRes
         }
     }
 
@@ -188,22 +209,55 @@ object InstagramClient {
         userId: String
     ): InstagramApiResult<List<InstagramStoryItem>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
+        val activeSession = ensureCsrfToken(session)
         val encodedId = URLEncoder.encode(userId, "UTF-8")
         val url = "$BASE_URL/api/v1/feed/reels_media/?reel_ids=$encodedId"
-        return when (val res = executeJsonGet(url, session)) {
+        val res = executeJsonGet(url, activeSession)
+        val primaryItems = (res as? InstagramApiResult.Success)?.let { extractStoryItemsFromPayload(it.data, userId) }.orEmpty()
+        if (res is InstagramApiResult.Success && primaryItems.isNotEmpty()) {
+            return InstagramApiResult.Success(primaryItems)
+        }
+        if (res is InstagramApiResult.AuthRequired ||
+            res is InstagramApiResult.ChallengeRequired ||
+            res is InstagramApiResult.RateLimited
+        ) {
+            return res
+        }
+
+        // Fallback to user story endpoint when reels_media returns empty
+        val fallbackUrl = "$BASE_URL/api/v1/feed/user/$encodedId/story/"
+        return when (val fbRes = executeJsonGet(fallbackUrl, activeSession)) {
             is InstagramApiResult.Success -> {
-                val items = mutableListOf<InstagramStoryItem>()
-                val reelsMedia = res.data.optJSONArray("reels_media")
-                if (reelsMedia != null && reelsMedia.length() > 0) {
-                    val reelObj = reelsMedia.optJSONObject(0)
-                    parseStoryItems(reelObj?.optJSONArray("items"), items)
-                }
-                if (items.isEmpty()) {
-                    val reelsMap = res.data.optJSONObject("reels")
-                    val reelObj = reelsMap?.optJSONObject(userId)
-                    parseStoryItems(reelObj?.optJSONArray("items"), items)
-                }
-                InstagramApiResult.Success(items)
+                val fbItems = extractStoryItemsFromPayload(fbRes.data, userId)
+                InstagramApiResult.Success(fbItems.ifEmpty { primaryItems })
+            }
+            is InstagramApiResult.AuthRequired -> fbRes
+            is InstagramApiResult.ChallengeRequired -> fbRes
+            is InstagramApiResult.RateLimited -> fbRes
+            is InstagramApiResult.Error -> when (res) {
+                is InstagramApiResult.Success -> InstagramApiResult.Success(primaryItems)
+                is InstagramApiResult.Error -> res
+                else -> fbRes
+            }
+        }
+    }
+
+    suspend fun fetchMediaInfo(
+        session: InstagramSession,
+        mediaId: String
+    ): InstagramApiResult<InstagramPost> {
+        if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
+        val numericId = mediaId.substringBefore('_').trim()
+        if (numericId.isBlank()) return InstagramApiResult.Error("Invalid media ID.")
+        val activeSession = ensureCsrfToken(session)
+        val url = "$BASE_URL/api/v1/media/${URLEncoder.encode(numericId, "UTF-8")}/info/"
+        return when (val res = executeJsonGet(url, activeSession)) {
+            is InstagramApiResult.Success -> {
+                val items = res.data.optJSONArray("items")
+                val obj = items?.optJSONObject(0)
+                val post = obj?.let(::parsePost)
+                if (post != null) InstagramApiResult.Success(post)
+                else InstagramApiResult.Error("Media details unavailable.")
             }
             is InstagramApiResult.AuthRequired -> res
             is InstagramApiResult.ChallengeRequired -> res
@@ -217,6 +271,7 @@ object InstagramClient {
         maxId: String? = null
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
+        val activeSession = ensureCsrfToken(session)
         val url = buildString {
             append("$BASE_URL/api/v1/feed/saved/posts/")
             if (!maxId.isNullOrBlank()) {
@@ -224,7 +279,7 @@ object InstagramClient {
                 append(URLEncoder.encode(maxId, "UTF-8"))
             }
         }
-        return when (val res = executeJsonGet(url, session)) {
+        return when (val res = executeJsonGet(url, activeSession)) {
             is InstagramApiResult.Success -> {
                 val posts = mutableListOf<InstagramPost>()
                 val arr = res.data.optJSONArray("items")
@@ -235,7 +290,9 @@ object InstagramClient {
                         parsePost(media)?.copy(hasSaved = true)?.let(posts::add)
                     }
                 }
-                val nextMaxId = res.data.optString("next_max_id").takeIf { it.isNotBlank() && it != "null" }
+                val nextMaxId = res.data.takeIf { !it.isNull("next_max_id") }
+                    ?.optString("next_max_id")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
                 val moreAvailable = res.data.optBoolean("more_available", nextMaxId != null)
                 InstagramApiResult.Success(
                     InstagramPagedResult(
@@ -390,6 +447,113 @@ object InstagramClient {
             return segment.removePrefix("@").trim()
         }
         return trimmed.removePrefix("@").substringBefore(' ').trim()
+    }
+
+    private suspend fun ensureCsrfToken(session: InstagramSession): InstagramSession {
+        if (session.csrfToken.isNotBlank() && session.wwwClaim.isNotBlank()) return session
+        executeJsonGet("$BASE_URL/api/v1/accounts/current_user/?edit=true", session)
+        val afterJson = InstagramSessionStore.session.value
+        if (afterJson.isLoggedIn && afterJson.sessionId == session.sessionId && afterJson.csrfToken.isNotBlank()) {
+            return afterJson
+        }
+        // Fallback: hit Instagram web root once to pick up Set-Cookie csrftoken
+        withContext(Dispatchers.IO) {
+            requestMutex.withLock {
+                throttleIfNeeded()
+                runCatching {
+                    val req = Request.Builder()
+                        .url("$BASE_URL/")
+                        .header("User-Agent", session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT })
+                        .header("Cookie", session.buildCookieHeader())
+                        .get()
+                        .build()
+                    NetworkClient.mediaHttpClient.newCall(req).execute().use { response ->
+                        InstagramSessionStore.mergeResponseMetadata(
+                            setCookieHeaders = response.headers("Set-Cookie"),
+                            wwwClaimHeader = response.header("x-ig-set-www-claim")
+                        )
+                    }
+                }
+            }
+        }
+        val latest = InstagramSessionStore.session.value
+        return if (latest.isLoggedIn && latest.sessionId == session.sessionId) latest else session
+    }
+
+    private fun extractFeedPosts(json: JSONObject): List<InstagramPost> {
+        val posts = mutableListOf<InstagramPost>()
+        val feedItems = json.optJSONArray("feed_items")
+        if (feedItems != null) {
+            for (i in 0 until feedItems.length()) {
+                val entry = feedItems.optJSONObject(i) ?: continue
+                val media = entry.optJSONObject("media_or_ad")
+                    ?: entry.optJSONObject("media")
+                    ?: entry.optJSONObject("explore_story")?.optJSONObject("media")
+                    ?: continue
+                if (isInjectedAdItem(entry, media)) continue
+                parsePost(media)?.let(posts::add)
+            }
+        }
+        if (posts.isEmpty()) {
+            val items = json.optJSONArray("items") ?: json.optJSONArray("posts")
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val media = items.optJSONObject(i) ?: continue
+                    if (isInjectedAdItem(null, media)) continue
+                    parsePost(media)?.let(posts::add)
+                }
+            }
+        }
+        return posts
+    }
+
+    private fun isInjectedAdItem(entry: JSONObject?, media: JSONObject): Boolean {
+        if (entry != null && !entry.isNull("injected")) {
+            val inj = entry.opt("injected")
+            if (inj is JSONObject || (inj is String && inj.isNotBlank() && inj != "null")) return true
+        }
+        if (!media.isNull("injected")) {
+            val inj = media.opt("injected")
+            if (inj is JSONObject || (inj is String && inj.isNotBlank() && inj != "null")) return true
+        }
+        if (media.optString("ad_action").isNotBlank()) return true
+        if (!media.isNull("ad_id") && media.optString("ad_id").let { it.isNotBlank() && it != "null" }) return true
+        if (!media.isNull("dr_ad_type") && media.optInt("dr_ad_type", 0) != 0) return true
+        return false
+    }
+
+    private fun extractStoryReels(json: JSONObject): List<InstagramStoryReel> {
+        val reels = mutableListOf<InstagramStoryReel>()
+        val trayArr = json.optJSONArray("tray") ?: json.optJSONArray("reels")
+        if (trayArr != null) {
+            for (i in 0 until trayArr.length()) {
+                val obj = trayArr.optJSONObject(i) ?: continue
+                parseStoryReel(obj)?.let(reels::add)
+            }
+        }
+        return reels
+    }
+
+    private fun extractStoryItemsFromPayload(json: JSONObject, userId: String): List<InstagramStoryItem> {
+        val items = mutableListOf<InstagramStoryItem>()
+        val reelsMedia = json.optJSONArray("reels_media")
+        if (reelsMedia != null && reelsMedia.length() > 0) {
+            val reelObj = reelsMedia.optJSONObject(0)
+            parseStoryItems(reelObj?.optJSONArray("items"), items)
+        }
+        if (items.isEmpty()) {
+            val reelsMap = json.optJSONObject("reels")
+            val reelObj = reelsMap?.optJSONObject(userId)
+            parseStoryItems(reelObj?.optJSONArray("items"), items)
+        }
+        if (items.isEmpty()) {
+            val singleReel = json.optJSONObject("reel")
+            parseStoryItems(singleReel?.optJSONArray("items"), items)
+        }
+        if (items.isEmpty()) {
+            parseStoryItems(json.optJSONArray("items"), items)
+        }
+        return items
     }
 
     private suspend fun executeJsonGet(
@@ -624,19 +788,25 @@ object InstagramClient {
 
     private fun parseMediaItem(obj: JSONObject): InstagramMediaItem? {
         val id = obj.optString("id").ifBlank { obj.optString("pk") }
-        val isVideo = obj.optInt("media_type", 1) == 2 || obj.has("video_versions")
+        val isVideo = obj.optInt("media_type", 1) == 2 || (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)
         val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
         val (bestImage, imgW, imgH) = pickBestImageCandidate(candidates)
         val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
-        if (bestImage.isBlank() && bestVideo.isBlank()) return null
+        val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
+            ?.optString("video_dash_manifest")
+            ?.trim()
+            ?.takeIf { it.contains("<MPD", ignoreCase = true) }
+            .orEmpty()
+        if (bestImage.isBlank() && bestVideo.isBlank() && dashXml.isBlank()) return null
         val origW = obj.optInt("original_width", imgW).coerceAtLeast(1)
         val origH = obj.optInt("original_height", imgH).coerceAtLeast(1)
         return InstagramMediaItem(
             id = id,
             code = obj.optString("code"),
-            isVideo = isVideo && bestVideo.isNotBlank(),
+            isVideo = isVideo && (bestVideo.isNotBlank() || dashXml.isNotBlank()),
             imageUrl = bestImage,
             videoUrl = bestVideo,
+            dashManifest = dashXml,
             width = origW,
             height = origH
         )
@@ -698,7 +868,10 @@ object InstagramClient {
     }
 
     private fun parseStoryReel(obj: JSONObject): InstagramStoryReel? {
-        val userObj = obj.optJSONObject("user") ?: return null
+        if (!obj.isNull("ads_reel") || obj.optString("reel_type").equals("ads_reel", ignoreCase = true)) {
+            return null
+        }
+        val userObj = obj.optJSONObject("user") ?: obj.optJSONObject("owner") ?: return null
         val user = parseUser(userObj)
         if (user.id.isBlank()) return null
         val items = mutableListOf<InstagramStoryItem>()
@@ -719,14 +892,21 @@ object InstagramClient {
             val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
             val (bestImage, _, _) = pickBestImageCandidate(candidates)
             val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
-            if (bestImage.isBlank() && bestVideo.isBlank()) continue
-            val isVideo = obj.optInt("media_type", 1) == 2 && bestVideo.isNotBlank()
+            val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
+                ?.optString("video_dash_manifest")
+                ?.trim()
+                ?.takeIf { it.contains("<MPD", ignoreCase = true) }
+                .orEmpty()
+            if (bestImage.isBlank() && bestVideo.isBlank() && dashXml.isBlank()) continue
+            val isVideo = (obj.optInt("media_type", 1) == 2 || (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)) &&
+                (bestVideo.isNotBlank() || dashXml.isNotBlank())
             out.add(
                 InstagramStoryItem(
                     id = id,
                     isVideo = isVideo,
                     imageUrl = bestImage,
                     videoUrl = bestVideo,
+                    dashManifest = dashXml,
                     takenAtSeconds = obj.optLong("taken_at", 0L),
                     expiringAtSeconds = obj.optLong("expiring_at", 0L),
                     videoDurationSeconds = obj.optDouble("video_duration", 5.0).toFloat().coerceIn(3f, 60f)
@@ -740,17 +920,16 @@ object InstagramClient {
         var bestUrl = ""
         var bestW = 1
         var bestH = 1
-        var bestScore = Int.MIN_VALUE
+        var bestArea = -1L
         for (i in 0 until candidates.length()) {
             val c = candidates.optJSONObject(i) ?: continue
             val url = c.optString("url").trim()
             if (url.isBlank()) continue
             val w = c.optInt("width", 1).coerceAtLeast(1)
             val h = c.optInt("height", 1).coerceAtLeast(1)
-            // Prefer crisp ~1080px width without over-fetching gigantic assets
-            val score = if (w <= 1280) w else 1280 - (w - 1280) / 4
-            if (score > bestScore) {
-                bestScore = score
+            val area = w.toLong() * h.toLong()
+            if (area > bestArea || (area == bestArea && w > bestW)) {
+                bestArea = area
                 bestUrl = url
                 bestW = w
                 bestH = h
@@ -762,14 +941,29 @@ object InstagramClient {
     private fun pickBestVideoVersion(versions: JSONArray?): String {
         if (versions == null || versions.length() == 0) return ""
         var bestUrl = ""
-        var bestW = -1
+        var bestPixels = -1L
+        var bestTypeRank = Int.MAX_VALUE
+        var bestBandwidth = -1L
         for (i in 0 until versions.length()) {
             val v = versions.optJSONObject(i) ?: continue
             val url = v.optString("url").trim()
             if (url.isBlank()) continue
-            val w = v.optInt("width", 0)
-            if (w > bestW) {
-                bestW = w
+            val w = v.optInt("width", 0).coerceAtLeast(0)
+            val h = v.optInt("height", 0).coerceAtLeast(0)
+            val pixels = w.toLong() * h.toLong()
+            // type 101 is highest quality progressive MP4 on Instagram
+            val typeCode = v.optInt("type", 999)
+            val typeRank = if (typeCode >= 100) typeCode else 999
+            val bandwidth = v.optLong("bandwidth", 0L)
+            val isBetter = when {
+                pixels != bestPixels -> pixels > bestPixels
+                typeRank != bestTypeRank -> typeRank < bestTypeRank
+                else -> bandwidth > bestBandwidth
+            }
+            if (isBetter) {
+                bestPixels = pixels
+                bestTypeRank = typeRank
+                bestBandwidth = bandwidth
                 bestUrl = url
             }
         }

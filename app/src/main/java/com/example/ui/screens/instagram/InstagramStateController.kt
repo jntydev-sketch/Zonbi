@@ -18,10 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class InstagramHubTab(val label: String) {
-    FEED("Feed"),
-    SAVED("Saved")
-}
+// Feed is the primary hub view; Saved opens from the header button.
 
 enum class InstagramIssueKind {
     NONE,
@@ -39,7 +36,6 @@ data class InstagramUiIssue(
 
 data class InstagramHubUiState(
     val session: InstagramSession = InstagramSession(),
-    val selectedTab: InstagramHubTab = InstagramHubTab.FEED,
     val feedPosts: List<InstagramPost> = emptyList(),
     val feedNextMaxId: String? = null,
     val feedMoreAvailable: Boolean = false,
@@ -48,6 +44,7 @@ data class InstagramHubUiState(
     val feedIssue: InstagramUiIssue = InstagramUiIssue(),
     val storyReels: List<InstagramStoryReel> = emptyList(),
     val isStoriesLoading: Boolean = false,
+    val storiesError: String? = null,
     val savedPosts: List<InstagramPost> = emptyList(),
     val savedNextMaxId: String? = null,
     val savedMoreAvailable: Boolean = false,
@@ -85,22 +82,12 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
     private val _profileStates = MutableStateFlow<Map<String, InstagramProfileUiState>>(emptyMap())
     val profileStates: StateFlow<Map<String, InstagramProfileUiState>> = _profileStates.asStateFlow()
 
+    private val upgradedMediaIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     init {
         viewModelScope.launch {
             InstagramSessionStore.session.collect { latest ->
                 _hubState.update { it.copy(session = latest) }
-            }
-        }
-    }
-
-    fun selectTab(tab: InstagramHubTab) {
-        _hubState.update { it.copy(selectedTab = tab) }
-        val state = _hubState.value
-        if (state.session.isLoggedIn) {
-            if (tab == InstagramHubTab.SAVED && !state.hasLoadedSavedOnce && !state.isSavedLoading) {
-                refreshSaved(force = true)
-            } else if (tab == InstagramHubTab.FEED && !state.hasLoadedFeedOnce && !state.isFeedLoading) {
-                refreshFeedAndStories(force = true)
             }
         }
     }
@@ -113,12 +100,21 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun ensureSavedLoaded() {
+        val state = _hubState.value
+        if (!state.session.isLoggedIn) return
+        if (!state.hasLoadedSavedOnce && !state.isSavedLoading) {
+            refreshSaved(force = false)
+        }
+    }
+
     fun onWebSessionCaptured(session: InstagramSession) {
         _hubState.update {
             it.copy(
                 session = session,
                 feedIssue = InstagramUiIssue(),
                 savedIssue = InstagramUiIssue(),
+                storiesError = null,
                 hasLoadedFeedOnce = false,
                 hasLoadedSavedOnce = false
             )
@@ -134,11 +130,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
-        if (_hubState.value.selectedTab == InstagramHubTab.SAVED) {
-            refreshSaved(force = true)
-        } else {
-            refreshFeedAndStories(force = true)
-        }
+        refreshFeedAndStories(force = true)
     }
 
     fun signOut() {
@@ -167,6 +159,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(
                     isFeedLoading = true,
                     isStoriesLoading = true,
+                    storiesError = null,
                     feedIssue = InstagramUiIssue()
                 )
             }
@@ -183,19 +176,30 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            when (val storiesRes = InstagramClient.fetchStoriesTray(session)) {
+            val latestAfterIdentity = InstagramSessionStore.load(appContext)
+            when (val storiesRes = InstagramClient.fetchStoriesTray(latestAfterIdentity)) {
                 is InstagramApiResult.Success -> {
-                    _hubState.update { it.copy(storyReels = storiesRes.data, isStoriesLoading = false) }
+                    _hubState.update {
+                        it.copy(
+                            storyReels = storiesRes.data,
+                            isStoriesLoading = false,
+                            storiesError = null
+                        )
+                    }
                 }
-                is InstagramApiResult.AuthRequired,
-                is InstagramApiResult.ChallengeRequired,
-                is InstagramApiResult.RateLimited,
-                is InstagramApiResult.Error -> {
-                    _hubState.update { it.copy(isStoriesLoading = false) }
+                else -> {
+                    val issue = mapIssue(storiesRes)
+                    _hubState.update {
+                        it.copy(
+                            isStoriesLoading = false,
+                            storiesError = issue.message
+                        )
+                    }
                 }
             }
 
-            when (val feedRes = InstagramClient.fetchTimelineFeed(session, maxId = null)) {
+            val latestAfterStories = InstagramSessionStore.load(appContext)
+            when (val feedRes = InstagramClient.fetchTimelineFeed(latestAfterStories, maxId = null)) {
                 is InstagramApiResult.Success -> {
                     _hubState.update {
                         it.copy(
@@ -509,6 +513,35 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                     _hubState.update { it.copy(togglingSaveIds = it.togglingSaveIds - post.id) }
                     Toast.makeText(appContext, issue.message, Toast.LENGTH_SHORT).show()
                 }
+            }
+        }
+    }
+
+    fun upgradePostMediaIfNeeded(post: InstagramPost) {
+        val needsUpgrade = post.mediaItems.any { it.isVideo && it.dashManifest.isBlank() }
+        if (!needsUpgrade || !upgradedMediaIds.add(post.id)) return
+        val session = InstagramSessionStore.load(appContext)
+        if (!session.isLoggedIn) return
+
+        viewModelScope.launch {
+            val res = InstagramClient.fetchMediaInfo(session, post.id)
+            if (res is InstagramApiResult.Success) {
+                val upgraded = res.data.copy(hasSaved = post.hasSaved || res.data.hasSaved)
+                _hubState.update { state ->
+                    state.copy(
+                        feedPosts = state.feedPosts.map { if (it.id == post.id) upgraded else it },
+                        savedPosts = state.savedPosts.map { if (it.id == post.id) upgraded else it }
+                    )
+                }
+                _profileStates.update { map ->
+                    map.mapValues { (_, profile) ->
+                        profile.copy(
+                            posts = profile.posts.map { if (it.id == post.id) upgraded else it }
+                        )
+                    }
+                }
+            } else {
+                upgradedMediaIds.remove(post.id)
             }
         }
     }

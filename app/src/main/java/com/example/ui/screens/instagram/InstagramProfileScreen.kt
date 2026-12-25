@@ -425,6 +425,9 @@ fun InstagramProfileScreen(
         }
 
         if (activePostViewer != null) {
+            LaunchedEffect(activePostViewer.id) {
+                igViewModel.upgradePostMediaIfNeeded(activePostViewer)
+            }
             InstagramPostDetailViewer(
                 post = activePostViewer,
                 session = hubState.session,

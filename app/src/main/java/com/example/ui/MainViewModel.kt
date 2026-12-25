@@ -597,6 +597,15 @@ sealed class ScreenState {
         )
     }
 
+    object InstagramSaved : ScreenState() {
+        override val canonicalKey: String = "secondary:instagram_saved"
+        override val routePolicy: RoutePolicy = RoutePolicy(
+            layer = RouteLayer.SECONDARY,
+            ownerTabId = "actor_studio",
+            showBottomBar = false
+        )
+    }
+
     data class InstagramProfile(val username: String) : ScreenState() {
         override val canonicalKey: String
             get() = "secondary:instagram_profile:${username.trim().lowercase()}"
