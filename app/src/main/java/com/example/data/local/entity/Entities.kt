@@ -108,6 +108,7 @@ data class SettingsEntity(
     val lastSyncTime: Long = 0L,
     val defaultKeysSeeded: Boolean = false,
     val debridOrder: String = "AUTO", // "AUTO", "REAL_DEBRID_FIRST", "TORBOX_FIRST"
+    val torrentSearchEngine: String = "CLASSIC", // "CLASSIC", "XXXCLUB_FAST"
     val enableStudioFilter: Boolean = true,
     val blockMalePerformers: Boolean = true,
     val hideStashCompilations: Boolean = false,

@@ -20,7 +20,7 @@ import com.example.data.local.entity.*
         PendingUpcomingReleaseEntity::class,
         DownloadEntity::class
     ],
-    version = 52,
+    version = 53,
     exportSchema = false
 )
 @TypeConverters(RoomConverters::class)
@@ -485,6 +485,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_52_53 = object : androidx.room.migration.Migration(52, 53) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE app_settings ADD COLUMN torrentSearchEngine TEXT NOT NULL DEFAULT 'CLASSIC'"
+                )
+            }
+        }
+
         private const val INTEGRITY_PREFS_NAME = "db_integrity_prefs"
         private const val KEY_DB_EPOCH_ID = "db_epoch_id"
         private const val KEY_DB_DESTRUCTIVE_MIGRATION_COUNT = "db_destructive_migration_count"
@@ -558,7 +566,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_48_49,
                         MIGRATION_49_50,
                         MIGRATION_50_51,
-                        MIGRATION_51_52
+                        MIGRATION_51_52,
+                        MIGRATION_52_53
                     )
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {

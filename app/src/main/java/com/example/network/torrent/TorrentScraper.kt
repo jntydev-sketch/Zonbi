@@ -380,7 +380,7 @@ object TorrentScraper {
         destroyWarmWebViewAsync()
     }
 
-    private fun isWarmSessionActive(): Boolean {
+    internal fun isWarmSessionActive(): Boolean {
         val solvedAt = lastWebViewSessionSolvedAtMs
         return solvedAt > 0L && (System.currentTimeMillis() - solvedAt) < PERSISTED_SESSION_MAX_AGE_MS
     }

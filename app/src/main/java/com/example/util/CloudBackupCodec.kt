@@ -1435,6 +1435,7 @@ object CloudBackupCodec {
             if (settings.enableVideoPlayerGestures != def.enableVideoPlayerGestures) stObj.put("vg", settings.enableVideoPlayerGestures)
             if (settings.lockInlinePlayerPortrait != def.lockInlinePlayerPortrait) stObj.put("lp", settings.lockInlinePlayerPortrait)
             if (settings.debridOrder != def.debridOrder) stObj.put("do", settings.debridOrder)
+            if (settings.torrentSearchEngine != def.torrentSearchEngine) stObj.put("tse", settings.torrentSearchEngine)
             if (settings.enableStudioFilter != def.enableStudioFilter) stObj.put("sf", settings.enableStudioFilter)
             if (settings.blockMalePerformers != def.blockMalePerformers) stObj.put("bm", settings.blockMalePerformers)
             if (settings.hideStashCompilations != def.hideStashCompilations) stObj.put("hsc", settings.hideStashCompilations)
@@ -2554,6 +2555,7 @@ object CloudBackupCodec {
                 enableVideoPlayerGestures = if (stObj.has("vg")) stObj.optBoolean("vg", base.enableVideoPlayerGestures) else base.enableVideoPlayerGestures,
                 lockInlinePlayerPortrait = if (stObj.has("lp")) stObj.optBoolean("lp", base.lockInlinePlayerPortrait) else base.lockInlinePlayerPortrait,
                 debridOrder = stObj.optString("do", base.debridOrder).ifBlank { base.debridOrder },
+                torrentSearchEngine = stObj.optString("tse", base.torrentSearchEngine).ifBlank { base.torrentSearchEngine },
                 enableStudioFilter = if (stObj.has("sf")) stObj.optBoolean("sf", base.enableStudioFilter) else base.enableStudioFilter,
                 blockMalePerformers = if (stObj.has("bm")) stObj.optBoolean("bm", base.blockMalePerformers) else base.blockMalePerformers,
                 hideStashCompilations = if (stObj.has("hsc")) stObj.optBoolean("hsc", base.hideStashCompilations) else base.hideStashCompilations,

@@ -8723,9 +8723,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return if (sukebeiRes.hasResult) sukebeiRes else null
         }
 
-        // Step 3: XXXClub smart search (western)
+        // Step 3: XXXClub search (western) — route to selected engine
         val actorNames = selectedActors.map { it.name }
         val studioNames = selectedStudios.map { it.name }
+        val activeEngine = runCatching { repository.getSettingsOnce().torrentSearchEngine }
+            .getOrDefault(settings.value.torrentSearchEngine)
+
+        if (activeEngine == com.example.network.torrent.Xxxclub.ENGINE_FAST) {
+            val fastRes = com.example.network.torrent.Xxxclub.search(
+                title = title,
+                actors = actorNames,
+                studios = studioNames,
+                assignedDateMs = assignedDate,
+                context = getApplication()
+            )
+            return if (fastRes != null && fastRes.hasResult) fastRes else null
+        }
+
         val dateStr = com.example.network.torrent.DatePatterns.formatDateStr(assignedDate)
         val datePatterns = com.example.network.torrent.DatePatterns.generatePatterns(
             dateStr = dateStr,
@@ -17897,11 +17911,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val savedActors = repository.allActors.first()
                 val effectiveSceneForSearch = com.example.data.util.ActorPhotoFraming.applyActorNameOverrides(scene, savedActors)
-                val performersSource = if (effectiveSceneForSearch.femalePerformers.isNotEmpty()) {
-                    effectiveSceneForSearch.femalePerformers
-                } else {
-                    effectiveSceneForSearch.allPerformers
-                }
+                val blockMale = settings.value.blockMalePerformers
+                val performersSource = effectiveSceneForSearch.femalePerformers
+                    .ifEmpty { effectiveSceneForSearch.allPerformers }
+                    .filter { StashDbApiService.isPerformerAllowed(it, blockMale) }
                 val actorEntities = performersSource.mapNotNull { perf ->
                     val pName = perf.name.trim()
                     if (pName.isBlank()) null
@@ -19373,7 +19386,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val actorEntitiesForSearch = mutableListOf<ActorEntity>()
                 val actorIds = mutableListOf<String>()
 
+                val blockMale = settings.value.blockMalePerformers
                 for (perf in normalizedScene.femalePerformers) {
+                    if (!StashDbApiService.isPerformerAllowed(perf, blockMale)) continue
                     val rawPName = perf.name.trim()
                     if (rawPName.isBlank()) continue
                     val pName = if (!rawPName.contains(" ") || rawPName == rawPName.uppercase()) {
@@ -20111,11 +20126,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     val savedActors = repository.allActors.first()
                     val effectiveSceneForSearch = com.example.data.util.ActorPhotoFraming.applyActorNameOverrides(scene, savedActors)
-                    val performersSource = if (effectiveSceneForSearch.femalePerformers.isNotEmpty()) {
-                        effectiveSceneForSearch.femalePerformers
-                    } else {
-                        effectiveSceneForSearch.allPerformers
-                    }
+                    val blockMale = settings.value.blockMalePerformers
+                    val performersSource = effectiveSceneForSearch.femalePerformers
+                        .ifEmpty { effectiveSceneForSearch.allPerformers }
+                        .filter { StashDbApiService.isPerformerAllowed(it, blockMale) }
                     val actorEntities = performersSource.mapNotNull { perf ->
                         val pName = perf.name.trim()
                         if (pName.isBlank()) null

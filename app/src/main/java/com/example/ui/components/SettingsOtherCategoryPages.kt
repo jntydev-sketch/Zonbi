@@ -898,8 +898,10 @@ fun SettingsPrivacyMediaBlurPage(
 fun SettingsIntegrationsHub(
     currentSettings: SettingsEntity,
     onNavigateTo: (SettingsSection) -> Unit,
+    onUpdateSettings: ((SettingsEntity) -> SettingsEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val activeEngine = currentSettings.torrentSearchEngine
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(SettingsTokens.GroupSpacing)
@@ -935,6 +937,50 @@ fun SettingsIntegrationsHub(
                     modifier = Modifier.testTag("settings_integrations_ai_row")
                 )
             }
+        }
+
+        Column {
+            SettingsSectionHeader(text = "Torrent Search Engine")
+            GroupedCard {
+                SettingsRow(
+                    title = "Classic (TorrentScraper)",
+                    subtitle = "Full multi-step cascade, studio aliases, and deep matching.",
+                    iconRole = AppIconRole.SEARCH,
+                    trailing = {
+                        SettingsRadioIndicator(
+                            selected = activeEngine != com.example.network.torrent.Xxxclub.ENGINE_FAST
+                        )
+                    },
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(torrentSearchEngine = com.example.network.torrent.Xxxclub.ENGINE_CLASSIC)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_torrent_engine_classic")
+                )
+
+                SettingsDivider()
+
+                SettingsRow(
+                    title = "Fast (xxxclub.kt)",
+                    subtitle = "Quick direct lookup with strict YY MM DD date and studio rules.",
+                    iconRole = AppIconRole.SETTINGS_INTEGRATIONS,
+                    trailing = {
+                        SettingsRadioIndicator(
+                            selected = activeEngine == com.example.network.torrent.Xxxclub.ENGINE_FAST
+                        )
+                    },
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(torrentSearchEngine = com.example.network.torrent.Xxxclub.ENGINE_FAST)
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_torrent_engine_fast")
+                )
+            }
+            SettingsFooterCaption(
+                text = "Both engines keep JAV/DVD ID lookup on Sukebei and direct xxxclub.to link extraction."
+            )
         }
     }
 }

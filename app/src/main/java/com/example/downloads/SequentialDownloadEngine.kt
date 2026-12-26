@@ -482,34 +482,59 @@ class SequentialDownloadEngine(
             }
 
             else -> {
+                val db = AppDatabase.getInstance(context.applicationContext)
                 val savedActors = runCatching {
-                    AppDatabase.getInstance(context.applicationContext).actorDao().getAllActors().first()
+                    db.actorDao().getAllActors().first()
                 }.getOrDefault(emptyList())
+                val appSettings = runCatching {
+                    db.settingsDao().getSettingsOnce()
+                }.getOrNull()
+                val blockMale = appSettings?.blockMalePerformers ?: true
+                val engine = appSettings?.torrentSearchEngine ?: com.example.network.torrent.Xxxclub.ENGINE_CLASSIC
+
                 val effectiveScene = com.example.data.util.ActorPhotoFraming.applyActorNameOverrides(scene, savedActors)
-                val performers = (effectiveScene.femalePerformers.ifEmpty { effectiveScene.allPerformers })
+                val rawPerformers = if (blockMale) {
+                    effectiveScene.femalePerformers.ifEmpty { effectiveScene.allPerformers }
+                        .filter { StashDbApiService.isPerformerAllowed(it, blockMalePerformers = true) }
+                } else {
+                    effectiveScene.femalePerformers.ifEmpty { effectiveScene.allPerformers }
+                }
+                val performers = rawPerformers
                     .map { it.name.trim() }
                     .filter { it.isNotEmpty() }
+                    .distinct()
                 val studios = listOfNotNull(scene.studioName?.trim()?.takeIf { it.isNotEmpty() })
                 val parsedDate = StashDbApiService.parseDateToMillis(scene.date)
-                val dateStr = DatePatterns.formatDateStr(parsedDate)
-                val datePatterns = DatePatterns.generatePatterns(
-                    dateStr = dateStr,
-                    targetDateMs = parsedDate
-                )
-                val queries = QueryBuilder.buildCascadeQueries(
-                    title = searchTitle,
-                    actors = performers,
-                    studios = studios,
-                    dateStr = dateStr,
-                    extraSearchText = ""
-                )
-                TorrentScraper.executeQueriesLoop(
-                    queries = queries,
-                    datePatterns = datePatterns,
-                    studios = studios,
-                    actors = performers,
-                    context = context.applicationContext
-                )?.takeIf { it.hasResult }
+
+                if (engine == com.example.network.torrent.Xxxclub.ENGINE_FAST) {
+                    com.example.network.torrent.Xxxclub.search(
+                        title = searchTitle,
+                        actors = performers,
+                        studios = studios,
+                        assignedDateMs = parsedDate,
+                        context = context.applicationContext
+                    )?.takeIf { it.hasResult }
+                } else {
+                    val dateStr = DatePatterns.formatDateStr(parsedDate)
+                    val datePatterns = DatePatterns.generatePatterns(
+                        dateStr = dateStr,
+                        targetDateMs = parsedDate
+                    )
+                    val queries = QueryBuilder.buildCascadeQueries(
+                        title = searchTitle,
+                        actors = performers,
+                        studios = studios,
+                        dateStr = dateStr,
+                        extraSearchText = ""
+                    )
+                    TorrentScraper.executeQueriesLoop(
+                        queries = queries,
+                        datePatterns = datePatterns,
+                        studios = studios,
+                        actors = performers,
+                        context = context.applicationContext
+                    )?.takeIf { it.hasResult }
+                }
             }
         } ?: return null
 
