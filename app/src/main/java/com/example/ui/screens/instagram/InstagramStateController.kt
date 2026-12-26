@@ -12,6 +12,9 @@ import com.example.network.InstagramSessionStore
 import com.example.network.InstagramStoryItem
 import com.example.network.InstagramStoryReel
 import com.example.network.InstagramUser
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +69,14 @@ data class InstagramProfileUiState(
     val posts: List<InstagramPost> = emptyList(),
     val nextMaxId: String? = null,
     val moreAvailable: Boolean = false,
+    val postsError: String? = null,
+    val reels: List<InstagramPost> = emptyList(),
+    val reelsNextMaxId: String? = null,
+    val reelsMoreAvailable: Boolean = false,
+    val isReelsLoading: Boolean = false,
+    val isReelsLoadingMore: Boolean = false,
+    val hasLoadedReelsOnce: Boolean = false,
+    val reelsError: String? = null,
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val issue: InstagramUiIssue = InstagramUiIssue()
@@ -83,6 +94,25 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
     val profileStates: StateFlow<Map<String, InstagramProfileUiState>> = _profileStates.asStateFlow()
 
     private val upgradedMediaIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val upgradedStoryIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private var feedRefreshJob: Job? = null
+    private var feedLoadMoreJob: Job? = null
+    private var feedGeneration: Long = 0L
+
+    private var savedRefreshJob: Job? = null
+    private var savedLoadMoreJob: Job? = null
+    private var savedGeneration: Long = 0L
+
+    private var storyLoadJob: Job? = null
+    private val profileLoadJobs = mutableMapOf<String, Job>()
+    private val profileLoadMoreJobs = mutableMapOf<String, Job>()
+    private val profileReelsJobs = mutableMapOf<String, Job>()
+    private val profileOrder = ArrayDeque<String>()
+
+    companion object {
+        private const val MAX_CACHED_PROFILES = 15
+    }
 
     init {
         viewModelScope.launch {
@@ -108,25 +138,58 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun onWebSessionCaptured(session: InstagramSession) {
-        _hubState.update {
-            it.copy(
-                session = session,
-                feedIssue = InstagramUiIssue(),
-                savedIssue = InstagramUiIssue(),
-                storiesError = null,
-                hasLoadedFeedOnce = false,
-                hasLoadedSavedOnce = false
-            )
+    fun onWebSessionCaptured(session: InstagramSession, refreshFeed: Boolean = true) {
+        val previousUserId = _hubState.value.session.dsUserId
+        val switchedAccount = previousUserId.isNotBlank() && previousUserId != session.dsUserId
+        if (switchedAccount) {
+            cancelAllJobs()
+            InstagramClient.clearCache()
+            upgradedMediaIds.clear()
+            upgradedStoryIds.clear()
+            _profileStates.value = emptyMap()
+            profileOrder.clear()
+            _hubState.value = InstagramHubUiState(session = session)
+        } else {
+            _hubState.update {
+                it.copy(
+                    session = session,
+                    feedIssue = InstagramUiIssue(),
+                    savedIssue = InstagramUiIssue(),
+                    storiesError = null,
+                    hasLoadedFeedOnce = false,
+                    hasLoadedSavedOnce = false
+                )
+            }
         }
-        refreshFeedAndStories(force = true)
+        if (refreshFeed) {
+            refreshFeedAndStories(force = true)
+        }
     }
 
     fun signOut() {
+        cancelAllJobs()
+        InstagramClient.clearCache()
+        upgradedMediaIds.clear()
+        upgradedStoryIds.clear()
         InstagramSessionStore.clearSession(appContext)
         _hubState.value = InstagramHubUiState(session = InstagramSession())
         _profileStates.value = emptyMap()
+        profileOrder.clear()
         Toast.makeText(appContext, "Instagram session cleared", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun cancelAllJobs() {
+        feedRefreshJob?.cancel()
+        feedLoadMoreJob?.cancel()
+        savedRefreshJob?.cancel()
+        savedLoadMoreJob?.cancel()
+        storyLoadJob?.cancel()
+        profileLoadJobs.values.forEach { it.cancel() }
+        profileLoadMoreJobs.values.forEach { it.cancel() }
+        profileReelsJobs.values.forEach { it.cancel() }
+        profileLoadJobs.clear()
+        profileLoadMoreJobs.clear()
+        profileReelsJobs.clear()
     }
 
     fun refreshFeedAndStories(force: Boolean = true) {
@@ -143,10 +206,15 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (!force && _hubState.value.hasLoadedFeedOnce) return
 
-        viewModelScope.launch {
+        feedLoadMoreJob?.cancel()
+        feedRefreshJob?.cancel()
+        val gen = ++feedGeneration
+
+        feedRefreshJob = viewModelScope.launch {
             _hubState.update {
                 it.copy(
                     isFeedLoading = true,
+                    isFeedLoadingMore = false,
                     isStoriesLoading = true,
                     storiesError = null,
                     feedIssue = InstagramUiIssue()
@@ -165,50 +233,81 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            val latestAfterIdentity = InstagramSessionStore.load(appContext)
-            when (val storiesRes = InstagramClient.fetchStoriesTray(latestAfterIdentity)) {
-                is InstagramApiResult.Success -> {
-                    _hubState.update {
-                        it.copy(
-                            storyReels = storiesRes.data,
-                            isStoriesLoading = false,
-                            storiesError = null
-                        )
-                    }
-                }
-                else -> {
-                    val issue = mapIssue(storiesRes)
-                    _hubState.update {
-                        it.copy(
-                            isStoriesLoading = false,
-                            storiesError = issue.message
-                        )
-                    }
-                }
-            }
+            val latestSession = InstagramSessionStore.load(appContext)
+            if (gen != feedGeneration || latestSession.sessionId != session.sessionId) return@launch
 
-            val latestAfterStories = InstagramSessionStore.load(appContext)
-            when (val feedRes = InstagramClient.fetchTimelineFeed(latestAfterStories, maxId = null)) {
-                is InstagramApiResult.Success -> {
-                    _hubState.update {
-                        it.copy(
-                            feedPosts = feedRes.data.items,
-                            feedNextMaxId = feedRes.data.nextMaxId,
-                            feedMoreAvailable = feedRes.data.moreAvailable,
-                            isFeedLoading = false,
-                            hasLoadedFeedOnce = true,
-                            feedIssue = InstagramUiIssue()
-                        )
+            // Fetch Stories and Feed concurrently so slow Stories never stall the Feed.
+            coroutineScope {
+                val storiesDeferred = async { InstagramClient.fetchStoriesTray(latestSession) }
+                val feedDeferred = async { InstagramClient.fetchTimelineFeed(latestSession, maxId = null) }
+
+                val storiesRes = storiesDeferred.await()
+                if (gen == feedGeneration) {
+                    when (storiesRes) {
+                        is InstagramApiResult.Success -> {
+                            _hubState.update {
+                                it.copy(
+                                    storyReels = storiesRes.data,
+                                    isStoriesLoading = false,
+                                    storiesError = null
+                                )
+                            }
+                        }
+                        else -> {
+                            val issue = mapIssue(storiesRes)
+                            _hubState.update {
+                                it.copy(
+                                    isStoriesLoading = false,
+                                    storiesError = issue.message
+                                )
+                            }
+                        }
                     }
                 }
-                else -> {
-                    val issue = mapIssue(feedRes)
-                    _hubState.update {
-                        it.copy(
-                            isFeedLoading = false,
-                            hasLoadedFeedOnce = true,
-                            feedIssue = issue
-                        )
+
+                val feedRes = feedDeferred.await()
+                if (gen == feedGeneration) {
+                    when (feedRes) {
+                        is InstagramApiResult.Success -> {
+                            val incoming = feedRes.data.items
+                            var keptExisting = false
+                            _hubState.update { current ->
+                                if (incoming.isEmpty() && current.feedPosts.isNotEmpty()) {
+                                    keptExisting = true
+                                    current.copy(
+                                        isFeedLoading = false,
+                                        hasLoadedFeedOnce = true,
+                                        feedIssue = InstagramUiIssue()
+                                    )
+                                } else {
+                                    current.copy(
+                                        feedPosts = incoming,
+                                        feedNextMaxId = feedRes.data.nextMaxId,
+                                        feedMoreAvailable = feedRes.data.moreAvailable,
+                                        isFeedLoading = false,
+                                        hasLoadedFeedOnce = true,
+                                        feedIssue = InstagramUiIssue()
+                                    )
+                                }
+                            }
+                            if (keptExisting) {
+                                Toast.makeText(
+                                    appContext,
+                                    "Instagram returned no new posts right now.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        else -> {
+                            val issue = mapIssue(feedRes)
+                            _hubState.update {
+                                it.copy(
+                                    isFeedLoading = false,
+                                    hasLoadedFeedOnce = true,
+                                    feedIssue = issue
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -248,10 +347,13 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         val activeSession = InstagramSessionStore.load(appContext)
         if (!activeSession.isLoggedIn || state.isFeedLoading || state.isFeedLoadingMore || !state.feedMoreAvailable) return
         val maxId = state.feedNextMaxId?.takeIf { it.isNotBlank() } ?: return
-        viewModelScope.launch {
+        val gen = feedGeneration
+        feedLoadMoreJob?.cancel()
+        feedLoadMoreJob = viewModelScope.launch {
             _hubState.update { it.copy(isFeedLoadingMore = true, feedIssue = InstagramUiIssue()) }
             when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId)) {
                 is InstagramApiResult.Success -> {
+                    if (gen != feedGeneration) return@launch
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _hubState.update { current ->
                         current.copy(
@@ -264,6 +366,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 else -> {
+                    if (gen != feedGeneration) return@launch
                     _hubState.update { it.copy(isFeedLoadingMore = false, feedIssue = mapIssue(res)) }
                 }
             }
@@ -283,10 +386,21 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (!force && _hubState.value.hasLoadedSavedOnce) return
 
-        viewModelScope.launch {
-            _hubState.update { it.copy(isSavedLoading = true, savedIssue = InstagramUiIssue()) }
+        savedLoadMoreJob?.cancel()
+        savedRefreshJob?.cancel()
+        val gen = ++savedGeneration
+
+        savedRefreshJob = viewModelScope.launch {
+            _hubState.update {
+                it.copy(
+                    isSavedLoading = true,
+                    isSavedLoadingMore = false,
+                    savedIssue = InstagramUiIssue()
+                )
+            }
             when (val res = InstagramClient.fetchSavedPosts(session, maxId = null)) {
                 is InstagramApiResult.Success -> {
+                    if (gen != savedGeneration) return@launch
                     _hubState.update {
                         it.copy(
                             savedPosts = res.data.items,
@@ -299,6 +413,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
                 else -> {
+                    if (gen != savedGeneration) return@launch
                     _hubState.update {
                         it.copy(
                             isSavedLoading = false,
@@ -313,34 +428,41 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadMoreSaved() {
         val state = _hubState.value
-        if (!state.session.isLoggedIn || state.isSavedLoading || state.isSavedLoadingMore || !state.savedMoreAvailable) return
-        val maxId = state.savedNextMaxId ?: return
-        viewModelScope.launch {
-            _hubState.update { it.copy(isSavedLoadingMore = true) }
-            when (val res = InstagramClient.fetchSavedPosts(state.session, maxId = maxId)) {
+        val activeSession = InstagramSessionStore.load(appContext)
+        if (!activeSession.isLoggedIn || state.isSavedLoading || state.isSavedLoadingMore || !state.savedMoreAvailable) return
+        val maxId = state.savedNextMaxId?.takeIf { it.isNotBlank() } ?: return
+        val gen = savedGeneration
+        savedLoadMoreJob?.cancel()
+        savedLoadMoreJob = viewModelScope.launch {
+            _hubState.update { it.copy(isSavedLoadingMore = true, savedIssue = InstagramUiIssue()) }
+            when (val res = InstagramClient.fetchSavedPosts(activeSession, maxId = maxId)) {
                 is InstagramApiResult.Success -> {
+                    if (gen != savedGeneration) return@launch
+                    val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _hubState.update { current ->
                         current.copy(
                             savedPosts = (current.savedPosts + res.data.items).distinctBy { it.id },
-                            savedNextMaxId = res.data.nextMaxId,
-                            savedMoreAvailable = res.data.moreAvailable,
-                            isSavedLoadingMore = false
+                            savedNextMaxId = returnedCursor,
+                            savedMoreAvailable = res.data.moreAvailable && returnedCursor != null,
+                            isSavedLoadingMore = false,
+                            savedIssue = InstagramUiIssue()
                         )
                     }
                 }
                 else -> {
+                    if (gen != savedGeneration) return@launch
                     _hubState.update { it.copy(isSavedLoadingMore = false, savedIssue = mapIssue(res)) }
                 }
             }
         }
     }
 
-    fun openStoryForUser(user: InstagramUser, existingReel: InstagramStoryReel? = null) {
+    fun openStoryForUser(user: InstagramUser, existingReel: InstagramStoryReel? = null, forceRefresh: Boolean = false) {
         val session = InstagramSessionStore.load(appContext)
         if (!session.isLoggedIn) return
         val reel = existingReel ?: _hubState.value.storyReels.firstOrNull { it.user.id == user.id }
             ?: InstagramStoryReel(user = user)
-        if (reel.items.isNotEmpty()) {
+        if (!forceRefresh && reel.items.isNotEmpty()) {
             _hubState.update {
                 it.copy(
                     activeStoryReel = reel,
@@ -349,8 +471,10 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                     storyError = null
                 )
             }
+            markStoryReelSeen(reel.user.id)
             return
         }
+        storyLoadJob?.cancel()
         _hubState.update {
             it.copy(
                 activeStoryReel = reel,
@@ -359,7 +483,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 storyError = null
             )
         }
-        viewModelScope.launch {
+        storyLoadJob = viewModelScope.launch {
             when (val res = InstagramClient.fetchStoryReelMedia(session, reel.user.id, reel.user.username)) {
                 is InstagramApiResult.Success -> {
                     if (_hubState.value.activeStoryReel?.user?.id == reel.user.id) {
@@ -373,6 +497,9 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                                 isLoadingStoryItems = false,
                                 storyError = if (res.data.isEmpty()) "No active stories available." else null
                             )
+                        }
+                        if (res.data.isNotEmpty()) {
+                            markStoryReelSeen(reel.user.id)
                         }
                     }
                 }
@@ -391,7 +518,91 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun retryActiveStory() {
+        val reel = _hubState.value.activeStoryReel ?: return
+        openStoryForUser(reel.user, reel.copy(items = emptyList()), forceRefresh = true)
+    }
+
+    fun openNextStoryReel(): Boolean {
+        val state = _hubState.value
+        val activeId = state.activeStoryReel?.user?.id ?: return false
+        val idx = state.storyReels.indexOfFirst { it.user.id == activeId }
+        if (idx < 0 || idx + 1 >= state.storyReels.size) {
+            dismissStoryViewer()
+            return false
+        }
+        val next = state.storyReels[idx + 1]
+        openStoryForUser(next.user, next)
+        return true
+    }
+
+    fun markStoryReelSeen(userId: String) {
+        _hubState.update { state ->
+            val updated = state.storyReels.map { reel ->
+                if (reel.user.id == userId && reel.latestReelMedia > reel.seen) {
+                    reel.copy(seen = reel.latestReelMedia)
+                } else {
+                    reel
+                }
+            }
+            val updatedActive = state.activeStoryReel?.let { active ->
+                if (active.user.id == userId && active.latestReelMedia > active.seen) {
+                    active.copy(seen = active.latestReelMedia)
+                } else active
+            }
+            state.copy(storyReels = updated, activeStoryReel = updatedActive)
+        }
+    }
+
+    fun upgradeStoryMediaIfNeeded(reelUserId: String, item: InstagramStoryItem) {
+        if (!item.isVideo || item.dashManifest.isNotBlank() || item.id.isBlank()) return
+        if (!upgradedStoryIds.add(item.id)) return
+        val session = InstagramSessionStore.load(appContext)
+        if (!session.isLoggedIn) return
+
+        viewModelScope.launch {
+            val res = InstagramClient.fetchMediaInfo(session, item.id)
+            if (res is InstagramApiResult.Success) {
+                val upgradedMedia = res.data.mediaItems.firstOrNull { it.isVideo }
+                val newDash = upgradedMedia?.dashManifest.orEmpty()
+                val newVideo = upgradedMedia?.videoUrl.orEmpty()
+                if (newDash.isNotBlank() || newVideo.isNotBlank()) {
+                    _hubState.update { state ->
+                        val updatedItems = if (state.activeStoryReel?.user?.id == reelUserId) {
+                            state.activeStoryItems.map { s ->
+                                if (s.id == item.id) {
+                                    s.copy(
+                                        dashManifest = newDash.ifBlank { s.dashManifest },
+                                        videoUrl = newVideo.ifBlank { s.videoUrl }
+                                    )
+                                } else s
+                            }
+                        } else state.activeStoryItems
+                        val updatedTray = state.storyReels.map { r ->
+                            if (r.user.id == reelUserId) {
+                                r.copy(
+                                    items = r.items.map { s ->
+                                        if (s.id == item.id) {
+                                            s.copy(
+                                                dashManifest = newDash.ifBlank { s.dashManifest },
+                                                videoUrl = newVideo.ifBlank { s.videoUrl }
+                                            )
+                                        } else s
+                                    }
+                                )
+                            } else r
+                        }
+                        state.copy(activeStoryItems = updatedItems, storyReels = updatedTray)
+                    }
+                }
+            } else {
+                upgradedStoryIds.remove(item.id)
+            }
+        }
+    }
+
     fun dismissStoryViewer() {
+        storyLoadJob?.cancel()
         _hubState.update {
             it.copy(
                 activeStoryReel = null,
@@ -402,36 +613,72 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun canonicalProfileKey(rawUsername: String, session: InstagramSession): String {
+        val cleaned = rawUsername.trim().removePrefix("@").lowercase()
+        if (cleaned.isBlank()) return ""
+        return if (cleaned == "me" || (session.dsUserId.isNotBlank() && cleaned == session.dsUserId)) {
+            session.username.lowercase().ifBlank { cleaned }
+        } else {
+            cleaned
+        }
+    }
+
+    private fun putProfileState(key: String, value: InstagramProfileUiState) {
+        profileOrder.remove(key)
+        profileOrder.addLast(key)
+        val keysToEvict = mutableListOf<String>()
+        while (profileOrder.size > MAX_CACHED_PROFILES) {
+            val evicted = profileOrder.removeFirst()
+            if (evicted != key) {
+                keysToEvict.add(evicted)
+            }
+        }
+        _profileStates.update { map ->
+            val mutable = map.toMutableMap()
+            keysToEvict.forEach { mutable.remove(it) }
+            mutable[key] = value
+            mutable
+        }
+    }
+
+    fun resolveProfileStateKey(rawUsername: String): String {
+        val session = InstagramSessionStore.load(appContext)
+        return canonicalProfileKey(rawUsername, session)
+    }
+
     fun loadProfile(rawUsername: String, force: Boolean = false) {
-        val key = rawUsername.trim().removePrefix("@").lowercase()
-        if (key.isBlank()) {
-            _profileStates.update { map ->
-                map + ("" to InstagramProfileUiState(
+        val session = InstagramSessionStore.load(appContext)
+        val rawKey = rawUsername.trim().removePrefix("@").lowercase()
+        val key = canonicalProfileKey(rawUsername, session)
+        if (rawKey.isBlank()) {
+            putProfileState(
+                "",
+                InstagramProfileUiState(
                     username = "",
                     isLoading = false,
                     issue = InstagramUiIssue(InstagramIssueKind.ERROR, "Invalid Instagram username.")
-                ))
-            }
+                )
+            )
             return
         }
-        val session = InstagramSessionStore.load(appContext)
         if (!session.isLoggedIn) {
-            _profileStates.update { map ->
-                map + (key to InstagramProfileUiState(
+            putProfileState(
+                key,
+                InstagramProfileUiState(
                     username = key,
                     issue = InstagramUiIssue(InstagramIssueKind.AUTH_REQUIRED, "Sign in with Instagram Web to view @$key.")
-                ))
-            }
+                )
+            )
             return
         }
         val existing = _profileStates.value[key]
         if (!force && existing != null && (existing.isLoading || existing.user != null)) return
 
-        viewModelScope.launch {
-            _profileStates.update { map ->
-                val cur = map[key] ?: InstagramProfileUiState(username = key)
-                map + (key to cur.copy(isLoading = true, issue = InstagramUiIssue()))
-            }
+        profileLoadMoreJobs[key]?.cancel()
+        profileLoadJobs[key]?.cancel()
+        profileLoadJobs[key] = viewModelScope.launch {
+            val cur = _profileStates.value[key] ?: InstagramProfileUiState(username = key)
+            putProfileState(key, cur.copy(isLoading = true, isLoadingMore = false, issue = InstagramUiIssue()))
             when (val res = InstagramClient.fetchUserProfile(session, key)) {
                 is InstagramApiResult.Success -> {
                     val resolvedUser = res.data.user
@@ -443,42 +690,47 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                             profilePicUrl = resolvedUser.profilePicUrl
                         )
                     }
-                    _profileStates.update { map ->
-                        map + (key to InstagramProfileUiState(
+                    val prev = _profileStates.value[key]
+                    putProfileState(
+                        key,
+                        InstagramProfileUiState(
                             username = resolvedUser.username.ifBlank { key },
                             user = resolvedUser,
                             posts = res.data.posts,
                             nextMaxId = res.data.nextMaxId,
                             moreAvailable = res.data.moreAvailable,
+                            postsError = res.data.postsError,
+                            reels = if (force) emptyList() else prev?.reels.orEmpty(),
+                            reelsNextMaxId = if (force) null else prev?.reelsNextMaxId,
+                            reelsMoreAvailable = if (force) false else (prev?.reelsMoreAvailable == true),
+                            hasLoadedReelsOnce = if (force) false else (prev?.hasLoadedReelsOnce == true),
                             isLoading = false,
                             issue = InstagramUiIssue()
-                        ))
-                    }
+                        )
+                    )
                 }
                 else -> {
                     val issue = mapIssue(res)
-                    _profileStates.update { map ->
-                        val cur = map[key] ?: InstagramProfileUiState(username = key)
-                        map + (key to cur.copy(isLoading = false, issue = issue))
-                    }
+                    val curState = _profileStates.value[key] ?: InstagramProfileUiState(username = key)
+                    putProfileState(key, curState.copy(isLoading = false, issue = issue))
                 }
             }
         }
     }
 
     fun loadMoreProfilePosts(rawUsername: String) {
-        val key = rawUsername.trim().removePrefix("@").lowercase()
+        val session = InstagramSessionStore.load(appContext)
+        val key = canonicalProfileKey(rawUsername, session)
         val state = _profileStates.value[key] ?: return
         val userId = state.user?.id?.takeIf { it.isNotBlank() } ?: return
         val maxId = state.nextMaxId?.takeIf { it.isNotBlank() } ?: return
-        if (state.isLoading || state.isLoadingMore || !state.moreAvailable) return
-        val session = InstagramSessionStore.load(appContext)
-        if (!session.isLoggedIn) return
+        if (state.isLoading || state.isLoadingMore || !state.moreAvailable || !session.isLoggedIn) return
 
-        viewModelScope.launch {
+        profileLoadMoreJobs[key]?.cancel()
+        profileLoadMoreJobs[key] = viewModelScope.launch {
             _profileStates.update { map ->
                 val cur = map[key] ?: return@update map
-                map + (key to cur.copy(isLoadingMore = true, issue = InstagramUiIssue()))
+                map + (key to cur.copy(isLoadingMore = true, issue = InstagramUiIssue(), postsError = null))
             }
             when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username)) {
                 is InstagramApiResult.Success -> {
@@ -490,7 +742,8 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                             nextMaxId = returnedCursor,
                             moreAvailable = res.data.moreAvailable && returnedCursor != null,
                             isLoadingMore = false,
-                            issue = InstagramUiIssue()
+                            issue = InstagramUiIssue(),
+                            postsError = null
                         ))
                     }
                 }
@@ -499,6 +752,91 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                     _profileStates.update { map ->
                         val cur = map[key] ?: return@update map
                         map + (key to cur.copy(isLoadingMore = false, issue = issue))
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadProfileReels(rawUsername: String, force: Boolean = false) {
+        val session = InstagramSessionStore.load(appContext)
+        val key = canonicalProfileKey(rawUsername, session)
+        val state = _profileStates.value[key] ?: return
+        val user = state.user ?: return
+        if (user.id.isBlank() || (user.isPrivate && user.id != session.dsUserId && !user.isFollowedByViewer)) return
+        if (!force && (state.isReelsLoading || state.hasLoadedReelsOnce)) return
+        if (!session.isLoggedIn) return
+
+        profileReelsJobs[key]?.cancel()
+        profileReelsJobs[key] = viewModelScope.launch {
+            _profileStates.update { map ->
+                val cur = map[key] ?: return@update map
+                map + (key to cur.copy(isReelsLoading = true, reelsError = null))
+            }
+            when (val res = InstagramClient.fetchUserReels(session, user.id, null, user.username)) {
+                is InstagramApiResult.Success -> {
+                    _profileStates.update { map ->
+                        val cur = map[key] ?: return@update map
+                        map + (key to cur.copy(
+                            reels = res.data.items,
+                            reelsNextMaxId = res.data.nextMaxId,
+                            reelsMoreAvailable = res.data.moreAvailable,
+                            isReelsLoading = false,
+                            hasLoadedReelsOnce = true,
+                            reelsError = null
+                        ))
+                    }
+                }
+                else -> {
+                    val issue = mapIssue(res)
+                    _profileStates.update { map ->
+                        val cur = map[key] ?: return@update map
+                        val fallback = cur.posts.filter { it.isReel || it.isVideo }
+                        map + (key to cur.copy(
+                            reels = fallback,
+                            isReelsLoading = false,
+                            hasLoadedReelsOnce = true,
+                            reelsError = if (fallback.isEmpty()) issue.message else null
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreProfileReels(rawUsername: String) {
+        val session = InstagramSessionStore.load(appContext)
+        val key = canonicalProfileKey(rawUsername, session)
+        val state = _profileStates.value[key] ?: return
+        val user = state.user ?: return
+        val maxId = state.reelsNextMaxId?.takeIf { it.isNotBlank() } ?: return
+        if (state.isReelsLoading || state.isReelsLoadingMore || !state.reelsMoreAvailable || !session.isLoggedIn) return
+
+        profileReelsJobs[key]?.cancel()
+        profileReelsJobs[key] = viewModelScope.launch {
+            _profileStates.update { map ->
+                val cur = map[key] ?: return@update map
+                map + (key to cur.copy(isReelsLoadingMore = true, reelsError = null))
+            }
+            when (val res = InstagramClient.fetchUserReels(session, user.id, maxId, user.username)) {
+                is InstagramApiResult.Success -> {
+                    val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
+                    _profileStates.update { map ->
+                        val cur = map[key] ?: return@update map
+                        map + (key to cur.copy(
+                            reels = (cur.reels + res.data.items).distinctBy { it.id },
+                            reelsNextMaxId = returnedCursor,
+                            reelsMoreAvailable = res.data.moreAvailable && returnedCursor != null,
+                            isReelsLoadingMore = false,
+                            reelsError = null
+                        ))
+                    }
+                }
+                else -> {
+                    val issue = mapIssue(res)
+                    _profileStates.update { map ->
+                        val cur = map[key] ?: return@update map
+                        map + (key to cur.copy(isReelsLoadingMore = false, reelsError = issue.message))
                     }
                 }
             }
@@ -539,6 +877,9 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                             profile.copy(
                                 posts = profile.posts.map { p ->
                                     if (p.id == post.id) p.copy(hasSaved = nowSaved) else p
+                                },
+                                reels = profile.reels.map { p ->
+                                    if (p.id == post.id) p.copy(hasSaved = nowSaved) else p
                                 }
                             )
                         }
@@ -567,17 +908,27 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val res = InstagramClient.fetchMediaInfo(session, post.id)
             if (res is InstagramApiResult.Success) {
-                val upgraded = res.data.copy(hasSaved = post.hasSaved || res.data.hasSaved)
+                val upgraded = res.data
+                // Preserve the current in-state hasSaved flag so we never resurrect an unbookmarked post
                 _hubState.update { state ->
                     state.copy(
-                        feedPosts = state.feedPosts.map { if (it.id == post.id) upgraded else it },
-                        savedPosts = state.savedPosts.map { if (it.id == post.id) upgraded else it }
+                        feedPosts = state.feedPosts.map { existing ->
+                            if (existing.id == post.id) upgraded.copy(hasSaved = existing.hasSaved) else existing
+                        },
+                        savedPosts = state.savedPosts.map { existing ->
+                            if (existing.id == post.id) upgraded.copy(hasSaved = existing.hasSaved) else existing
+                        }
                     )
                 }
                 _profileStates.update { map ->
                     map.mapValues { (_, profile) ->
                         profile.copy(
-                            posts = profile.posts.map { if (it.id == post.id) upgraded else it }
+                            posts = profile.posts.map { existing ->
+                                if (existing.id == post.id) upgraded.copy(hasSaved = existing.hasSaved) else existing
+                            },
+                            reels = profile.reels.map { existing ->
+                                if (existing.id == post.id) upgraded.copy(hasSaved = existing.hasSaved) else existing
+                            }
                         )
                     }
                 }

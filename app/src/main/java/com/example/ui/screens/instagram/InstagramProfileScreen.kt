@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -88,22 +89,25 @@ fun InstagramProfileScreen(
     val accent = LocalAccentColor.current
     val isBetaPrivacy = LocalBetaTestPrivacy.current
 
-    val profileKey = remember(username) { username.trim().removePrefix("@").lowercase(Locale.US) }
-    val profileState = profileMap[profileKey] ?: InstagramProfileUiState(username = profileKey)
+    val rawKey = remember(username) { username.trim().removePrefix("@").lowercase(Locale.US) }
+    val profileKey = remember(rawKey, hubState.session.dsUserId, hubState.session.username) {
+        igViewModel.resolveProfileStateKey(rawKey).ifBlank { rawKey }
+    }
+    val profileState = profileMap[profileKey] ?: profileMap[rawKey] ?: InstagramProfileUiState(username = profileKey)
 
     var selectedTabIndex by rememberSaveable(profileKey) { mutableIntStateOf(0) }
     var activePostViewerId by rememberSaveable(profileKey) { mutableStateOf<String?>(null) }
     var showLoginSheet by rememberSaveable { mutableStateOf(false) }
 
-    val displayedPosts = remember(profileState.posts, selectedTabIndex) {
-        if (selectedTabIndex == 1) profileState.posts.filter { it.isReel || it.isVideo }
-        else profileState.posts
+    val displayedPosts = remember(profileState.posts, profileState.reels, selectedTabIndex) {
+        if (selectedTabIndex == 1) profileState.reels else profileState.posts
     }
     val rows = remember(displayedPosts) { displayedPosts.chunked(3) }
 
-    val activePostViewer: InstagramPost? = remember(activePostViewerId, profileState.posts) {
+    val activePostViewer: InstagramPost? = remember(activePostViewerId, profileState.posts, profileState.reels) {
         val targetId = activePostViewerId ?: return@remember null
         profileState.posts.firstOrNull { it.id == targetId }
+            ?: profileState.reels.firstOrNull { it.id == targetId }
     }
 
     SafeScreenBackHandler(
@@ -113,6 +117,12 @@ fun InstagramProfileScreen(
 
     LaunchedEffect(profileKey, hubState.session.isLoggedIn) {
         igViewModel.loadProfile(profileKey, force = false)
+    }
+
+    LaunchedEffect(profileKey, selectedTabIndex, profileState.user?.id, hubState.session.isLoggedIn) {
+        if (selectedTabIndex == 1 && profileState.user != null && hubState.session.isLoggedIn) {
+            igViewModel.loadProfileReels(profileKey, force = false)
+        }
     }
 
     val listState = rememberLazyListState()
@@ -127,24 +137,40 @@ fun InstagramProfileScreen(
     }
     LaunchedEffect(
         shouldLoadMore,
+        selectedTabIndex,
         profileState.moreAvailable,
         profileState.isLoadingMore,
         profileState.isLoading,
         profileState.posts.size,
         profileState.nextMaxId,
-        profileState.issue.kind
+        profileState.reelsMoreAvailable,
+        profileState.isReelsLoadingMore,
+        profileState.isReelsLoading,
+        profileState.reels.size,
+        profileState.reelsNextMaxId,
+        profileState.issue.kind,
+        profileState.reelsError
     ) {
-        if (shouldLoadMore &&
+        if (!shouldLoadMore) return@LaunchedEffect
+        if (selectedTabIndex == 0 &&
             profileState.moreAvailable &&
             !profileState.isLoadingMore &&
             !profileState.isLoading &&
             profileState.issue.kind == InstagramIssueKind.NONE
         ) {
             igViewModel.loadMoreProfilePosts(profileKey)
+        } else if (selectedTabIndex == 1 &&
+            profileState.reelsMoreAvailable &&
+            !profileState.isReelsLoadingMore &&
+            !profileState.isReelsLoading &&
+            profileState.reelsError.isNullOrBlank()
+        ) {
+            igViewModel.loadMoreProfileReels(profileKey)
         }
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
     val headerTitle = profileState.user?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
         ?: when {
             profileKey.isBlank() || profileKey == "me" || profileKey.all { it.isDigit() } -> "Profile"
@@ -172,13 +198,15 @@ fun InstagramProfileScreen(
                             .align(Alignment.Center)
                             .padding(horizontal = 10.dp)
                     ) {
-                        SettingsCircleIconButton(
-                            icon = appIcon(AppIconRole.BACK),
-                            contentDescription = "Back",
-                            onClick = onBack,
-                            colors = colors,
-                            modifier = Modifier.testTag("instagram_profile_back_button")
-                        )
+                        if (!isRadialNavEnabled) {
+                            SettingsCircleIconButton(
+                                icon = appIcon(AppIconRole.BACK),
+                                contentDescription = "Back",
+                                onClick = onBack,
+                                colors = colors,
+                                modifier = Modifier.testTag("instagram_profile_back_button")
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -247,7 +275,7 @@ fun InstagramProfileScreen(
                         start = SettingsTokens.PageGutter,
                         end = SettingsTokens.PageGutter,
                         top = 6.dp,
-                        bottom = 28.dp
+                        bottom = if (isRadialNavEnabled) 84.dp else 28.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize().testTag("instagram_profile_list")
@@ -266,8 +294,10 @@ fun InstagramProfileScreen(
                                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                                     ) {
                                         Box(
-                                            modifier = Modifier.clickable {
-                                                igViewModel.openStoryForUser(user)
+                                            modifier = if (user.hasActiveStory) {
+                                                Modifier.clickable { igViewModel.openStoryForUser(user) }
+                                            } else {
+                                                Modifier
                                             }
                                         ) {
                                             InstagramAvatarWithRing(
@@ -284,9 +314,21 @@ fun InstagramProfileScreen(
                                             modifier = Modifier.weight(1f),
                                             horizontalArrangement = Arrangement.SpaceEvenly
                                         ) {
-                                            ProfileStatColumn(formatCompactCount(user.postCount.toLong()), "Posts", colors)
-                                            ProfileStatColumn(formatCompactCount(user.followerCount), "Followers", colors)
-                                            ProfileStatColumn(formatCompactCount(user.followingCount), "Following", colors)
+                                            ProfileStatColumn(
+                                                if (user.countsKnown) formatCompactCount(user.postCount.toLong()) else "—",
+                                                stringResource(R.string.instagram_posts_label),
+                                                colors
+                                            )
+                                            ProfileStatColumn(
+                                                if (user.countsKnown) formatCompactCount(user.followerCount) else "—",
+                                                stringResource(R.string.instagram_followers_label),
+                                                colors
+                                            )
+                                            ProfileStatColumn(
+                                                if (user.countsKnown) formatCompactCount(user.followingCount) else "—",
+                                                stringResource(R.string.instagram_following_label),
+                                                colors
+                                            )
                                         }
                                     }
 
@@ -307,24 +349,34 @@ fun InstagramProfileScreen(
                                                 lineHeight = 18.sp
                                             )
                                         }
-                                        if (user.externalUrl.isNotBlank()) {
-                                            Text(
-                                                text = user.externalUrl.removePrefix("https://").removePrefix("http://"),
-                                                color = accent,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.clickable {
-                                                    runCatching {
-                                                        context.startActivity(
-                                                            Intent(Intent.ACTION_VIEW, Uri.parse(user.externalUrl))
-                                                        )
-                                                    }.onFailure {
-                                                        Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            )
+                                        val safeExternalUrl = remember(user.externalUrl) {
+                                            val raw = user.externalUrl.trim()
+                                            if (raw.startsWith("https://", true) || raw.startsWith("http://", true)) raw else ""
+                                        }
+                                        if (safeExternalUrl.isNotBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clickable {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse(safeExternalUrl))
+                                                            )
+                                                        }.onFailure {
+                                                            Toast.makeText(context, "Cannot open link", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Text(
+                                                    text = safeExternalUrl.removePrefix("https://").removePrefix("http://"),
+                                                    color = accent,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -348,6 +400,10 @@ fun InstagramProfileScreen(
                         }
                     }
 
+                    val cannotViewPrivate = user != null &&
+                        user.isPrivate &&
+                        user.id != hubState.session.dsUserId &&
+                        !user.isFollowedByViewer
                     if (profileState.issue.kind != InstagramIssueKind.NONE && profileState.user == null) {
                         item(key = "profile_issue") {
                             val needsAuth = profileState.issue.kind == InstagramIssueKind.AUTH_REQUIRED ||
@@ -360,7 +416,7 @@ fun InstagramProfileScreen(
                                     else -> "Profile Unavailable"
                                 },
                                 subtitle = profileState.issue.message,
-                                actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                                actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
                                 onAction = if (needsAuth) {
                                     { showLoginSheet = true }
                                 } else {
@@ -378,28 +434,60 @@ fun InstagramProfileScreen(
                                 CircularProgressIndicator(color = accent)
                             }
                         }
-                    } else if (user != null && user.isPrivate && rows.isEmpty()) {
+                    } else if (cannotViewPrivate && rows.isEmpty()) {
                         item(key = "profile_private") {
                             InstagramNoticeCard(
-                                title = "This Account is Private",
-                                subtitle = "Follow @$profileKey on Instagram to see their posts.",
+                                title = stringResource(R.string.instagram_private_account),
+                                subtitle = stringResource(R.string.instagram_private_account_hint),
                                 actionLabel = "Refresh",
                                 onAction = { igViewModel.loadProfile(profileKey, force = true) },
                                 colors = colors,
                                 useInstagramIcon = true
                             )
                         }
+                    } else if (selectedTabIndex == 1 && profileState.isReelsLoading && rows.isEmpty()) {
+                        item(key = "profile_reels_loading") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = accent)
+                            }
+                        }
+                    } else if (selectedTabIndex == 1 && !profileState.reelsError.isNullOrBlank() && rows.isEmpty()) {
+                        item(key = "profile_reels_error") {
+                            InstagramNoticeCard(
+                                title = stringResource(R.string.instagram_reels_load_failed),
+                                subtitle = profileState.reelsError.orEmpty(),
+                                actionLabel = stringResource(R.string.instagram_retry),
+                                onAction = { igViewModel.loadProfileReels(profileKey, force = true) },
+                                colors = colors
+                            )
+                        }
+                    } else if (selectedTabIndex == 0 && !profileState.postsError.isNullOrBlank() && rows.isEmpty()) {
+                        item(key = "profile_posts_error") {
+                            InstagramNoticeCard(
+                                title = stringResource(R.string.instagram_posts_load_failed),
+                                subtitle = profileState.postsError.orEmpty(),
+                                actionLabel = stringResource(R.string.instagram_retry),
+                                onAction = { igViewModel.loadProfile(profileKey, force = true) },
+                                colors = colors
+                            )
+                        }
                     } else if (user != null && rows.isEmpty()) {
                         item(key = "profile_empty") {
                             InstagramNoticeCard(
-                                title = if (selectedTabIndex == 1) "No Reels Loaded" else "No Posts Yet",
+                                title = if (selectedTabIndex == 1) stringResource(R.string.instagram_no_reels_yet) else stringResource(R.string.instagram_no_posts_yet),
                                 subtitle = if (selectedTabIndex == 1) {
-                                    "Scroll down in Posts to load more videos, or refresh."
+                                    "No reels were returned for @${user.username.ifBlank { profileKey }}."
                                 } else {
-                                    "No posts were returned for @$profileKey."
+                                    "No posts were returned for @${user.username.ifBlank { profileKey }}."
                                 },
                                 actionLabel = "Refresh",
-                                onAction = { igViewModel.loadProfile(profileKey, force = true) },
+                                onAction = {
+                                    if (selectedTabIndex == 1) igViewModel.loadProfileReels(profileKey, force = true)
+                                    else igViewModel.loadProfile(profileKey, force = true)
+                                },
                                 colors = colors,
                                 useInstagramIcon = true
                             )
@@ -427,7 +515,9 @@ fun InstagramProfileScreen(
                         }
                     }
 
-                    if (profileState.isLoadingMore) {
+                    val activeLoadingMore = if (selectedTabIndex == 1) profileState.isReelsLoadingMore else profileState.isLoadingMore
+                    val activeMoreAvailable = if (selectedTabIndex == 1) profileState.reelsMoreAvailable else profileState.moreAvailable
+                    if (activeLoadingMore) {
                         item(key = "profile_loading_more") {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
@@ -436,7 +526,7 @@ fun InstagramProfileScreen(
                                 CircularProgressIndicator(color = accent, modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
                             }
                         }
-                    } else if (user != null && profileState.issue.kind != InstagramIssueKind.NONE) {
+                    } else if (selectedTabIndex == 0 && user != null && profileState.issue.kind != InstagramIssueKind.NONE) {
                         item(key = "profile_pagination_error") {
                             val needsAuth = profileState.issue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                                 profileState.issue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
@@ -471,7 +561,7 @@ fun InstagramProfileScreen(
                                             .testTag("instagram_profile_retry_more_button")
                                     ) {
                                         Text(
-                                            text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                                            text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -479,14 +569,52 @@ fun InstagramProfileScreen(
                                 }
                             }
                         }
-                    } else if (user != null && profileState.moreAvailable) {
+                    } else if (selectedTabIndex == 1 && user != null && !profileState.reelsError.isNullOrBlank() && rows.isNotEmpty()) {
+                        item(key = "profile_reels_pagination_error") {
+                            GroupedCard(
+                                colors = colors,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = profileState.reelsError.orEmpty(),
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    androidx.compose.material3.Button(
+                                        onClick = { igViewModel.loadMoreProfileReels(profileKey) },
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = colors.buttonContainer,
+                                            contentColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.instagram_retry),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (user != null && activeMoreAvailable) {
                         item(key = "profile_load_more_footer") {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 androidx.compose.material3.Button(
-                                    onClick = { igViewModel.loadMoreProfilePosts(profileKey) },
+                                    onClick = {
+                                        if (selectedTabIndex == 1) igViewModel.loadMoreProfileReels(profileKey)
+                                        else igViewModel.loadMoreProfilePosts(profileKey)
+                                    },
                                     shape = androidx.compose.foundation.shape.CircleShape,
                                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                                         containerColor = colors.buttonContainer,
@@ -497,7 +625,7 @@ fun InstagramProfileScreen(
                                         .testTag("instagram_profile_load_more_button")
                                 ) {
                                     Text(
-                                        text = "Load more posts",
+                                        text = stringResource(R.string.instagram_load_more),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -541,6 +669,9 @@ fun InstagramProfileScreen(
                 session = hubState.session,
                 colors = colors,
                 blurCovers = appSettings.blurCovers,
+                onRetry = { igViewModel.retryActiveStory() },
+                onNextReel = { igViewModel.openNextStoryReel() },
+                onUpgradeStoryMedia = { userId, item -> igViewModel.upgradeStoryMediaIfNeeded(userId, item) },
                 onOpenProfile = { nextUsername ->
                     igViewModel.dismissStoryViewer()
                     if (!nextUsername.equals(profileKey, ignoreCase = true)) {
@@ -557,7 +688,7 @@ fun InstagramProfileScreen(
                 initialUrl = profileState.issue.challengeUrl.ifBlank { com.example.network.InstagramClient.LOGIN_URL },
                 onSessionCaptured = { captured ->
                     showLoginSheet = false
-                    igViewModel.onWebSessionCaptured(captured)
+                    igViewModel.onWebSessionCaptured(captured, refreshFeed = false)
                     igViewModel.loadProfile(profileKey, force = true)
                 },
                 onDismiss = { showLoginSheet = false }

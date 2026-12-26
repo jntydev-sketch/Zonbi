@@ -12,6 +12,7 @@ internal data class InstagramHomeBootstrapData(
     val feedPaginationDocId: String = "",
     val storiesTrayDocId: String = "",
     val storiesMediaDocId: String = "",
+    val profilePostsDocId: String = "",
     val ssrFeedPage: InstagramPagedResult<InstagramPost>? = null,
     val ssrStoryReels: List<InstagramStoryReel>? = null,
     val ssrStoryItems: List<InstagramStoryItem>? = null,
@@ -42,8 +43,8 @@ internal object InstagramWebParser {
     private fun findDocIdNearQuery(html: String, queryName: String): String {
         val idx = html.indexOf(queryName)
         if (idx < 0) return ""
-        val start = (idx - 220).coerceAtLeast(0)
-        val end = (idx + queryName.length + 420).coerceAtMost(html.length)
+        val start = (idx - 400).coerceAtLeast(0)
+        val end = (idx + queryName.length + 800).coerceAtMost(html.length)
         val window = html.substring(start, end)
         val idPattern = Regex("""(?:"queryID"|"id"|queryID|doc_id)\s*[:=]\s*["'](\d{10,24})["']""")
         return idPattern.find(window)?.groupValues?.getOrNull(1).orEmpty()
@@ -65,6 +66,9 @@ internal object InstagramWebParser {
             .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3TrayQuery") }
         val storiesMediaDocId = findDocIdNearQuery(html, "PolarisStoriesV3ReelPageGalleryQuery")
             .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3ReelPageStandaloneQuery") }
+        val profilePostsDocId = findDocIdNearQuery(html, "PolarisProfilePostsQuery")
+            .ifBlank { findDocIdNearQuery(html, "PolarisProfilePostsTabContentQuery_connection") }
+            .ifBlank { findDocIdNearQuery(html, "PolarisProfilePageContentQuery") }
 
         val feedPosts = mutableListOf<InstagramPost>()
         var feedNextCursor: String? = null
@@ -156,6 +160,7 @@ internal object InstagramWebParser {
             feedPaginationDocId = feedPageDocId,
             storiesTrayDocId = storiesTrayDocId,
             storiesMediaDocId = storiesMediaDocId,
+            profilePostsDocId = profilePostsDocId,
             ssrFeedPage = ssrFeed,
             ssrStoryReels = ssrStories,
             ssrStoryItems = storyItems.distinctBy { it.id }.takeIf { it.isNotEmpty() }
@@ -502,6 +507,12 @@ internal object InstagramWebParser {
     }
 
     fun parseUser(obj: JSONObject): InstagramUser {
+        val friendship = obj.optJSONObject("friendship_status")
+        val isFollowed = friendship?.optBoolean("following", false) == true ||
+            obj.optBoolean("followed_by_viewer", false)
+        val hasStory = obj.optLong("latest_reel_media", 0L) > 0L ||
+            obj.optBoolean("has_active_story", false) ||
+            obj.optBoolean("has_reel", false)
         return InstagramUser(
             id = obj.optString("pk").ifBlank { obj.optString("id") },
             username = obj.optString("username"),
@@ -517,11 +528,23 @@ internal object InstagramWebParser {
             postCount = obj.optInt("media_count", 0),
             followerCount = obj.optLong("follower_count", 0L),
             followingCount = obj.optLong("following_count", 0L),
-            hasActiveStory = obj.optLong("latest_reel_media", 0L) > 0L
+            hasActiveStory = hasStory,
+            isFollowedByViewer = isFollowed,
+            countsKnown = obj.has("media_count") || obj.has("follower_count") || obj.has("following_count")
         )
     }
 
     fun parseGraphUser(obj: JSONObject): InstagramUser {
+        val friendship = obj.optJSONObject("friendship_status")
+        val isFollowed = obj.optBoolean("followed_by_viewer", false) ||
+            friendship?.optBoolean("following", false) == true
+        val hasStory = obj.optLong("latest_reel_media", 0L) > 0L ||
+            obj.optBoolean("has_reel", false) ||
+            obj.optBoolean("has_active_story", false)
+        val hasCounts = obj.has("edge_owner_to_timeline_media") ||
+            obj.has("edge_followed_by") ||
+            obj.has("edge_follow") ||
+            obj.has("follower_count")
         return InstagramUser(
             id = obj.optString("id"),
             username = obj.optString("username"),
@@ -531,9 +554,15 @@ internal object InstagramWebParser {
             isPrivate = obj.optBoolean("is_private", false),
             biography = obj.optString("biography"),
             externalUrl = obj.optString("external_url"),
-            postCount = obj.optJSONObject("edge_owner_to_timeline_media")?.optInt("count", 0) ?: 0,
-            followerCount = obj.optJSONObject("edge_followed_by")?.optLong("count", 0L) ?: 0L,
-            followingCount = obj.optJSONObject("edge_follow")?.optLong("count", 0L) ?: 0L
+            postCount = obj.optJSONObject("edge_owner_to_timeline_media")?.optInt("count", 0)
+                ?: obj.optInt("media_count", 0),
+            followerCount = obj.optJSONObject("edge_followed_by")?.optLong("count", 0L)
+                ?: obj.optLong("follower_count", 0L),
+            followingCount = obj.optJSONObject("edge_follow")?.optLong("count", 0L)
+                ?: obj.optLong("following_count", 0L),
+            hasActiveStory = hasStory,
+            isFollowedByViewer = isFollowed,
+            countsKnown = hasCounts
         )
     }
 
@@ -591,7 +620,8 @@ internal object InstagramWebParser {
             mediaItems = mediaItems,
             hasLiked = obj.optBoolean("has_liked", false),
             hasSaved = hasSaved,
-            productType = obj.optString("product_type")
+            productType = obj.optString("product_type"),
+            likeCountDisabled = obj.optBoolean("like_and_view_counts_disabled", false)
         )
     }
 
@@ -653,25 +683,35 @@ internal object InstagramWebParser {
                 ?: 0L,
             commentCount = node.optJSONObject("edge_media_to_comment")?.optLong("count", 0L) ?: 0L,
             mediaItems = mediaItems,
+            hasLiked = node.optBoolean("viewer_has_liked", node.optBoolean("has_liked", false)),
             hasSaved = node.optBoolean("viewer_has_saved", false),
-            productType = node.optString("product_type")
+            productType = node.optString("product_type"),
+            likeCountDisabled = node.optBoolean("like_and_view_counts_disabled", false)
         )
     }
 
     private fun parseGraphMediaNode(node: JSONObject): InstagramMediaItem? {
         val isVideo = node.optBoolean("is_video", false)
         val imageUrl = node.optString("display_url").ifBlank { node.optString("thumbnail_src") }
-        val videoUrl = node.optString("video_url")
-        if (imageUrl.isBlank() && videoUrl.isBlank()) return null
+        val videoUrl = node.optString("video_url").ifBlank {
+            pickBestVideoVersion(node.optJSONArray("video_versions"))
+        }
+        val dashXml = node.takeIf { !it.isNull("video_dash_manifest") }
+            ?.optString("video_dash_manifest")
+            ?.trim()
+            ?.takeIf { it.contains("<MPD", ignoreCase = true) }
+            .orEmpty()
+        if (imageUrl.isBlank() && videoUrl.isBlank() && dashXml.isBlank()) return null
         val dims = node.optJSONObject("dimensions")
         val w = dims?.optInt("width", 1)?.coerceAtLeast(1) ?: 1
         val h = dims?.optInt("height", 1)?.coerceAtLeast(1) ?: 1
         return InstagramMediaItem(
             id = node.optString("id"),
             code = node.optString("shortcode"),
-            isVideo = isVideo && videoUrl.isNotBlank(),
+            isVideo = isVideo && (videoUrl.isNotBlank() || dashXml.isNotBlank()),
             imageUrl = imageUrl,
             videoUrl = videoUrl,
+            dashManifest = dashXml,
             width = w,
             height = h
         )
@@ -711,6 +751,7 @@ internal object InstagramWebParser {
             val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
             val (bestImage, _, _) = pickBestImageCandidate(candidates)
             val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
+                .ifBlank { pickBestVideoVersion(obj.optJSONArray("video_resources")) }
             val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
                 ?.optString("video_dash_manifest")
                 ?.trim()
@@ -718,8 +759,10 @@ internal object InstagramWebParser {
                 .orEmpty()
             if (bestImage.isBlank() && bestVideo.isBlank() && dashXml.isBlank()) continue
             val isVideo = (obj.optInt("media_type", 1) == 2 ||
-                (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)) &&
+                (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0) ||
+                (!obj.isNull("video_resources") && (obj.optJSONArray("video_resources")?.length() ?: 0) > 0)) &&
                 (bestVideo.isNotBlank() || dashXml.isNotBlank())
+            val rawDuration = obj.optDouble("video_duration", if (isVideo) 15.0 else 5.0)
             out.add(
                 InstagramStoryItem(
                     id = id,
@@ -729,7 +772,7 @@ internal object InstagramWebParser {
                     dashManifest = dashXml,
                     takenAtSeconds = obj.optLong("taken_at", 0L),
                     expiringAtSeconds = obj.optLong("expiring_at", 0L),
-                    videoDurationSeconds = obj.optDouble("video_duration", 5.0).toFloat().coerceIn(3f, 60f)
+                    videoDurationSeconds = rawDuration.toFloat().coerceIn(3f, 60f)
                 )
             )
         }
@@ -859,7 +902,8 @@ internal object InstagramWebParser {
                 id = userId,
                 username = targetLower,
                 fullName = fullName,
-                profilePicUrl = ogImage
+                profilePicUrl = ogImage,
+                countsKnown = false
             )
         }
 

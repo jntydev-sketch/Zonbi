@@ -47,6 +47,10 @@ object InstagramSessionStore {
     @Volatile
     private var appContextRef: WeakReference<Context>? = null
 
+    @Volatile
+    var lastStorageError: String? = null
+        private set
+
     fun load(context: Context): InstagramSession {
         val appCtx = context.applicationContext
         appContextRef = WeakReference(appCtx)
@@ -54,12 +58,21 @@ object InstagramSessionStore {
         synchronized(this) {
             if (loadedFromDisk) return _session.value
             loadedFromDisk = true
-            val decrypted = runCatching {
-                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                val encoded = prefs.getString(KEY_PAYLOAD, null)?.takeIf { it.isNotBlank() } ?: return@runCatching null
-                decryptString(encoded)
-            }.getOrNull()
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val encoded = prefs.getString(KEY_PAYLOAD, null)?.takeIf { it.isNotBlank() }
+            val decrypted = if (encoded != null) {
+                runCatching { decryptString(encoded) }
+                    .onFailure {
+                        lastStorageError = "Saved Instagram session could not be unlocked. Please sign in again."
+                    }
+                    .getOrNull()
+            } else {
+                null
+            }
             val parsed = decrypted?.let { decodeSession(it) } ?: InstagramSession()
+            if (parsed.isLoggedIn) {
+                lastStorageError = null
+            }
             _session.value = parsed
             return parsed
         }
@@ -326,11 +339,15 @@ object InstagramSessionStore {
         wwwClaimHeader: String?,
         ajaxRolloutHash: String? = null,
         fbDtsg: String? = null,
-        lsdToken: String? = null
+        lsdToken: String? = null,
+        expectedSessionId: String? = null,
+        expectedDsUserId: String? = null
     ) {
         val ctx = appContextRef?.get() ?: return
         val current = _session.value
         if (!current.isLoggedIn) return
+        if (!expectedSessionId.isNullOrBlank() && current.sessionId != expectedSessionId) return
+        if (!expectedDsUserId.isNullOrBlank() && current.dsUserId != expectedDsUserId) return
         val updated = applyMetadataToSession(
             base = current,
             setCookieHeaders = setCookieHeaders,
@@ -416,6 +433,7 @@ object InstagramSessionStore {
             clearAllInstagramWebCookies(CookieManager.getInstance())
         }
         loadedFromDisk = true
+        lastStorageError = null
         _session.value = InstagramSession()
     }
 
@@ -445,19 +463,26 @@ object InstagramSessionStore {
         return result
     }
 
-    private fun persist(context: Context, session: InstagramSession) {
+    private fun persist(context: Context, session: InstagramSession): Boolean {
         val appCtx = context.applicationContext
         appContextRef = WeakReference(appCtx)
         val encodedJson = encodeSession(session)
-        runCatching {
+        val saved = runCatching {
             val encrypted = encryptString(encodedJson)
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_PAYLOAD, encrypted)
-                .apply()
+                .commit()
+        }.getOrElse {
+            lastStorageError = "Failed to encrypt Instagram session on this device."
+            false
+        }
+        if (saved) {
+            lastStorageError = null
         }
         loadedFromDisk = true
         _session.value = session
+        return saved
     }
 
     private fun encodeSession(session: InstagramSession): String {

@@ -315,6 +315,7 @@ fun InstagramScreen(
                         onOpenProfile = onOpenProfile,
                         onOpenPost = { activePostViewerId = it.id },
                         onToggleBookmark = { igViewModel.toggleBookmark(it) },
+                        onUpgradeMedia = { igViewModel.upgradePostMediaIfNeeded(it) },
                         onReAuth = {
                             loginInitialUrl = state.feedIssue.challengeUrl.ifBlank { InstagramClient.LOGIN_URL }
                             showLoginSheet = true
@@ -354,6 +355,9 @@ fun InstagramScreen(
                 session = state.session,
                 colors = colors,
                 blurCovers = appSettings.blurCovers,
+                onRetry = { igViewModel.retryActiveStory() },
+                onNextReel = { igViewModel.openNextStoryReel() },
+                onUpgradeStoryMedia = { userId, item -> igViewModel.upgradeStoryMediaIfNeeded(userId, item) },
                 onOpenProfile = { username ->
                     igViewModel.dismissStoryViewer()
                     onOpenProfile(username)
@@ -419,11 +423,19 @@ fun InstagramSavedScreen(
     var showLoginSheet by rememberSaveable { mutableStateOf(false) }
     var loginInitialUrl by rememberSaveable { mutableStateOf(InstagramClient.LOGIN_URL) }
     var activePostViewerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastOpenedPostSnapshot by remember { mutableStateOf<InstagramPost?>(null) }
 
-    val activePostViewer: InstagramPost? = remember(activePostViewerId, state.savedPosts, state.feedPosts) {
+    val activePostViewer: InstagramPost? = remember(activePostViewerId, state.savedPosts, state.feedPosts, lastOpenedPostSnapshot) {
         val targetId = activePostViewerId ?: return@remember null
         state.savedPosts.firstOrNull { it.id == targetId }
             ?: state.feedPosts.firstOrNull { it.id == targetId }
+            ?: lastOpenedPostSnapshot?.takeIf { it.id == targetId }
+    }
+
+    LaunchedEffect(activePostViewer?.id, activePostViewer?.hasSaved, activePostViewer?.mediaItems) {
+        if (activePostViewer != null) {
+            lastOpenedPostSnapshot = activePostViewer
+        }
     }
 
     SafeScreenBackHandler(
@@ -456,6 +468,7 @@ fun InstagramSavedScreen(
                         .appHeaderBackground(colors.background)
                         .padding(top = statusTop)
                 ) {
+                    val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -465,13 +478,15 @@ fun InstagramSavedScreen(
                             .align(Alignment.Center)
                             .padding(horizontal = 10.dp)
                     ) {
-                        SettingsCircleIconButton(
-                            icon = appIcon(AppIconRole.BACK),
-                            contentDescription = "Back",
-                            onClick = onBack,
-                            colors = colors,
-                            modifier = Modifier.testTag("instagram_saved_back_button")
-                        )
+                        if (!isRadialNavEnabled) {
+                            SettingsCircleIconButton(
+                                icon = appIcon(AppIconRole.BACK),
+                                contentDescription = "Back",
+                                onClick = onBack,
+                                colors = colors,
+                                modifier = Modifier.testTag("instagram_saved_back_button")
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -549,7 +564,10 @@ fun InstagramSavedScreen(
                         blurCovers = appSettings.blurCovers,
                         onRefresh = { igViewModel.refreshSaved(force = true) },
                         onLoadMore = { igViewModel.loadMoreSaved() },
-                        onOpenPost = { activePostViewerId = it.id },
+                        onOpenPost = {
+                            lastOpenedPostSnapshot = it
+                            activePostViewerId = it.id
+                        },
                         onReAuth = {
                             loginInitialUrl = state.savedIssue.challengeUrl.ifBlank { InstagramClient.LOGIN_URL }
                             showLoginSheet = true
@@ -572,10 +590,17 @@ fun InstagramSavedScreen(
                 isTogglingBookmark = activePostViewer.id in state.togglingSaveIds,
                 onOpenProfile = { username ->
                     activePostViewerId = null
+                    lastOpenedPostSnapshot = null
                     onOpenProfile(username)
                 },
-                onToggleBookmark = { igViewModel.toggleBookmark(it) },
-                onDismiss = { activePostViewerId = null }
+                onToggleBookmark = { toggled ->
+                    lastOpenedPostSnapshot = toggled.copy(hasSaved = !toggled.hasSaved)
+                    igViewModel.toggleBookmark(toggled)
+                },
+                onDismiss = {
+                    activePostViewerId = null
+                    lastOpenedPostSnapshot = null
+                }
             )
         }
 
@@ -586,7 +611,7 @@ fun InstagramSavedScreen(
                 onSessionCaptured = { captured ->
                     showLoginSheet = false
                     loginInitialUrl = InstagramClient.LOGIN_URL
-                    igViewModel.onWebSessionCaptured(captured)
+                    igViewModel.onWebSessionCaptured(captured, refreshFeed = false)
                     igViewModel.refreshSaved(force = true)
                 },
                 onDismiss = {
@@ -613,6 +638,7 @@ private fun InstagramFeedTabContent(
     onOpenProfile: (String) -> Unit,
     onOpenPost: (InstagramPost) -> Unit,
     onToggleBookmark: (InstagramPost) -> Unit,
+    onUpgradeMedia: (InstagramPost) -> Unit,
     onReAuth: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -722,7 +748,7 @@ private fun InstagramFeedTabContent(
                         }
                     }
                 }
-            } else if (state.isStoriesLoading && !state.isFeedLoading) {
+            } else if (state.isStoriesLoading) {
                 item(key = "stories_loading") {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -743,7 +769,7 @@ private fun InstagramFeedTabContent(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Loading stories...",
+                                    text = stringResource(R.string.instagram_loading_stories),
                                     color = colors.textSecondary,
                                     fontSize = 13.sp
                                 )
@@ -874,7 +900,8 @@ private fun InstagramFeedTabContent(
                         onToggleMute = { isFeedMuted = !isFeedMuted },
                         onOpenProfile = onOpenProfile,
                         onOpenMedia = onOpenPost,
-                        onToggleBookmark = onToggleBookmark
+                        onToggleBookmark = onToggleBookmark,
+                        onUpgradeMedia = onUpgradeMedia
                     )
                 }
             }
@@ -987,8 +1014,21 @@ private fun InstagramSavedTabContent(
             total > 0 && lastVisible >= total - 2
         }
     }
-    LaunchedEffect(shouldLoadMore, state.savedMoreAvailable, state.isSavedLoadingMore) {
-        if (shouldLoadMore && state.savedMoreAvailable && !state.isSavedLoadingMore && !state.isSavedLoading) {
+    LaunchedEffect(
+        shouldLoadMore,
+        state.savedMoreAvailable,
+        state.isSavedLoadingMore,
+        state.isSavedLoading,
+        state.savedPosts.size,
+        state.savedNextMaxId,
+        state.savedIssue.kind
+    ) {
+        if (shouldLoadMore &&
+            state.savedMoreAvailable &&
+            !state.isSavedLoadingMore &&
+            !state.isSavedLoading &&
+            state.savedIssue.kind == InstagramIssueKind.NONE
+        ) {
             onLoadMore()
         }
     }
@@ -1008,13 +1048,14 @@ private fun InstagramSavedTabContent(
         },
         modifier = Modifier.fillMaxSize()
     ) {
+        val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(
                 start = SettingsTokens.PageGutter,
                 end = SettingsTokens.PageGutter,
                 top = 6.dp,
-                bottom = 28.dp
+                bottom = if (isRadialNavEnabled) 84.dp else 28.dp
             ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize().testTag("instagram_saved_list")
@@ -1031,7 +1072,7 @@ private fun InstagramSavedTabContent(
                             else -> "Could Not Load Bookmarks"
                         },
                         subtitle = state.savedIssue.message,
-                        actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                        actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
                         onAction = if (needsAuth) onReAuth else onRefresh,
                         colors = colors
                     )
@@ -1048,8 +1089,8 @@ private fun InstagramSavedTabContent(
             } else if (rows.isEmpty()) {
                 item(key = "saved_empty") {
                     InstagramNoticeCard(
-                        title = "No Bookmarks Yet",
-                        subtitle = "Posts you bookmark on Instagram will appear here automatically.",
+                        title = stringResource(R.string.instagram_saved_empty_title),
+                        subtitle = stringResource(R.string.instagram_saved_empty_hint),
                         actionLabel = "Refresh",
                         onAction = onRefresh,
                         colors = colors,
@@ -1086,6 +1127,72 @@ private fun InstagramSavedTabContent(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = colors.textPrimary, modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                    }
+                }
+            } else if (state.savedPosts.isNotEmpty() && state.savedIssue.kind != InstagramIssueKind.NONE) {
+                item(key = "saved_pagination_error") {
+                    val needsAuth = state.savedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
+                        state.savedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
+                    GroupedCard(
+                        colors = colors,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = state.savedIssue.message.ifBlank { "Could not load more posts." },
+                                color = colors.textSecondary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = if (needsAuth) onReAuth else onLoadMore,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.buttonContainer,
+                                    contentColor = colors.textPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("instagram_saved_retry_more_button")
+                            ) {
+                                Text(
+                                    text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (state.savedPosts.isNotEmpty() && state.savedMoreAvailable) {
+                item(key = "saved_load_more_footer") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Button(
+                            onClick = onLoadMore,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.buttonContainer,
+                                contentColor = colors.textPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("instagram_saved_load_more_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.instagram_load_more),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

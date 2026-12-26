@@ -63,7 +63,9 @@ data class InstagramUser(
     val postCount: Int = 0,
     val followerCount: Long = 0L,
     val followingCount: Long = 0L,
-    val hasActiveStory: Boolean = false
+    val hasActiveStory: Boolean = false,
+    val isFollowedByViewer: Boolean = false,
+    val countsKnown: Boolean = true
 )
 
 data class InstagramMediaItem(
@@ -78,7 +80,7 @@ data class InstagramMediaItem(
 ) {
     val aspectRatio: Float
         get() = if (width > 0 && height > 0) {
-            (width.toFloat() / height.toFloat()).coerceIn(0.50f, 2.0f)
+            (width.toFloat() / height.toFloat()).coerceIn(0.42f, 2.2f)
         } else {
             1f
         }
@@ -95,7 +97,8 @@ data class InstagramPost(
     val mediaItems: List<InstagramMediaItem> = emptyList(),
     val hasLiked: Boolean = false,
     val hasSaved: Boolean = false,
-    val productType: String = ""
+    val productType: String = "",
+    val likeCountDisabled: Boolean = false
 ) {
     val isCarousel: Boolean
         get() = mediaItems.size > 1
@@ -105,7 +108,10 @@ data class InstagramPost(
 
     val isReel: Boolean
         get() = productType.equals("clips", ignoreCase = true) ||
-            (mediaItems.any { it.isVideo } && mediaItems.firstOrNull()?.let { it.height > it.width } == true)
+            (productType.isBlank() &&
+                mediaItems.size == 1 &&
+                mediaItems.first().isVideo &&
+                mediaItems.first().let { it.height > it.width })
 
     val coverUrl: String
         get() = mediaItems.firstOrNull()?.imageUrl.orEmpty()
@@ -136,7 +142,8 @@ data class InstagramProfilePayload(
     val user: InstagramUser,
     val posts: List<InstagramPost>,
     val nextMaxId: String? = null,
-    val moreAvailable: Boolean = false
+    val moreAvailable: Boolean = false,
+    val postsError: String? = null
 )
 
 data class InstagramPagedResult<T>(

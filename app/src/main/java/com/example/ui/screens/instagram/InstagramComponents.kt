@@ -31,7 +31,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,15 +210,25 @@ internal fun InstagramPostCard(
     onOpenProfile: (String) -> Unit,
     onOpenMedia: (InstagramPost) -> Unit,
     onToggleBookmark: (InstagramPost) -> Unit,
+    onUpgradeMedia: (InstagramPost) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isBetaPrivacy = LocalBetaTestPrivacy.current
     val shouldBlur = blurCovers || isBetaPrivacy
     val ctx = LocalContext.current
     val pagerState = rememberPagerState(pageCount = { post.mediaItems.size.coerceAtLeast(1) })
-    val activeAspect = post.mediaItems.getOrNull(pagerState.currentPage)?.aspectRatio
+    val targetAspect = post.mediaItems.getOrNull(pagerState.currentPage)?.aspectRatio
         ?: post.mediaItems.firstOrNull()?.aspectRatio
         ?: 1f
+    val activeAspect by animateFloatAsState(targetValue = targetAspect, label = "post_aspect")
+    var captionExpanded by remember(post.id) { mutableStateOf(false) }
+    var captionOverflowed by remember(post.id) { mutableStateOf(false) }
+
+    LaunchedEffect(post.id, isInlineVideoActive) {
+        if (isInlineVideoActive && post.mediaItems.any { it.isVideo && it.dashManifest.isBlank() }) {
+            onUpgradeMedia(post)
+        }
+    }
 
     Column(
         modifier = modifier
@@ -266,7 +280,9 @@ internal fun InstagramPostCard(
                         )
                     }
                 }
-                val timeLabel = formatInstagramRelativeTime(post.takenAtSeconds)
+                val timeLabel = remember(post.takenAtSeconds) {
+                    formatInstagramRelativeTime(post.takenAtSeconds)
+                }
                 if (timeLabel.isNotEmpty()) {
                     Text(
                         text = timeLabel,
@@ -296,7 +312,8 @@ internal fun InstagramPostCard(
                     (item.videoUrl.isNotBlank() || item.dashManifest.isNotBlank())
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (item.imageUrl.isNotBlank()) {
+                    var imageFailed by remember(item.imageUrl) { mutableStateOf(false) }
+                    if (item.imageUrl.isNotBlank() && !imageFailed) {
                         AsyncImage(
                             model = remember(item.imageUrl) {
                                 ImageRequest.Builder(ctx)
@@ -304,12 +321,27 @@ internal fun InstagramPostCard(
                                     .crossfade(180)
                                     .build()
                             },
+                            onError = { imageFailed = true },
                             contentDescription = post.caption.take(80).ifBlank { post.owner.username },
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .privacyImageBlur(enabled = shouldBlur)
                         )
+                    } else if (!showVideo) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(colors.buttonContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = appIcon(AppIconRole.GALLERY),
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
                     }
                     if (showVideo) {
                         InstagramExoVideoSurface(
@@ -359,7 +391,9 @@ internal fun InstagramPostCard(
                                     imageVector = appIcon(
                                         if (isMuted) AppIconRole.VOLUME_MUTE else AppIconRole.VOLUME_UP
                                     ),
-                                    contentDescription = stringResource(R.string.instagram_mute_cd),
+                                    contentDescription = stringResource(
+                                        if (isMuted) R.string.instagram_unmute_cd else R.string.instagram_mute_audio_cd
+                                    ),
                                     tint = Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -415,10 +449,14 @@ internal fun InstagramPostCard(
                         modifier = Modifier.size(21.dp)
                     )
                     Text(
-                        text = formatCompactCount(post.likeCount),
-                        color = colors.textPrimary,
+                        text = if (post.likeCountDisabled) {
+                            stringResource(R.string.instagram_likes_hidden)
+                        } else {
+                            formatCompactCount(post.likeCount)
+                        },
+                        color = if (post.likeCountDisabled) colors.textSecondary else colors.textPrimary,
                         fontSize = 13.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = if (post.likeCountDisabled) FontWeight.Normal else FontWeight.SemiBold
                     )
                 }
                 Row(
@@ -463,15 +501,39 @@ internal fun InstagramPostCard(
         }
 
         if (post.caption.isNotBlank()) {
-            Text(
-                text = post.caption,
-                color = colors.textPrimary,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = captionOverflowed || captionExpanded) {
+                        captionExpanded = !captionExpanded
+                    }
+                    .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+            ) {
+                Text(
+                    text = post.caption,
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = if (captionExpanded) Int.MAX_VALUE else 4,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { layout ->
+                        if (!captionExpanded && layout.hasVisualOverflow) {
+                            captionOverflowed = true
+                        }
+                    }
+                )
+                if (captionOverflowed) {
+                    Text(
+                        text = stringResource(
+                            if (captionExpanded) R.string.instagram_caption_less else R.string.instagram_caption_more
+                        ),
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
         } else {
             Spacer(modifier = Modifier.height(4.dp))
         }
@@ -498,7 +560,8 @@ internal fun InstagramGridTile(
             .clickable(onClick = onClick)
             .testTag("instagram_grid_tile_${post.id}")
     ) {
-        if (post.coverUrl.isNotBlank()) {
+        var tileFailed by remember(post.coverUrl) { mutableStateOf(false) }
+        if (post.coverUrl.isNotBlank() && !tileFailed) {
             AsyncImage(
                 model = remember(post.coverUrl) {
                     ImageRequest.Builder(ctx)
@@ -506,27 +569,48 @@ internal fun InstagramGridTile(
                         .crossfade(160)
                         .build()
                 },
+                onError = { tileFailed = true },
                 contentDescription = post.caption.take(60).ifBlank { post.owner.username },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .privacyImageBlur(enabled = blurCovers || isBetaPrivacy)
             )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = appIcon(AppIconRole.GALLERY),
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
         if (post.isCarousel || post.isVideo || post.isReel) {
+            val badgeRole = when {
+                post.isCarousel -> AppIconRole.CAROUSEL
+                post.isReel -> AppIconRole.VIDEO_LIBRARY
+                else -> AppIconRole.PLAY
+            }
+            val badgeCd = when {
+                post.isCarousel -> R.string.instagram_carousel_tile_cd
+                post.isReel -> R.string.instagram_reel_tile_cd
+                else -> R.string.instagram_video_tile_cd
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(6.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.58f))
+                    .background(Color.Black.copy(alpha = 0.62f))
                     .padding(4.dp)
             ) {
                 Icon(
-                    imageVector = appIcon(
-                        if (post.isCarousel) AppIconRole.CAROUSEL else AppIconRole.PLAY
-                    ),
-                    contentDescription = if (post.isCarousel) "Carousel post" else "Video post",
+                    imageVector = appIcon(badgeRole),
+                    contentDescription = stringResource(badgeCd),
                     tint = Color.White,
                     modifier = Modifier.size(13.dp)
                 )
@@ -636,11 +720,18 @@ internal fun InstagramProfileLookupSheet(
     onDismiss: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    val cleanUsername = remember(input) { InstagramClient.extractUsernameFromUrlOrHandle(input) }
+    val (cleanUsername, validationStatus) = remember(input) {
+        InstagramClient.validateProfileInput(input)
+    }
+    val errorText = when (validationStatus) {
+        InstagramClient.ProfileInputValidation.MEDIA_URL -> stringResource(R.string.instagram_lookup_invalid_media)
+        InstagramClient.ProfileInputValidation.INVALID_CHARS -> stringResource(R.string.instagram_lookup_invalid_chars)
+        else -> null
+    }
 
     SettingsModalBottomSheet(
-        title = "Open Instagram Profile",
-        subtitle = "Enter a @username or paste an Instagram profile URL",
+        title = stringResource(R.string.instagram_lookup_title),
+        subtitle = stringResource(R.string.instagram_lookup_hint),
         onDismissRequest = onDismiss,
         colors = colors
     ) {
@@ -648,7 +739,11 @@ internal fun InstagramProfileLookupSheet(
             value = input,
             onValueChange = { input = it },
             singleLine = true,
-            placeholder = { Text("@username or instagram.com/...", color = colors.textSecondary) },
+            isError = errorText != null,
+            supportingText = errorText?.let { msg ->
+                { Text(text = msg, color = colors.danger, fontSize = 11.5.sp) }
+            },
+            placeholder = { Text(stringResource(R.string.instagram_lookup_placeholder), color = colors.textSecondary) },
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = colors.textPrimary,
                 unfocusedTextColor = colors.textPrimary,
@@ -689,7 +784,7 @@ internal fun InstagramProfileLookupSheet(
                 .testTag("instagram_profile_lookup_go_button")
         ) {
             Text(
-                text = if (cleanUsername.isNotBlank()) "Open @$cleanUsername" else "Enter Username",
+                text = if (cleanUsername.isNotBlank()) "Open @$cleanUsername" else stringResource(R.string.instagram_lookup_open),
                 fontWeight = FontWeight.Bold
             )
         }
@@ -707,22 +802,79 @@ internal fun InstagramAccountSheet(
     onSignOut: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isBetaPrivacy = LocalBetaTestPrivacy.current
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    val savedAgeLabel = remember(session.savedAtMs) {
+        if (session.savedAtMs > 0L) formatInstagramRelativeTime(session.savedAtMs / 1000L) else ""
+    }
+
     SettingsModalBottomSheet(
-        title = "Instagram Session",
+        title = stringResource(R.string.instagram_account_title),
         subtitle = if (session.isLoggedIn) {
-            if (session.username.isNotBlank()) "Signed in as @${session.username}" else "Session cookies active (encrypted locally)"
+            if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_session_active)
         } else {
             "Not signed in"
         },
         onDismissRequest = onDismiss,
         colors = colors
     ) {
+        if (session.isLoggedIn) {
+            GroupedCard(
+                colors = colors,
+                contentPadding = PaddingValues(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    InstagramAvatarWithRing(
+                        imageUrl = session.profilePicUrl,
+                        fallbackText = session.username.ifBlank { session.dsUserId },
+                        size = 48.dp,
+                        hasActiveStory = false,
+                        hasUnseenStory = false,
+                        colors = colors,
+                        blurImages = isBetaPrivacy
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = session.fullName.ifBlank {
+                                if (session.username.isNotBlank()) "@${session.username}" else stringResource(R.string.instagram_session_active)
+                            },
+                            color = colors.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                if (session.username.isNotBlank()) append("@${session.username}")
+                                if (savedAgeLabel.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(stringResource(R.string.instagram_session_saved_fmt, savedAgeLabel))
+                                } else if (isEmpty()) {
+                                    append(stringResource(R.string.instagram_session_active))
+                                }
+                            },
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         SettingsSectionHeader(text = "Account")
         GroupedCard(colors = colors) {
             if (session.isLoggedIn) {
                 val ownTarget = session.username.ifBlank { session.dsUserId.ifBlank { "me" } }
                 SettingsBottomSheetOptionRow(
-                    title = "Open My Profile",
+                    title = stringResource(R.string.instagram_view_my_profile),
                     subtitle = if (session.username.isNotBlank()) "@${session.username}" else "View your Instagram profile",
                     iconRole = AppIconRole.ACTOR,
                     onClick = {
@@ -734,7 +886,7 @@ internal fun InstagramAccountSheet(
                 SettingsDivider(colors = colors)
             }
             SettingsBottomSheetOptionRow(
-                title = if (session.isLoggedIn) "Re-authenticate via Web" else stringResource(R.string.instagram_sign_in_web),
+                title = if (session.isLoggedIn) stringResource(R.string.instagram_refresh_session) else stringResource(R.string.instagram_sign_in_web),
                 subtitle = "Opens instagram.com in WebView to capture session cookies securely",
                 iconRole = AppIconRole.LANGUAGE_WEB,
                 onClick = {
@@ -750,23 +902,52 @@ internal fun InstagramAccountSheet(
                     subtitle = "Removes encrypted cookies from this device only",
                     iconRole = AppIconRole.DELETE,
                     danger = true,
-                    onClick = {
-                        onDismiss()
-                        onSignOut()
-                    },
+                    onClick = { showSignOutConfirm = true },
                     colors = colors
                 )
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = "Cookies are encrypted locally with Android Keystore and never synced to the cloud. Using a secondary account is recommended to avoid checkpoint or rate-limit interruptions.",
+            text = stringResource(R.string.instagram_account_local_note),
             color = colors.textSecondary,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            containerColor = colors.sheetBackground,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textSecondary,
+            title = { Text(stringResource(R.string.instagram_sign_out_confirm_title), fontWeight = FontWeight.Bold) },
+            text = { Text(stringResource(R.string.instagram_sign_out_confirm_body)) },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text(stringResource(R.string.instagram_cancel), color = colors.textSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onDismiss()
+                        onSignOut()
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.danger,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(stringResource(R.string.instagram_sign_out), fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }
 
