@@ -267,12 +267,14 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val feedRes = feedDeferred.await()
                 if (gen == feedGeneration) {
+                    val bridgedStories = InstagramClient.getCachedBridgeStories(latestSession.dsUserId)
                     when (feedRes) {
                         is InstagramApiResult.Success -> {
                             val incoming = feedRes.data.items
                             var keptExisting = false
                             _hubState.update { current ->
-                                if (incoming.isEmpty() && current.feedPosts.isNotEmpty()) {
+                                val adoptStories = bridgedStories != null && current.storyReels.isEmpty()
+                                val base = if (incoming.isEmpty() && current.feedPosts.isNotEmpty()) {
                                     keptExisting = true
                                     current.copy(
                                         isFeedLoading = false,
@@ -289,6 +291,13 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                                         feedIssue = InstagramUiIssue()
                                     )
                                 }
+                                if (adoptStories && bridgedStories != null) {
+                                    base.copy(
+                                        storyReels = bridgedStories,
+                                        isStoriesLoading = false,
+                                        storiesError = null
+                                    )
+                                } else base
                             }
                             if (keptExisting) {
                                 Toast.makeText(
@@ -349,9 +358,10 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         val maxId = state.feedNextMaxId?.takeIf { it.isNotBlank() } ?: return
         val gen = feedGeneration
         feedLoadMoreJob?.cancel()
+        val existingIds = state.feedPosts.mapTo(HashSet()) { it.id }
         feedLoadMoreJob = viewModelScope.launch {
             _hubState.update { it.copy(isFeedLoadingMore = true, feedIssue = InstagramUiIssue()) }
-            when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId)) {
+            when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId, existingIds = existingIds)) {
                 is InstagramApiResult.Success -> {
                     if (gen != feedGeneration) return@launch
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
@@ -727,12 +737,13 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         if (state.isLoading || state.isLoadingMore || !state.moreAvailable || !session.isLoggedIn) return
 
         profileLoadMoreJobs[key]?.cancel()
+        val existingIds = state.posts.mapTo(HashSet()) { it.id }
         profileLoadMoreJobs[key] = viewModelScope.launch {
             _profileStates.update { map ->
                 val cur = map[key] ?: return@update map
                 map + (key to cur.copy(isLoadingMore = true, issue = InstagramUiIssue(), postsError = null))
             }
-            when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username, fallbackOwner = state.user)) {
+            when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username, fallbackOwner = state.user, existingIds = existingIds)) {
                 is InstagramApiResult.Success -> {
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _profileStates.update { map ->
@@ -773,7 +784,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 val cur = map[key] ?: return@update map
                 map + (key to cur.copy(isReelsLoading = true, reelsError = null))
             }
-            when (val res = InstagramClient.fetchUserReels(session, user.id, null, user.username)) {
+            when (val res = InstagramClient.fetchUserReels(session, user.id, null, user.username, fallbackOwner = user)) {
                 is InstagramApiResult.Success -> {
                     _profileStates.update { map ->
                         val cur = map[key] ?: return@update map
@@ -818,7 +829,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 val cur = map[key] ?: return@update map
                 map + (key to cur.copy(isReelsLoadingMore = true, reelsError = null))
             }
-            when (val res = InstagramClient.fetchUserReels(session, user.id, maxId, user.username)) {
+            when (val res = InstagramClient.fetchUserReels(session, user.id, maxId, user.username, fallbackOwner = user)) {
                 is InstagramApiResult.Success -> {
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _profileStates.update { map ->

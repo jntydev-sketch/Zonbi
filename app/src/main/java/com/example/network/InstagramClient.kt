@@ -50,6 +50,13 @@ object InstagramClient {
     private var cachedDocIdsAtMs: Long = 0L
     @Volatile
     private var cachedDocIdsUserId: String = ""
+    @Volatile
+    private var cachedBridgeStories: List<InstagramStoryReel>? = null
+    @Volatile
+    private var cachedBridgeStoriesUserId: String = ""
+    @Volatile
+    private var cachedBridgeStoriesAtMs: Long = 0L
+    private val bridgePageSeq = java.util.concurrent.atomic.AtomicLong(1L)
 
     private val emptyFormBody = "".toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
@@ -59,6 +66,57 @@ object InstagramClient {
         cachedDocIds = InstagramDiscoveredDocIds()
         cachedDocIdsAtMs = 0L
         cachedDocIdsUserId = ""
+        cachedBridgeStories = null
+        cachedBridgeStoriesUserId = ""
+        cachedBridgeStoriesAtMs = 0L
+        InstagramWebBridge.destroy()
+    }
+
+    internal fun getCachedBridgeStories(dsUserId: String): List<InstagramStoryReel>? {
+        if (dsUserId.isBlank() || cachedBridgeStoriesUserId != dsUserId) return null
+        if (System.currentTimeMillis() - cachedBridgeStoriesAtMs > BRIDGE_STORIES_CACHE_TTL_MS) return null
+        return cachedBridgeStories?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun storeBridgeStories(dsUserId: String, reels: List<InstagramStoryReel>) {
+        if (dsUserId.isBlank() || reels.isEmpty()) return
+        cachedBridgeStoriesUserId = dsUserId
+        cachedBridgeStories = sortStoryReels(reels)
+        cachedBridgeStoriesAtMs = System.currentTimeMillis()
+    }
+
+    private fun tagBridgeCursor(rawCursor: String?, moreAvailable: Boolean): Pair<String?, Boolean> {
+        if (!moreAvailable) return null to false
+        val clean = rawCursor?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+        val cursor = if (clean != null) {
+            if (clean.startsWith(WB_CURSOR_PREFIX)) clean else "$WB_CURSOR_PREFIX$clean"
+        } else {
+            "${WB_CURSOR_PREFIX}scroll_${bridgePageSeq.getAndIncrement()}"
+        }
+        return cursor to true
+    }
+
+    private fun parseBridgeJsonResult(res: InstagramWebBridge.SameOriginFetchResult): InstagramApiResult<JSONObject> {
+        if (res.status <= 0) {
+            return InstagramApiResult.Error(res.error.ifBlank { "Instagram Web request failed." })
+        }
+        return parseHttpResponse(res.status, res.body, res.url)
+    }
+
+    private suspend fun bridgeGetJson(url: String, session: InstagramSession): InstagramApiResult<JSONObject>? {
+        val ctx = InstagramSessionStore.getAppContext() ?: return null
+        val res = InstagramWebBridge.sameOriginFetch(ctx, session, url, method = "GET")
+        return parseBridgeJsonResult(res)
+    }
+
+    private suspend fun bridgePostJson(
+        url: String,
+        session: InstagramSession,
+        formBody: String? = null
+    ): InstagramApiResult<JSONObject>? {
+        val ctx = InstagramSessionStore.getAppContext() ?: return null
+        val res = InstagramWebBridge.sameOriginFetch(ctx, session, url, method = "POST", formBody = formBody)
+        return parseBridgeJsonResult(res)
     }
 
     private fun getCachedDocIds(dsUserId: String): InstagramDiscoveredDocIds {
@@ -261,92 +319,229 @@ object InstagramClient {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
         val infoUrl = "$BASE_URL/api/v1/users/${URLEncoder.encode(activeSession.dsUserId, "UTF-8")}/info/"
-        return when (val infoRes = executeJsonGet(infoUrl, activeSession)) {
+        val fallbackUrl = "$BASE_URL/api/v1/accounts/current_user/?edit=true"
+        val infoRes = executeJsonGet(infoUrl, activeSession)
+        when (infoRes) {
             is InstagramApiResult.Success -> {
                 val userObj = infoRes.data.optJSONObject("user")
-                    ?: return InstagramApiResult.Error("Could not read account profile.")
-                InstagramApiResult.Success(InstagramWebParser.parseUser(userObj))
+                if (userObj != null) return InstagramApiResult.Success(InstagramWebParser.parseUser(userObj))
             }
-            is InstagramApiResult.AuthRequired -> infoRes
-            is InstagramApiResult.ChallengeRequired -> infoRes
-            is InstagramApiResult.RateLimited -> infoRes
-            is InstagramApiResult.Error -> {
-                val fallbackUrl = "$BASE_URL/api/v1/accounts/current_user/?edit=true"
-                when (val fb = executeJsonGet(fallbackUrl, activeSession)) {
-                    is InstagramApiResult.Success -> {
-                        val userObj = fb.data.optJSONObject("user")
-                            ?: return InstagramApiResult.Error(infoRes.message)
-                        InstagramApiResult.Success(InstagramWebParser.parseUser(userObj))
-                    }
-                    is InstagramApiResult.AuthRequired -> fb
-                    is InstagramApiResult.ChallengeRequired -> fb
-                    is InstagramApiResult.RateLimited -> fb
-                    is InstagramApiResult.Error -> infoRes
-                }
+            is InstagramApiResult.AuthRequired -> return infoRes
+            is InstagramApiResult.ChallengeRequired -> return infoRes
+            is InstagramApiResult.RateLimited -> return infoRes
+            is InstagramApiResult.Error -> Unit
+        }
+        val fb = executeJsonGet(fallbackUrl, activeSession)
+        when (fb) {
+            is InstagramApiResult.Success -> {
+                val userObj = fb.data.optJSONObject("user")
+                if (userObj != null) return InstagramApiResult.Success(InstagramWebParser.parseUser(userObj))
+            }
+            is InstagramApiResult.AuthRequired -> return fb
+            is InstagramApiResult.ChallengeRequired -> return fb
+            is InstagramApiResult.RateLimited -> return fb
+            is InstagramApiResult.Error -> Unit
+        }
+        // Fallback via authenticated WebView Same-Origin fetch
+        for (bridgeUrl in listOf(infoUrl, fallbackUrl)) {
+            val br = bridgeGetJson(bridgeUrl, activeSession) ?: break
+            if (br is InstagramApiResult.Success) {
+                val userObj = br.data.optJSONObject("user")
+                if (userObj != null) return InstagramApiResult.Success(InstagramWebParser.parseUser(userObj))
+            }
+            if (br is InstagramApiResult.AuthRequired || br is InstagramApiResult.ChallengeRequired) {
+                return br
             }
         }
+        return (infoRes as? InstagramApiResult.Error)
+            ?: (fb as? InstagramApiResult.Error)
+            ?: InstagramApiResult.Error("Could not read account profile.")
     }
 
     private const val GQL_CURSOR_PREFIX = "gql:"
+    private const val WB_CURSOR_PREFIX = "wb:"
+    private const val BRIDGE_STORIES_CACHE_TTL_MS = 20_000L
     private const val INITIAL_FEED_TARGET_POSTS = 10
     private const val MAX_INITIAL_AUTO_PAGES = 3
     private const val MAX_EMPTY_SKIP_PAGES = 2
 
     suspend fun fetchTimelineFeed(
         session: InstagramSession,
-        maxId: String? = null
+        maxId: String? = null,
+        existingIds: Set<String> = emptySet()
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
+        val appCtx = InstagramSessionStore.getAppContext()
 
-        val firstPageRes = fetchSingleTimelinePage(activeSession, maxId)
-        if (firstPageRes !is InstagramApiResult.Success) {
-            return firstPageRes
+        // Route WebView-bridge cursors directly to the warm WebView scroll/template paginator
+        if (maxId?.startsWith(WB_CURSOR_PREFIX) == true) {
+            if (appCtx == null) {
+                return InstagramApiResult.Error("Could not load more feed posts from Instagram.")
+            }
+            val rawHint = maxId.removePrefix(WB_CURSOR_PREFIX).takeIf { it.isNotBlank() && it != "null" }
+            val bridgeRes = InstagramWebBridge.loadMoreHomeFeed(
+                context = appCtx,
+                session = activeSession,
+                existingIds = existingIds,
+                cursorHint = rawHint
+            )
+            if (bridgeRes.authRequired) {
+                return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+            }
+            if (bridgeRes.challengeUrl.isNotBlank()) {
+                return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+            }
+            if (bridgeRes.stories.isNotEmpty()) {
+                storeBridgeStories(activeSession.dsUserId, bridgeRes.stories)
+            }
+            val (nextTag, more) = tagBridgeCursor(bridgeRes.nextMaxId, bridgeRes.moreAvailable)
+            return InstagramApiResult.Success(
+                InstagramPagedResult(
+                    items = bridgeRes.posts,
+                    nextMaxId = nextTag,
+                    moreAvailable = more
+                )
+            )
         }
 
+        val firstPageRes = fetchSingleTimelinePage(activeSession, maxId)
         val collected = LinkedHashMap<String, InstagramPost>()
-        firstPageRes.data.items.forEach { collected[it.id] = it }
-        var nextCursor = firstPageRes.data.nextMaxId
-        var hasMore = firstPageRes.data.moreAvailable && !nextCursor.isNullOrBlank()
-        val seenCursors = mutableSetOf<String>()
-        if (!maxId.isNullOrBlank()) seenCursors.add(maxId)
+        var nextCursor: String? = null
+        var hasMore = false
+        var hardFailure: InstagramApiResult<InstagramPagedResult<InstagramPost>>? = null
 
-        // Instagram Web cold-start headloads often return only ~3 organic posts.
-        // Auto-chain a few follow-up pages on initial load (or skip empty ad-only pages on pagination)
-        // so the user lands on a full, scrollable feed without stalling.
-        val maxExtraPages = if (maxId.isNullOrBlank()) MAX_INITIAL_AUTO_PAGES else MAX_EMPTY_SKIP_PAGES
-        var extraFetched = 0
-        while (hasMore && !nextCursor.isNullOrBlank() && extraFetched < maxExtraPages) {
-            val needMore = if (maxId.isNullOrBlank()) {
-                collected.size < INITIAL_FEED_TARGET_POSTS
-            } else {
-                collected.isEmpty()
-            }
-            if (!needMore) break
-            if (!seenCursors.add(nextCursor)) {
-                hasMore = false
-                nextCursor = null
-                break
-            }
-            extraFetched += 1
-            val latestSession = InstagramSessionStore.session.value
-                .takeIf { it.isLoggedIn && it.sessionId == activeSession.sessionId } ?: activeSession
-            val nextRes = fetchSingleTimelinePage(latestSession, nextCursor)
-            if (nextRes is InstagramApiResult.Success) {
-                nextRes.data.items.forEach { collected[it.id] = it }
-                val candidateCursor = nextRes.data.nextMaxId
-                if (candidateCursor.isNullOrBlank() || candidateCursor == nextCursor || candidateCursor in seenCursors) {
-                    nextCursor = null
-                    hasMore = false
+        if (firstPageRes is InstagramApiResult.Success) {
+            firstPageRes.data.items.forEach { collected[it.id] = it }
+            nextCursor = firstPageRes.data.nextMaxId
+            hasMore = firstPageRes.data.moreAvailable && !nextCursor.isNullOrBlank()
+            val seenCursors = mutableSetOf<String>()
+            if (!maxId.isNullOrBlank()) seenCursors.add(maxId)
+
+            val maxExtraPages = if (maxId.isNullOrBlank()) MAX_INITIAL_AUTO_PAGES else MAX_EMPTY_SKIP_PAGES
+            var extraFetched = 0
+            while (hasMore && !nextCursor.isNullOrBlank() && extraFetched < maxExtraPages) {
+                val needMore = if (maxId.isNullOrBlank()) {
+                    collected.size < INITIAL_FEED_TARGET_POSTS
                 } else {
-                    nextCursor = candidateCursor
-                    hasMore = nextRes.data.moreAvailable
+                    collected.isEmpty()
+                }
+                if (!needMore) break
+                if (!seenCursors.add(nextCursor)) {
+                    hasMore = false
+                    nextCursor = null
+                    break
+                }
+                extraFetched += 1
+                val latestSession = InstagramSessionStore.session.value
+                    .takeIf { it.isLoggedIn && it.sessionId == activeSession.sessionId } ?: activeSession
+                val nextRes = fetchSingleTimelinePage(latestSession, nextCursor)
+                if (nextRes is InstagramApiResult.Success) {
+                    nextRes.data.items.forEach { collected[it.id] = it }
+                    val candidateCursor = nextRes.data.nextMaxId
+                    if (candidateCursor.isNullOrBlank() || candidateCursor == nextCursor || candidateCursor in seenCursors) {
+                        nextCursor = null
+                        hasMore = false
+                    } else {
+                        nextCursor = candidateCursor
+                        hasMore = nextRes.data.moreAvailable
+                    }
+                } else {
+                    break
+                }
+            }
+        } else if (firstPageRes is InstagramApiResult.AuthRequired ||
+            firstPageRes is InstagramApiResult.ChallengeRequired ||
+            firstPageRes is InstagramApiResult.RateLimited
+        ) {
+            return firstPageRes
+        } else {
+            hardFailure = firstPageRes
+        }
+
+        // Definitive WebView bridge fallback:
+        // - On initial load: if OkHttp failed OR only returned 0..3 SSR posts
+        // - On pagination: if OkHttp/GraphQL failed OR returned 0 items
+        val shouldUseBridge = appCtx != null && if (maxId.isNullOrBlank()) {
+            hardFailure != null || collected.size < 4
+        } else {
+            hardFailure != null || collected.isEmpty()
+        }
+
+        if (shouldUseBridge && appCtx != null) {
+            if (maxId.isNullOrBlank()) {
+                val bridgeRes = InstagramWebBridge.fetchHomeFeedAndStories(
+                    context = appCtx,
+                    session = activeSession,
+                    targetPosts = INITIAL_FEED_TARGET_POSTS
+                )
+                if (bridgeRes.authRequired) {
+                    return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+                }
+                if (bridgeRes.challengeUrl.isNotBlank()) {
+                    return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+                }
+                if (bridgeRes.stories.isNotEmpty()) {
+                    storeBridgeStories(activeSession.dsUserId, bridgeRes.stories)
+                }
+                bridgeRes.currentUser?.let { cu ->
+                    if (cu.username.isNotBlank()) {
+                        InstagramSessionStore.updateAccountIdentity(
+                            context = appCtx,
+                            username = cu.username,
+                            fullName = cu.fullName,
+                            profilePicUrl = cu.profilePicUrl
+                        )
+                    }
+                }
+                if (bridgeRes.posts.isNotEmpty()) {
+                    val merged = LinkedHashMap<String, InstagramPost>()
+                    collected.values.forEach { merged[it.id] = it }
+                    bridgeRes.posts.forEach { merged[it.id] = it }
+                    val (nextTag, more) = tagBridgeCursor(
+                        bridgeRes.nextMaxId,
+                        bridgeRes.moreAvailable || merged.isNotEmpty()
+                    )
+                    return InstagramApiResult.Success(
+                        InstagramPagedResult(
+                            items = merged.values.toList(),
+                            nextMaxId = nextTag,
+                            moreAvailable = more
+                        )
+                    )
                 }
             } else {
-                // Keep whatever posts were already loaded; surface retry on the next user scroll if empty
-                if (collected.isEmpty()) return nextRes
-                break
+                val rawHint = maxId.removePrefix(GQL_CURSOR_PREFIX).takeIf { it.isNotBlank() && it != "null" }
+                val bridgeRes = InstagramWebBridge.loadMoreHomeFeed(
+                    context = appCtx,
+                    session = activeSession,
+                    existingIds = existingIds,
+                    cursorHint = rawHint
+                )
+                if (bridgeRes.authRequired) {
+                    return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+                }
+                if (bridgeRes.challengeUrl.isNotBlank()) {
+                    return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+                }
+                if (bridgeRes.stories.isNotEmpty()) {
+                    storeBridgeStories(activeSession.dsUserId, bridgeRes.stories)
+                }
+                if (bridgeRes.posts.isNotEmpty() || bridgeRes.moreAvailable) {
+                    val (nextTag, more) = tagBridgeCursor(bridgeRes.nextMaxId, bridgeRes.moreAvailable)
+                    return InstagramApiResult.Success(
+                        InstagramPagedResult(
+                            items = bridgeRes.posts,
+                            nextMaxId = nextTag,
+                            moreAvailable = more
+                        )
+                    )
+                }
             }
+        }
+
+        if (collected.isEmpty() && hardFailure != null) {
+            return hardFailure
         }
 
         return InstagramApiResult.Success(
@@ -612,6 +807,25 @@ object InstagramClient {
             is BootstrapFetchResult.Error -> Unit
         }
 
+        getCachedBridgeStories(activeSession.dsUserId)?.let { cached ->
+            return InstagramApiResult.Success(cached)
+        }
+
+        // Same-Origin WebView bridge fallback for Stories tray
+        when (val bridgeRes = bridgeGetJson(primaryUrl, latestSession)) {
+            is InstagramApiResult.Success -> {
+                val reels = InstagramWebParser.extractStoryReels(bridgeRes.data)
+                if (reels.isNotEmpty()) {
+                    val sorted = sortStoryReels(reels)
+                    storeBridgeStories(latestSession.dsUserId, sorted)
+                    return InstagramApiResult.Success(sorted)
+                }
+            }
+            is InstagramApiResult.AuthRequired -> return bridgeRes
+            is InstagramApiResult.ChallengeRequired -> return bridgeRes
+            else -> Unit
+        }
+
         if (secondRes is InstagramApiResult.Success && InstagramWebParser.hasRecognizedStoryTrayContainer(secondRes.data)) {
             return InstagramApiResult.Success(emptyList())
         }
@@ -697,6 +911,16 @@ object InstagramClient {
             }
         }
 
+        // Fallback 4: Same-Origin WebView fetch for Story media
+        for (bridgeUrl in listOf(url, fallbackUrl)) {
+            val br = bridgeGetJson(bridgeUrl, activeSession) ?: break
+            if (br is InstagramApiResult.Success) {
+                val bItems = InstagramWebParser.extractStoryItemsFromPayload(br.data, userId)
+                if (bItems.isNotEmpty()) return InstagramApiResult.Success(bItems)
+            }
+            if (br is InstagramApiResult.AuthRequired || br is InstagramApiResult.ChallengeRequired) return br
+        }
+
         return when {
             res is InstagramApiResult.Success -> InstagramApiResult.Success(primaryItems)
             fbRes is InstagramApiResult.Success -> InstagramApiResult.Success(fbItems)
@@ -714,18 +938,33 @@ object InstagramClient {
         if (numericId.isBlank()) return InstagramApiResult.Error("Invalid media ID.")
         val activeSession = if (session.csrfToken.isNotBlank()) session else ensureWebSessionReady(session)
         val url = "$BASE_URL/api/v1/media/${URLEncoder.encode(numericId, "UTF-8")}/info/"
-        return when (val res = executeJsonGet(url, activeSession, highPriority = true)) {
+        val res = executeJsonGet(url, activeSession, highPriority = true)
+        when (res) {
             is InstagramApiResult.Success -> {
                 val items = res.data.optJSONArray("items")
+                val obj = items?.optJSONObject(0)
+                val post = obj?.let(InstagramWebParser::parsePost)
+                if (post != null) return InstagramApiResult.Success(post)
+            }
+            is InstagramApiResult.AuthRequired -> return res
+            is InstagramApiResult.ChallengeRequired -> return res
+            is InstagramApiResult.RateLimited -> return res
+            is InstagramApiResult.Error -> Unit
+        }
+        // Same-Origin WebView fallback preserves full original-quality video_dash_manifest
+        return when (val br = bridgeGetJson(url, activeSession)) {
+            is InstagramApiResult.Success -> {
+                val items = br.data.optJSONArray("items")
                 val obj = items?.optJSONObject(0)
                 val post = obj?.let(InstagramWebParser::parsePost)
                 if (post != null) InstagramApiResult.Success(post)
                 else InstagramApiResult.Error("Media details unavailable.")
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> br
+            is InstagramApiResult.ChallengeRequired -> br
+            is InstagramApiResult.RateLimited -> br
+            is InstagramApiResult.Error -> br
+            null -> (res as? InstagramApiResult.Error) ?: InstagramApiResult.Error("Media details unavailable.")
         }
     }
 
@@ -742,13 +981,19 @@ object InstagramClient {
                 append(URLEncoder.encode(maxId, "UTF-8"))
             }
         }
-        return when (val res = executeJsonGet(url, activeSession)) {
+        val rawRes = executeJsonGet(url, activeSession)
+        val effectiveRes = if (rawRes is InstagramApiResult.Error) {
+            bridgeGetJson(url, activeSession) ?: rawRes
+        } else {
+            rawRes
+        }
+        return when (effectiveRes) {
             is InstagramApiResult.Success -> {
                 val posts = mutableListOf<InstagramPost>()
-                val arr = res.data.optJSONArray("items")
-                    ?: res.data.optJSONObject("data")?.optJSONArray("items")
-                    ?: res.data.optJSONArray("feed_items")
-                    ?: res.data.optJSONObject("data")?.optJSONArray("feed_items")
+                val arr = effectiveRes.data.optJSONArray("items")
+                    ?: effectiveRes.data.optJSONObject("data")?.optJSONArray("items")
+                    ?: effectiveRes.data.optJSONArray("feed_items")
+                    ?: effectiveRes.data.optJSONObject("data")?.optJSONArray("feed_items")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val entry = arr.optJSONObject(i) ?: continue
@@ -758,18 +1003,18 @@ object InstagramClient {
                         InstagramWebParser.parsePost(media)?.copy(hasSaved = true)?.let(posts::add)
                     }
                 } else {
-                    posts.addAll(InstagramWebParser.extractFeedPosts(res.data).map { it.copy(hasSaved = true) })
+                    posts.addAll(InstagramWebParser.extractFeedPosts(effectiveRes.data).map { it.copy(hasSaved = true) })
                 }
-                val dataObj = res.data.optJSONObject("data")
-                val nextMaxId = res.data.takeIf { !it.isNull("next_max_id") }
+                val dataObj = effectiveRes.data.optJSONObject("data")
+                val nextMaxId = effectiveRes.data.takeIf { !it.isNull("next_max_id") }
                     ?.optString("next_max_id")
                     ?.takeIf { it.isNotBlank() && it != "null" }
                     ?: dataObj?.takeIf { !it.isNull("next_max_id") }
                         ?.optString("next_max_id")
                         ?.takeIf { it.isNotBlank() && it != "null" }
                 val moreAvailable = when {
-                    res.data.has("more_available") && !res.data.isNull("more_available") ->
-                        res.data.optBoolean("more_available", nextMaxId != null)
+                    effectiveRes.data.has("more_available") && !effectiveRes.data.isNull("more_available") ->
+                        effectiveRes.data.optBoolean("more_available", nextMaxId != null)
                     dataObj != null && dataObj.has("more_available") && !dataObj.isNull("more_available") ->
                         dataObj.optBoolean("more_available", nextMaxId != null)
                     else -> nextMaxId != null
@@ -782,10 +1027,10 @@ object InstagramClient {
                     )
                 )
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> effectiveRes
+            is InstagramApiResult.ChallengeRequired -> effectiveRes
+            is InstagramApiResult.RateLimited -> effectiveRes
+            is InstagramApiResult.Error -> effectiveRes
         }
     }
 
@@ -815,6 +1060,64 @@ object InstagramClient {
                 (!user.isPrivate || user.id == activeSession.dsUserId || user.isFollowedByViewer)
         }
 
+        fun mergeProfileUsers(base: InstagramUser?, incoming: InstagramUser?): InstagramUser? {
+            if (base == null) return incoming
+            if (incoming == null) return base
+            return InstagramUser(
+                id = incoming.id.ifBlank { base.id },
+                username = incoming.username.ifBlank { base.username },
+                fullName = incoming.fullName.ifBlank { base.fullName },
+                profilePicUrl = incoming.profilePicUrl.ifBlank { base.profilePicUrl },
+                isVerified = incoming.isVerified || base.isVerified,
+                isPrivate = if (incoming.countsKnown) incoming.isPrivate else base.isPrivate,
+                biography = incoming.biography.ifBlank { base.biography },
+                externalUrl = incoming.externalUrl.ifBlank { base.externalUrl },
+                postCount = if (incoming.countsKnown) incoming.postCount else base.postCount,
+                followerCount = if (incoming.countsKnown) incoming.followerCount else base.followerCount,
+                followingCount = if (incoming.countsKnown) incoming.followingCount else base.followingCount,
+                hasActiveStory = incoming.hasActiveStory || base.hasActiveStory,
+                isFollowedByViewer = incoming.isFollowedByViewer || base.isFollowedByViewer,
+                countsKnown = incoming.countsKnown || base.countsKnown
+            )
+        }
+
+        suspend fun tryBridgeProfile(
+            targetName: String,
+            existingUser: InstagramUser? = null
+        ): InstagramApiResult<InstagramProfilePayload>? {
+            val ctx = InstagramSessionStore.getAppContext() ?: return null
+            if (targetName.isBlank()) return null
+            val bridgeRes = InstagramWebBridge.fetchProfileWithPosts(
+                context = ctx,
+                session = activeSession,
+                username = targetName
+            )
+            if (bridgeRes.authRequired) {
+                return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+            }
+            if (bridgeRes.challengeUrl.isNotBlank()) {
+                return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+            }
+            val mergedUser = mergeProfileUsers(existingUser, bridgeRes.user)
+            if (mergedUser != null && (bridgeRes.posts.isNotEmpty() || existingUser == null || mergedUser.countsKnown || mergedUser.biography.isNotBlank())) {
+                val (nextTag, more) = tagBridgeCursor(bridgeRes.nextMaxId, bridgeRes.moreAvailable)
+                val finalPosts = bridgeRes.posts.map { p ->
+                    if (p.owner.username.isBlank() || p.owner.id.isBlank()) {
+                        p.copy(owner = mergeProfileUsers(p.owner, mergedUser) ?: mergedUser)
+                    } else p
+                }
+                return InstagramApiResult.Success(
+                    InstagramProfilePayload(
+                        user = mergedUser,
+                        posts = finalPosts,
+                        nextMaxId = nextTag,
+                        moreAvailable = more
+                    )
+                )
+            }
+            return null
+        }
+
         suspend fun buildPayloadFromUser(user: InstagramUser, profileHtml: String = ""): InstagramProfilePayload {
             if (!canViewPosts(user)) {
                 return InstagramProfilePayload(user = user, posts = emptyList())
@@ -827,7 +1130,7 @@ object InstagramClient {
                 fallbackOwner = user,
                 profileHtmlHint = profileHtml
             )
-            return when (postsRes) {
+            val basePayload = when (postsRes) {
                 is InstagramApiResult.Success -> InstagramProfilePayload(
                     user = user,
                     posts = postsRes.data.items,
@@ -855,6 +1158,13 @@ object InstagramClient {
                     postsError = postsRes.message
                 )
             }
+            if (basePayload.posts.isEmpty() && user.username.isNotBlank() && (!user.countsKnown || user.postCount > 0)) {
+                val br = tryBridgeProfile(user.username, user)
+                if (br is InstagramApiResult.Success && (br.data.posts.isNotEmpty() || br.data.user.biography.isNotBlank())) {
+                    return br.data
+                }
+            }
+            return basePayload
         }
 
         // 0) Direct user-id path (own profile or numeric user ID)
@@ -1067,6 +1377,9 @@ object InstagramClient {
                     }
                 }
             }
+
+            // 5) Definitive fallback: authenticated Chromium WebView bridge
+            tryBridgeProfile(lookupName)?.let { return it }
         }
 
         return lastRateLimitIssue ?: lastError ?: lastAuthIssue ?: InstagramApiResult.Error("Account @$cleanUsername could not be loaded.")
@@ -1078,12 +1391,44 @@ object InstagramClient {
         maxId: String? = null,
         refererUsername: String = "",
         fallbackOwner: InstagramUser? = null,
-        profileHtmlHint: String = ""
+        profileHtmlHint: String = "",
+        existingIds: Set<String> = emptySet()
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
+        val appCtx = InstagramSessionStore.getAppContext()
         val cleanRefererUser = refererUsername.trim().removePrefix("@").lowercase(Locale.US)
         val referer = if (cleanRefererUser.isNotBlank()) "$BASE_URL/$cleanRefererUser/" else "$BASE_URL/"
+
+        // Route WebView-bridge cursors directly to the warm profile WebView paginator
+        if (maxId?.startsWith(WB_CURSOR_PREFIX) == true) {
+            if (appCtx == null || cleanRefererUser.isBlank()) {
+                return InstagramApiResult.Error("Could not load more posts for this profile.")
+            }
+            val rawCursor = maxId.removePrefix(WB_CURSOR_PREFIX).takeIf { it.isNotBlank() && it != "null" }
+            val bridgeRes = InstagramWebBridge.loadMoreProfilePosts(
+                context = appCtx,
+                session = activeSession,
+                username = cleanRefererUser,
+                fallbackOwner = fallbackOwner,
+                cursor = rawCursor,
+                existingIds = existingIds
+            )
+            if (bridgeRes.authRequired) {
+                return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+            }
+            if (bridgeRes.challengeUrl.isNotBlank()) {
+                return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+            }
+            val (nextTag, more) = tagBridgeCursor(bridgeRes.nextMaxId, bridgeRes.moreAvailable)
+            return InstagramApiResult.Success(
+                InstagramPagedResult(
+                    items = bridgeRes.posts,
+                    nextMaxId = nextTag,
+                    moreAvailable = more
+                )
+            )
+        }
 
         fun parseUserPostsResponse(json: JSONObject): InstagramPagedResult<InstagramPost> {
             val posts = mutableListOf<InstagramPost>()
@@ -1212,9 +1557,45 @@ object InstagramClient {
                 is InstagramApiResult.AuthRequired -> return res
                 is InstagramApiResult.Error -> {
                     if (lastErrorRes !is InstagramApiResult.Success) {
-                        return res
+                        lastErrorRes = res
                     }
                 }
+            }
+        }
+
+        // 4) Definitive fallback: authenticated Chromium WebView bridge
+        if (appCtx != null && cleanRefererUser.isNotBlank()) {
+            val bridgeRes = if (rawCursor.isNullOrBlank()) {
+                InstagramWebBridge.fetchProfileWithPosts(
+                    context = appCtx,
+                    session = activeSession,
+                    username = cleanRefererUser
+                )
+            } else {
+                InstagramWebBridge.loadMoreProfilePosts(
+                    context = appCtx,
+                    session = activeSession,
+                    username = cleanRefererUser,
+                    fallbackOwner = fallbackOwner,
+                    cursor = rawCursor,
+                    existingIds = existingIds
+                )
+            }
+            if (bridgeRes.authRequired) {
+                return InstagramApiResult.AuthRequired(bridgeRes.error ?: "Session expired. Please sign in again.")
+            }
+            if (bridgeRes.challengeUrl.isNotBlank()) {
+                return InstagramApiResult.ChallengeRequired(challengeUrl = bridgeRes.challengeUrl)
+            }
+            if (bridgeRes.posts.isNotEmpty()) {
+                val (nextTag, more) = tagBridgeCursor(bridgeRes.nextMaxId, bridgeRes.moreAvailable)
+                return InstagramApiResult.Success(
+                    InstagramPagedResult(
+                        items = bridgeRes.posts,
+                        nextMaxId = nextTag,
+                        moreAvailable = more
+                    )
+                )
             }
         }
 
@@ -1225,7 +1606,8 @@ object InstagramClient {
         session: InstagramSession,
         userId: String,
         maxId: String? = null,
-        refererUsername: String = ""
+        refererUsername: String = "",
+        fallbackOwner: InstagramUser? = null
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
@@ -1240,7 +1622,8 @@ object InstagramClient {
             }
         }
         val body = formBodyStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
-        return when (val res = executeJsonPost("$BASE_URL/api/v1/clips/user/", activeSession, referer = referer, body = body)) {
+        val res = executeJsonPost("$BASE_URL/api/v1/clips/user/", activeSession, referer = referer, body = body)
+        when (res) {
             is InstagramApiResult.Success -> {
                 val posts = mutableListOf<InstagramPost>()
                 val items = res.data.optJSONArray("items")
@@ -1248,7 +1631,7 @@ object InstagramClient {
                     for (i in 0 until items.length()) {
                         val entry = items.optJSONObject(i) ?: continue
                         val media = entry.optJSONObject("media") ?: entry
-                        InstagramWebParser.parsePost(media)?.let { p ->
+                        InstagramWebParser.parsePost(media, fallbackOwner)?.let { p ->
                             posts.add(if (p.productType.isBlank()) p.copy(productType = "clips") else p)
                         }
                     }
@@ -1262,7 +1645,7 @@ object InstagramClient {
                         ?.takeIf { it.isNotBlank() && it != "null" }
                 val moreAvailable = pagingInfo?.optBoolean("more_available", nextMaxId != null)
                     ?: res.data.optBoolean("more_available", nextMaxId != null)
-                InstagramApiResult.Success(
+                return InstagramApiResult.Success(
                     InstagramPagedResult(
                         items = posts.distinctBy { it.id },
                         nextMaxId = nextMaxId,
@@ -1270,11 +1653,20 @@ object InstagramClient {
                     )
                 )
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> return res
+            is InstagramApiResult.ChallengeRequired -> return res
+            is InstagramApiResult.RateLimited -> return res
+            is InstagramApiResult.Error -> Unit
         }
+        // Fallback: WebView bridge navigates to /<username>/reels/ and captures live clips JSON
+        val appCtx = InstagramSessionStore.getAppContext()
+        if (appCtx != null && cleanRefererUser.isNotBlank() && maxId.isNullOrBlank()) {
+            val brReels = InstagramWebBridge.fetchProfileReels(appCtx, activeSession, cleanRefererUser, fallbackOwner)
+            if (brReels != null && brReels.items.isNotEmpty()) {
+                return InstagramApiResult.Success(brReels)
+            }
+        }
+        return res as InstagramApiResult.Error
     }
 
     suspend fun toggleSavePost(
@@ -1288,16 +1680,22 @@ object InstagramClient {
         val activeSession = ensureWebSessionReady(session)
         val action = if (shouldSave) "save" else "unsave"
         val url = "$BASE_URL/api/v1/web/save/$numericId/$action/"
-        return when (val res = executeJsonPost(url, activeSession, highPriority = true)) {
+        val rawRes = executeJsonPost(url, activeSession, highPriority = true)
+        val effectiveRes = if (rawRes is InstagramApiResult.Error) {
+            bridgePostJson(url, activeSession) ?: rawRes
+        } else {
+            rawRes
+        }
+        return when (effectiveRes) {
             is InstagramApiResult.Success -> {
-                val ok = res.data.optString("status").equals("ok", ignoreCase = true)
+                val ok = effectiveRes.data.optString("status").equals("ok", ignoreCase = true)
                 if (ok) InstagramApiResult.Success(shouldSave)
                 else InstagramApiResult.Error("Could not update bookmark on Instagram.")
             }
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+            is InstagramApiResult.AuthRequired -> effectiveRes
+            is InstagramApiResult.ChallengeRequired -> effectiveRes
+            is InstagramApiResult.RateLimited -> effectiveRes
+            is InstagramApiResult.Error -> effectiveRes
         }
     }
 

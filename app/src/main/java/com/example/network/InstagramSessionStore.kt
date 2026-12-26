@@ -51,6 +51,8 @@ object InstagramSessionStore {
     var lastStorageError: String? = null
         private set
 
+    internal fun getAppContext(): Context? = appContextRef?.get()
+
     fun load(context: Context): InstagramSession {
         val appCtx = context.applicationContext
         appContextRef = WeakReference(appCtx)

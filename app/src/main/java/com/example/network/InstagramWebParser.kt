@@ -564,7 +564,7 @@ internal object InstagramWebParser {
             ?: entry.optJSONObject("clips")?.optJSONObject("media")
             ?: entry.takeIf {
                 (it.has("user") || it.has("owner") || it.optJSONObject("caption")?.has("user") == true || entryOwner != null) &&
-                    (it.has("image_versions2") || it.has("video_versions") || it.has("carousel_media") || it.has("display_url"))
+                    (it.has("image_versions2") || it.has("video_versions") || it.has("carousel_media") || it.has("display_url") || it.has("display_uri"))
             }
             ?: return
 
@@ -792,8 +792,13 @@ internal object InstagramWebParser {
         val isVideo = obj.optInt("media_type", 1) == 2 ||
             (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)
         val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
-        val (bestImage, imgW, imgH) = pickBestImageCandidate(candidates)
+        val (rawBestImage, imgW, imgH) = pickBestImageCandidate(candidates)
+        val bestImage = rawBestImage
+            .ifBlank { obj.optString("display_uri") }
+            .ifBlank { obj.optString("display_url") }
+            .ifBlank { obj.optString("thumbnail_src") }
         val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
+            .ifBlank { obj.optString("video_url") }
         val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
             ?.optString("video_dash_manifest")
             ?.trim()
@@ -804,7 +809,7 @@ internal object InstagramWebParser {
         val origH = obj.optInt("original_height", imgH).coerceAtLeast(1)
         return InstagramMediaItem(
             id = id,
-            code = obj.optString("code"),
+            code = obj.optString("code").ifBlank { obj.optString("shortcode") },
             isVideo = isVideo && (bestVideo.isNotBlank() || dashXml.isNotBlank()),
             imageUrl = bestImage,
             videoUrl = bestVideo,
@@ -854,7 +859,10 @@ internal object InstagramWebParser {
 
     private fun parseGraphMediaNode(node: JSONObject): InstagramMediaItem? {
         val isVideo = node.optBoolean("is_video", false)
-        val imageUrl = node.optString("display_url").ifBlank { node.optString("thumbnail_src") }
+        val imageUrl = node.optString("display_url")
+            .ifBlank { node.optString("display_uri") }
+            .ifBlank { node.optString("thumbnail_src") }
+            .ifBlank { pickBestImageCandidate(node.optJSONObject("image_versions2")?.optJSONArray("candidates")).first }
         val videoUrl = node.optString("video_url").ifBlank {
             pickBestVideoVersion(node.optJSONArray("video_versions"))
         }
