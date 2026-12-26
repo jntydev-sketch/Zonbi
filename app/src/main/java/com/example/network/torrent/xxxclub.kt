@@ -27,7 +27,10 @@ object Xxxclub {
     const val ENGINE_FAST = "XXXCLUB_FAST"
 
     private const val BASE_URL = "https://xxxclub.to"
-    private val FAST_CATEGORIES = listOf("2", "4", "6")
+    private const val CATEGORY_1080 = "2"
+    private const val CATEGORY_2160 = "4"
+    private const val CATEGORY_VR = "6"
+    private val FAST_CATEGORIES = listOf(CATEGORY_1080, CATEGORY_2160, CATEGORY_VR)
 
     private val SD_WORD_PATTERN = Pattern.compile("\\bsd\\b")
     private val FHD_WORD_PATTERN = Pattern.compile("\\bfhd\\b")
@@ -37,6 +40,9 @@ object Xxxclub {
     private val SCORELAND_REGEX = Regex("(?i)\\bscore\\s*land\\b")
     private val ISO_DATE_PREFIX_REGEX = Regex("^(\\d{4})[-./](\\d{1,2})[-./](\\d{1,2})")
     private val SHORT_DATE_REGEX = Regex("^(\\d{2})\\s+(\\d{2})\\s+(\\d{2})$")
+    private val CAT_LINK_ID_REGEX = Regex("/(?:torrents/search|category|browse|cat)/(\\d+)(?:/|\\?|$)")
+    private val CAT_1080_REGEX = Regex("(?i)(1080p?\\s*/\\s*full\\s*hd|full\\s*hd\\s*/\\s*1080p?)")
+    private val CAT_2160_REGEX = Regex("(?i)(2160p?\\s*/\\s*uhd\\s*/\\s*4k|2160p?\\s*/\\s*4k|4k\\s*/\\s*uhd|uhd\\s*/\\s*4k)")
 
     /**
      * Checks whether the title contains a JAV / DVD ID code (e.g. ABC-123).
@@ -228,7 +234,8 @@ object Xxxclub {
         html: String,
         dateTokens: Set<String>,
         normStudio: String,
-        actors: List<String>
+        actors: List<String>,
+        sourceCategory: String = ""
     ): List<TorrentCandidate> {
         if (html.isBlank()) return emptyList()
         val doc = Jsoup.parse(html)
@@ -277,15 +284,48 @@ object Xxxclub {
                 continue
             }
 
-            val isVr = lowerTitle.contains("vr") || lowerTitle.contains("virtualreality") ||
+            val categoryElems = row.select(
+                "[class*=\"cat\"], [class*=\"category\"], a[href*=\"/category/\"], a[href*=\"/browse/\"], a[href*=\"/torrents/search/\"], td.cat, span.cat, img[alt], img[title]"
+            )
+            val rowCatIds = categoryElems.mapNotNull { elem ->
+                val hrefAttr = elem.attr("href").lowercase(Locale.US)
+                CAT_LINK_ID_REGEX.find(hrefAttr)?.groupValues?.getOrNull(1)
+            }.toSet()
+            val rowCategoryText = buildString {
+                categoryElems.forEach { elem ->
+                    val t = elem.text()
+                    if (t.isNotBlank()) append(' ').append(t)
+                    val alt = elem.attr("alt")
+                    if (alt.isNotBlank()) append(' ').append(alt)
+                    val titleAttr = elem.attr("title")
+                    if (titleAttr.isNotBlank()) append(' ').append(titleAttr)
+                }
+                append(' ').append(row.text())
+            }.lowercase(Locale.US)
+
+            val isCat1080 = sourceCategory == CATEGORY_1080 ||
+                CATEGORY_1080 in rowCatIds ||
+                CAT_1080_REGEX.containsMatchIn(rowCategoryText)
+            val isCat2160 = sourceCategory == CATEGORY_2160 ||
+                CATEGORY_2160 in rowCatIds ||
+                CAT_2160_REGEX.containsMatchIn(rowCategoryText)
+            val isCatVr = sourceCategory == CATEGORY_VR ||
+                CATEGORY_VR in rowCatIds
+
+            val titleIsVr = lowerTitle.contains("vr") || lowerTitle.contains("virtualreality") ||
                 lowerTitle.contains("vr180") || lowerTitle.contains("vr360") ||
                 lowerTitle.contains("sbs") || lowerTitle.contains("sidebyside") ||
                 lowerTitle.contains("4096p") || lowerTitle.contains("3600p") || lowerTitle.contains("5400p")
-            val is4k = lowerTitle.contains("2160p") || lowerTitle.contains("4k") || lowerTitle.contains("uhd")
-            val is1080p = lowerTitle.contains("1080p") || lowerTitle.contains("fullhd") ||
+            val titleIs4k = lowerTitle.contains("2160p") || lowerTitle.contains("2160") ||
+                lowerTitle.contains("4k") || lowerTitle.contains("uhd")
+            val titleIs1080p = lowerTitle.contains("1080p") || lowerTitle.contains("fullhd") ||
                 lowerTitle.contains("full hd") || lowerTitle.contains("full.hd") ||
                 lowerTitle.contains("full-hd") || FHD_WORD_PATTERN.matcher(lowerTitle).find() ||
                 lowerTitle.contains("1080")
+
+            val isVr = titleIsVr || (!titleIs4k && !titleIs1080p && isCatVr)
+            val is4k = titleIs4k || (!titleIs1080p && !titleIsVr && isCat2160)
+            val is1080p = titleIs1080p || (!titleIs4k && !titleIsVr && isCat1080)
 
             if (!is4k && !is1080p && !isVr) continue
 
@@ -327,82 +367,180 @@ object Xxxclub {
         return candidates.sortedByDescending { it.score }
     }
 
+    private fun mergeResults(
+        base: TorrentSearchResult?,
+        incoming: TorrentSearchResult?,
+        matchedQuery: String
+    ): TorrentSearchResult? {
+        if (base == null && incoming == null) return null
+        val merged = TorrentSearchResult(
+            magnet1080p = base?.magnet1080p?.takeIf { it.isNotBlank() } ?: incoming?.magnet1080p?.takeIf { it.isNotBlank() },
+            url1080p = if (!base?.magnet1080p.isNullOrBlank()) base?.url1080p else incoming?.url1080p,
+            magnet2160p = base?.magnet2160p?.takeIf { it.isNotBlank() } ?: incoming?.magnet2160p?.takeIf { it.isNotBlank() },
+            url2160p = if (!base?.magnet2160p.isNullOrBlank()) base?.url2160p else incoming?.url2160p,
+            magnetVR = base?.magnetVR?.takeIf { it.isNotBlank() } ?: incoming?.magnetVR?.takeIf { it.isNotBlank() },
+            urlVR = if (!base?.magnetVR.isNullOrBlank()) base?.urlVR else incoming?.urlVR,
+            sourceSite = "xxxclub.to (Fast)",
+            matchedQuery = base?.matchedQuery?.takeIf { it.isNotBlank() } ?: matchedQuery
+        )
+        return if (merged.hasResult) merged else null
+    }
+
+    private fun hasBothMainQualities(result: TorrentSearchResult?): Boolean {
+        return !result?.magnet1080p.isNullOrBlank() && !result?.magnet2160p.isNullOrBlank()
+    }
+
     private suspend fun buildResultFromCandidates(
         candidates: List<TorrentCandidate>,
         matchedQuery: String,
-        context: Context?
+        context: Context?,
+        existing: TorrentSearchResult? = null
     ): TorrentSearchResult? {
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) return existing
 
-        var magnet1080p: String? = null
-        var url1080p: String? = null
-        var magnet2160p: String? = null
-        var url2160p: String? = null
-        var magnetVR: String? = null
-        var urlVR: String? = null
+        var magnet1080p = existing?.magnet1080p?.takeIf { it.isNotBlank() }
+        var url1080p = if (magnet1080p != null) existing?.url1080p else null
+        var magnet2160p = existing?.magnet2160p?.takeIf { it.isNotBlank() }
+        var url2160p = if (magnet2160p != null) existing?.url2160p else null
+        var magnetVR = existing?.magnetVR?.takeIf { it.isNotBlank() }
+        var urlVR = if (magnetVR != null) existing?.urlVR else null
 
+        // Step 1: Collect embedded magnets for both 1080p and 2160p (plus VR) without extra requests
         val embedded = candidates.filter { !it.embeddedMagnet.isNullOrBlank() }
         for (cand in embedded) {
             if (cand.isVr && magnetVR == null) {
                 magnetVR = cand.embeddedMagnet
                 urlVR = cand.detailUrl
-            } else if (cand.is4k && magnet2160p == null) {
+            } else if (cand.is4k && !cand.isVr && magnet2160p == null) {
                 magnet2160p = cand.embeddedMagnet
                 url2160p = cand.detailUrl
-            } else if (cand.is1080p && magnet1080p == null) {
+            } else if (cand.is1080p && !cand.isVr && magnet1080p == null) {
                 magnet1080p = cand.embeddedMagnet
                 url1080p = cand.detailUrl
             }
         }
 
-        if (magnet1080p != null || magnet2160p != null || magnetVR != null) {
-            return TorrentSearchResult(
-                magnet1080p = magnet1080p,
-                url1080p = url1080p,
-                magnet2160p = magnet2160p,
-                url2160p = url2160p,
-                magnetVR = magnetVR,
-                urlVR = urlVR,
-                sourceSite = "xxxclub.to (Fast)",
-                matchedQuery = matchedQuery
-            )
+        // Step 2: Fetch detail pages in parallel for any still-missing 1080p or 2160p candidate
+        val targets = mutableListOf<TorrentCandidate>()
+        if (magnet1080p == null) {
+            candidates.firstOrNull { it.is1080p && !it.isVr && it.embeddedMagnet.isNullOrBlank() }
+                ?.let { targets.add(it) }
+        }
+        if (magnet2160p == null) {
+            candidates.firstOrNull { it.is4k && !it.isVr && it.embeddedMagnet.isNullOrBlank() && it !in targets }
+                ?.let { targets.add(it) }
+        }
+        if (magnet1080p == null && magnet2160p == null && magnetVR == null && targets.isEmpty()) {
+            candidates.firstOrNull { it.isVr && it.embeddedMagnet.isNullOrBlank() }
+                ?.let { targets.add(it) }
         }
 
-        // No embedded magnets in list row: fetch only the top candidate detail page for speed
-        val topCandidate = candidates.first()
-        val detailHtml = runCatching {
-            TorrentScraper.fetchHtml(topCandidate.detailUrl, timeoutMs = 8_000L, context = context)
-        }.getOrDefault("")
-        val parsed = TorrentScraper.parseXxxclubDetail(detailHtml, topCandidate.detailUrl)
-        return if (parsed != null && parsed.hasResult) {
-            parsed.copy(
-                sourceSite = "xxxclub.to (Fast)",
-                matchedQuery = matchedQuery
-            )
-        } else {
-            null
+        if (targets.isNotEmpty()) {
+            val fetchedResults = coroutineScope {
+                targets.map { cand ->
+                    async(Dispatchers.IO) {
+                        val detailHtml = runCatching {
+                            TorrentScraper.fetchHtml(cand.detailUrl, timeoutMs = 8_000L, context = context)
+                        }.getOrDefault("")
+                        val parsed = TorrentScraper.parseXxxclubDetail(detailHtml, cand.detailUrl)
+                        Triple(cand, detailHtml, parsed)
+                    }
+                }.awaitAll()
+            }
+
+            for ((cand, detailHtml, parsed) in fetchedResults) {
+                if (parsed == null || !parsed.hasResult) continue
+                val extractedMagnet = parsed.magnet2160p?.takeIf { it.isNotBlank() }
+                    ?: parsed.magnet1080p?.takeIf { it.isNotBlank() }
+                    ?: parsed.magnetVR?.takeIf { it.isNotBlank() }
+                    ?: continue
+
+                val (detailHasCat2160, detailHasCat1080) = if (!cand.isVr && !cand.is4k && !cand.is1080p) {
+                    extractDetailCategoryQuality(detailHtml)
+                } else {
+                    false to false
+                }
+
+                when {
+                    cand.isVr && magnetVR == null -> {
+                        magnetVR = extractedMagnet
+                        urlVR = cand.detailUrl
+                    }
+                    cand.is4k && magnet2160p == null -> {
+                        magnet2160p = extractedMagnet
+                        url2160p = cand.detailUrl
+                    }
+                    cand.is1080p && magnet1080p == null -> {
+                        magnet1080p = extractedMagnet
+                        url1080p = cand.detailUrl
+                    }
+                    (!parsed.magnet2160p.isNullOrBlank() || detailHasCat2160) && magnet2160p == null -> {
+                        magnet2160p = extractedMagnet
+                        url2160p = cand.detailUrl
+                    }
+                    (!parsed.magnet1080p.isNullOrBlank() || detailHasCat1080) && magnet1080p == null -> {
+                        magnet1080p = extractedMagnet
+                        url1080p = cand.detailUrl
+                    }
+                    !parsed.magnetVR.isNullOrBlank() && magnetVR == null -> {
+                        magnetVR = extractedMagnet
+                        urlVR = cand.detailUrl
+                    }
+                }
+            }
         }
+
+        val combined = TorrentSearchResult(
+            magnet1080p = magnet1080p,
+            url1080p = url1080p,
+            magnet2160p = magnet2160p,
+            url2160p = url2160p,
+            magnetVR = magnetVR,
+            urlVR = urlVR,
+            sourceSite = "xxxclub.to (Fast)",
+            matchedQuery = existing?.matchedQuery?.takeIf { it.isNotBlank() } ?: matchedQuery
+        )
+        return if (combined.hasResult) combined else existing
+    }
+
+    private fun extractDetailCategoryQuality(detailHtml: String): Pair<Boolean, Boolean> {
+        if (detailHtml.isBlank()) return false to false
+        val doc = Jsoup.parse(detailHtml)
+        doc.select("nav, header, footer, select, option, menu").remove()
+        val categoryText = buildString {
+            doc.select("tr, li, p, div, span").forEach { elem ->
+                val own = elem.ownText()
+                if (own.contains("category", ignoreCase = true) ||
+                    CAT_1080_REGEX.containsMatchIn(own) ||
+                    CAT_2160_REGEX.containsMatchIn(own)
+                ) {
+                    append(' ').append(elem.text())
+                }
+            }
+        }
+        return CAT_2160_REGEX.containsMatchIn(categoryText) to CAT_1080_REGEX.containsMatchIn(categoryText)
     }
 
     private suspend fun searchCategoryUrls(
-        urls: List<String>,
+        entries: List<Pair<String, String>>,
         context: Context?
-    ): List<String> = coroutineScope {
+    ): List<Pair<String, String>> = coroutineScope {
         if (context != null && TorrentScraper.isWarmSessionActive()) {
-            urls.map { url ->
+            entries.map { (catId, url) ->
                 async(Dispatchers.IO) {
-                    runCatching {
+                    val html = runCatching {
                         TorrentScraper.fetchHtml(url, timeoutMs = 8_000L, context = context)
                     }.getOrDefault("")
+                    catId to html
                 }
             }.awaitAll()
         } else {
-            val pages = mutableListOf<String>()
-            for (url in urls) {
+            val pages = mutableListOf<Pair<String, String>>()
+            for ((catId, url) in entries) {
                 val html = runCatching {
                     TorrentScraper.fetchHtml(url, timeoutMs = 8_000L, context = context)
                 }.getOrDefault("")
-                if (html.isNotBlank()) pages.add(html)
+                if (html.isNotBlank()) pages.add(catId to html)
             }
             pages
         }
@@ -443,32 +581,35 @@ object Xxxclub {
         if (queries.isEmpty()) return@withContext null
 
         try {
+            var accumulated: TorrentSearchResult? = null
             for (query in queries) {
                 val encoded = TorrentScraper.encodePathQuery(query)
-                val catUrls = FAST_CATEGORIES.map { cat -> "$BASE_URL/torrents/search/$cat/$encoded/" }
-                val catPages = searchCategoryUrls(catUrls, context)
+                val catEntries = FAST_CATEGORIES.map { cat -> cat to "$BASE_URL/torrents/search/$cat/$encoded/" }
+                val catPages = searchCategoryUrls(catEntries, context)
                 val candidates = catPages
-                    .flatMap { html -> parseCandidates(html, dateTokens, normStudio, actors) }
+                    .flatMap { (catId, html) -> parseCandidates(html, dateTokens, normStudio, actors, sourceCategory = catId) }
                     .distinctBy { it.detailUrl }
                     .sortedByDescending { it.score }
 
-                val found = buildResultFromCandidates(candidates, query, context)
-                if (found != null && found.hasResult) {
-                    return@withContext found
+                val catResult = buildResultFromCandidates(candidates, query, context, existing = accumulated)
+                accumulated = mergeResults(accumulated, catResult, query)
+                if (hasBothMainQualities(accumulated)) {
+                    return@withContext accumulated
                 }
 
-                // Fallback to /all/ only if the targeted categories had no match for this query
+                // Fallback to /all/ if no result yet or if either 1080p or 2160p is still missing
                 val allUrl = "$BASE_URL/torrents/search/all/$encoded/"
                 val allHtml = runCatching {
                     TorrentScraper.fetchHtml(allUrl, timeoutMs = 8_000L, context = context)
                 }.getOrDefault("")
-                val allCandidates = parseCandidates(allHtml, dateTokens, normStudio, actors)
-                val allFound = buildResultFromCandidates(allCandidates, query, context)
-                if (allFound != null && allFound.hasResult) {
-                    return@withContext allFound
+                val allCandidates = parseCandidates(allHtml, dateTokens, normStudio, actors, sourceCategory = "all")
+                val allResult = buildResultFromCandidates(allCandidates, query, context, existing = accumulated)
+                accumulated = mergeResults(accumulated, allResult, query)
+                if (accumulated != null && accumulated.hasResult) {
+                    return@withContext accumulated
                 }
             }
-            null
+            accumulated?.takeIf { it.hasResult }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             null
