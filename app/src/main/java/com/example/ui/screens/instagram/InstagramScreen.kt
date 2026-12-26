@@ -2,7 +2,9 @@ package com.example.ui.screens.instagram
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,11 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -71,7 +79,11 @@ import com.example.ui.components.SettingsCircleIconButton
 import com.example.ui.components.SettingsColors
 import com.example.ui.components.SettingsSectionHeader
 import com.example.ui.components.SettingsTokens
+import com.example.ui.components.TopheadInlineSearchFocusEffect
+import com.example.ui.components.TopheadInlineSearchRow
 import com.example.ui.components.rememberSettingsColors
+import com.example.ui.components.sharedShimmerBackground
+import com.example.ui.components.topheadInlineSearchTransitionSpec
 import com.example.ui.theme.LocalAccentColor
 import com.example.ui.theme.appHeaderBackground
 import com.example.ui.theme.appInnerSurfaceBackground
@@ -79,7 +91,6 @@ import com.example.ui.theme.appScaffoldContainerColor
 import com.example.ui.theme.appScreenBackground
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
-import kotlin.math.abs
 
 @Composable
 internal fun rememberInstagramViewModel(): InstagramViewModel {
@@ -113,11 +124,39 @@ fun InstagramScreen(
     val colors = rememberSettingsColors()
     val accent = LocalAccentColor.current
 
+    val context = LocalContext.current
     var showLoginSheet by rememberSaveable { mutableStateOf(false) }
     var loginInitialUrl by rememberSaveable { mutableStateOf(InstagramClient.LOGIN_URL) }
     var showAccountSheet by rememberSaveable { mutableStateOf(false) }
-    var showLookupSheet by rememberSaveable { mutableStateOf(false) }
+    var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var activePostViewerId by rememberSaveable { mutableStateOf<String?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
+
+    TopheadInlineSearchFocusEffect(
+        isSearchActive = isSearchExpanded,
+        focusRequester = searchFocusRequester
+    )
+
+    val invalidMediaMsg = stringResource(R.string.instagram_lookup_invalid_media)
+    val invalidCharsMsg = stringResource(R.string.instagram_lookup_invalid_chars)
+    val submitProfileSearch: () -> Unit = {
+        val (cleanUsername, status) = InstagramClient.validateProfileInput(searchQuery)
+        when (status) {
+            InstagramClient.ProfileInputValidation.VALID -> {
+                isSearchExpanded = false
+                searchQuery = ""
+                onOpenProfile(cleanUsername)
+            }
+            InstagramClient.ProfileInputValidation.MEDIA_URL -> {
+                Toast.makeText(context, invalidMediaMsg, Toast.LENGTH_SHORT).show()
+            }
+            InstagramClient.ProfileInputValidation.INVALID_CHARS -> {
+                Toast.makeText(context, invalidCharsMsg, Toast.LENGTH_SHORT).show()
+            }
+            InstagramClient.ProfileInputValidation.EMPTY -> Unit
+        }
+    }
 
     val activePostViewer: InstagramPost? = remember(activePostViewerId, state.feedPosts, state.savedPosts) {
         val targetId = activePostViewerId ?: return@remember null
@@ -127,7 +166,14 @@ fun InstagramScreen(
 
     SafeScreenBackHandler(
         enabled = activePostViewer == null && state.activeStoryReel == null && !showLoginSheet,
-        onBack = onBack
+        onBack = {
+            if (isSearchExpanded) {
+                isSearchExpanded = false
+                searchQuery = ""
+            } else {
+                onBack()
+            }
+        }
     )
 
     LaunchedEffect(state.session.isLoggedIn) {
@@ -137,17 +183,6 @@ fun InstagramScreen(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val subtitleText = when {
-        state.session.isLoggedIn && state.session.username.isNotBlank() -> "@${state.session.username}"
-        state.session.isLoggedIn -> "Web session active"
-        else -> "Sign in via Web"
-    }
-
-    val allowInlineVideo = activePostViewer == null &&
-        state.activeStoryReel == null &&
-        !showLoginSheet &&
-        !showAccountSheet &&
-        !showLookupSheet
 
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
@@ -168,106 +203,122 @@ fun InstagramScreen(
                             .padding(top = statusTop)
                     ) {
                         val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        AnimatedContent(
+                            targetState = isSearchExpanded,
+                            transitionSpec = topheadInlineSearchTransitionSpec(),
+                            label = "instagram_tophead_search",
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 600.dp)
                                 .height(SettingsTokens.TopBarHeight)
                                 .align(Alignment.Center)
-                                .padding(horizontal = 10.dp)
-                        ) {
-                            if (!isRadialNavEnabled) {
-                                SettingsCircleIconButton(
-                                    icon = appIcon(AppIconRole.BACK),
-                                    contentDescription = "Back",
-                                    onClick = onBack,
-                                    colors = colors,
-                                    modifier = Modifier.testTag("instagram_back_button")
+                        ) { expanded ->
+                            if (expanded) {
+                                TopheadInlineSearchRow(
+                                    searchQuery = searchQuery,
+                                    onSearchQueryChange = { searchQuery = it },
+                                    onCloseSearch = {
+                                        isSearchExpanded = false
+                                        searchQuery = ""
+                                    },
+                                    placeholder = stringResource(R.string.instagram_lookup_placeholder),
+                                    focusRequester = searchFocusRequester,
+                                    searchInputTestTag = "instagram_profile_lookup_input",
+                                    closeSearchTestTag = "instagram_search_close_button",
+                                    clearSearchTestTag = "instagram_search_clear_button",
+                                    onSearchSubmit = submitProfileSearch,
+                                    colors = colors
                                 )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(
-                                        start = if (isRadialNavEnabled) 8.dp else 10.dp,
-                                        end = 6.dp
-                                    )
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.instagram_title),
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp
-                                    ),
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = subtitleText,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    color = if (state.session.isLoggedIn) accent else colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            HeaderActionIconButton(
-                                onClick = onOpenSaved,
-                                containerColor = colors.buttonContainer,
-                                colors = colors,
-                                modifier = Modifier.testTag("instagram_header_saved_button")
-                            ) { iconSize, _ ->
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.BOOKMARK),
-                                    contentDescription = stringResource(R.string.instagram_open_saved_cd),
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(iconSize)
-                                )
-                            }
-                            HeaderActionIconButton(
-                                onClick = { showLookupSheet = true },
-                                containerColor = colors.buttonContainer,
-                                colors = colors,
-                                modifier = Modifier.testTag("instagram_lookup_profile_button")
-                            ) { iconSize, _ ->
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.SEARCH),
-                                    contentDescription = stringResource(R.string.instagram_search_profile_cd),
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(iconSize)
-                                )
-                            }
-                            HeaderActionIconButton(
-                                onClick = { showAccountSheet = true },
-                                containerColor = colors.buttonContainer,
-                                colors = colors,
-                                modifier = Modifier.testTag("instagram_account_button"),
-                                overlay = if (state.session.isLoggedIn) {
-                                    { circles ->
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(
-                                                    x = if (circles) (-8).dp else (-10).dp,
-                                                    y = if (circles) 8.dp else 10.dp
-                                                )
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(accent)
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 10.dp)
+                                ) {
+                                    if (!isRadialNavEnabled) {
+                                        SettingsCircleIconButton(
+                                            icon = appIcon(AppIconRole.BACK),
+                                            contentDescription = "Back",
+                                            onClick = onBack,
+                                            colors = colors,
+                                            modifier = Modifier.testTag("instagram_back_button")
                                         )
                                     }
-                                } else null
-                            ) { iconSize, _ ->
-                                Icon(
-                                    imageVector = appIcon(AppIconRole.ACTOR),
-                                    contentDescription = stringResource(R.string.instagram_account_cd),
-                                    tint = colors.textPrimary,
-                                    modifier = Modifier.size(iconSize)
-                                )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(
+                                                start = if (isRadialNavEnabled) 8.dp else 10.dp,
+                                                end = 6.dp
+                                            )
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.instagram_title),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 18.sp
+                                            ),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    HeaderActionIconButton(
+                                        onClick = onOpenSaved,
+                                        containerColor = colors.buttonContainer,
+                                        colors = colors,
+                                        modifier = Modifier.testTag("instagram_header_saved_button")
+                                    ) { iconSize, _ ->
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.BOOKMARK),
+                                            contentDescription = stringResource(R.string.instagram_open_saved_cd),
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(iconSize)
+                                        )
+                                    }
+                                    HeaderActionIconButton(
+                                        onClick = { isSearchExpanded = true },
+                                        containerColor = colors.buttonContainer,
+                                        colors = colors,
+                                        modifier = Modifier.testTag("instagram_lookup_profile_button")
+                                    ) { iconSize, _ ->
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.SEARCH),
+                                            contentDescription = stringResource(R.string.instagram_search_profile_cd),
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(iconSize)
+                                        )
+                                    }
+                                    HeaderActionIconButton(
+                                        onClick = { showAccountSheet = true },
+                                        containerColor = colors.buttonContainer,
+                                        colors = colors,
+                                        modifier = Modifier.testTag("instagram_account_button"),
+                                        overlay = if (state.session.isLoggedIn) {
+                                            { circles ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .offset(
+                                                            x = if (circles) (-8).dp else (-10).dp,
+                                                            y = if (circles) 8.dp else 10.dp
+                                                        )
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(accent)
+                                                )
+                                            }
+                                        } else null
+                                    ) { iconSize, _ ->
+                                        Icon(
+                                            imageVector = appIcon(AppIconRole.ACTOR),
+                                            contentDescription = stringResource(R.string.instagram_account_cd),
+                                            tint = colors.textPrimary,
+                                            modifier = Modifier.size(iconSize)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -290,7 +341,7 @@ fun InstagramScreen(
                     ) {
                         InstagramNoticeCard(
                             title = "Connect Instagram",
-                            subtitle = "Sign in through Instagram Web to browse your Feed, Stories, Actor Profiles, and account Bookmarks (Saved). Cookies stay encrypted on this device only.",
+                            subtitle = "Sign in through Instagram Web to browse your Feed, Stories, Actor Profiles, and account Bookmarks (Saved). Your session is encrypted on this device and securely synced with your Supabase account.",
                             actionLabel = stringResource(R.string.instagram_sign_in_web),
                             onAction = {
                                 loginInitialUrl = InstagramClient.LOGIN_URL
@@ -307,7 +358,6 @@ fun InstagramScreen(
                         colors = colors,
                         accent = accent,
                         blurCovers = appSettings.blurCovers,
-                        allowInlineVideo = allowInlineVideo,
                         onRefresh = { igViewModel.refreshFeedAndStories(force = true) },
                         onRetryStories = { igViewModel.refreshStoriesOnly() },
                         onLoadMore = { igViewModel.loadMoreFeed() },
@@ -341,6 +391,7 @@ fun InstagramScreen(
                     onOpenProfile(username)
                 },
                 onToggleBookmark = { igViewModel.toggleBookmark(it) },
+                onUpgradeMedia = { igViewModel.upgradePostMediaIfNeeded(it) },
                 onDismiss = { activePostViewerId = null }
             )
         }
@@ -396,14 +447,6 @@ fun InstagramScreen(
             onDismiss = { showAccountSheet = false }
         )
     }
-
-    if (showLookupSheet) {
-        InstagramProfileLookupSheet(
-            colors = colors,
-            onOpenUsername = onOpenProfile,
-            onDismiss = { showLookupSheet = false }
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -450,11 +493,6 @@ fun InstagramSavedScreen(
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val subtitleText = if (state.session.isLoggedIn && state.session.username.isNotBlank()) {
-        "@${state.session.username}"
-    } else {
-        "Instagram Bookmarks"
-    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
@@ -487,45 +525,19 @@ fun InstagramSavedScreen(
                                 modifier = Modifier.testTag("instagram_saved_back_button")
                             )
                         }
-                        Column(
+                        Text(
+                            text = stringResource(R.string.instagram_saved_title),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            ),
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(start = 10.dp, end = 6.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.instagram_saved_title),
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = subtitleText,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = if (state.session.isLoggedIn) accent else colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        HeaderActionIconButton(
-                            onClick = { igViewModel.refreshSaved(force = true) },
-                            containerColor = colors.buttonContainer,
-                            colors = colors,
-                            modifier = Modifier.testTag("instagram_saved_refresh_button")
-                        ) { iconSize, _ ->
-                            Icon(
-                                imageVector = appIcon(AppIconRole.REFRESH),
-                                contentDescription = "Refresh saved posts",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(iconSize)
-                            )
-                        }
+                                .padding(horizontal = 10.dp)
+                        )
                     }
                 }
             }
@@ -597,6 +609,7 @@ fun InstagramSavedScreen(
                     lastOpenedPostSnapshot = toggled.copy(hasSaved = !toggled.hasSaved)
                     igViewModel.toggleBookmark(toggled)
                 },
+                onUpgradeMedia = { igViewModel.upgradePostMediaIfNeeded(it) },
                 onDismiss = {
                     activePostViewerId = null
                     lastOpenedPostSnapshot = null
@@ -630,7 +643,6 @@ private fun InstagramFeedTabContent(
     colors: SettingsColors,
     accent: Color,
     blurCovers: Boolean,
-    allowInlineVideo: Boolean,
     onRefresh: () -> Unit,
     onRetryStories: () -> Unit,
     onLoadMore: () -> Unit,
@@ -643,7 +655,7 @@ private fun InstagramFeedTabContent(
 ) {
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
-    var isFeedMuted by rememberSaveable { mutableStateOf(true) }
+    var isFeedMuted by rememberSaveable { mutableStateOf(false) }
 
     val shouldLoadMore by remember {
         derivedStateOf {
@@ -671,31 +683,6 @@ private fun InstagramFeedTabContent(
         }
     }
 
-    // Track single centered visible video post for smooth inline original-quality playback
-    val activeInlineVideoPostId by remember(allowInlineVideo, state.feedPosts) {
-        derivedStateOf {
-            if (!allowInlineVideo) return@derivedStateOf null
-            val layout = listState.layoutInfo
-            val viewportCenter = (layout.viewportStartOffset + layout.viewportEndOffset) / 2
-            val videoPostIds = state.feedPosts
-                .asSequence()
-                .filter { p -> p.mediaItems.any { it.isVideo } }
-                .map { it.id }
-                .toHashSet()
-            if (videoPostIds.isEmpty()) return@derivedStateOf null
-            layout.visibleItemsInfo
-                .asSequence()
-                .mapNotNull { info ->
-                    val id = info.key as? String ?: return@mapNotNull null
-                    if (id !in videoPostIds) return@mapNotNull null
-                    val itemCenter = info.offset + info.size / 2
-                    id to abs(itemCenter - viewportCenter)
-                }
-                .minByOrNull { it.second }
-                ?.first
-        }
-    }
-
     PullToRefreshBox(
         state = pullState,
         isRefreshing = state.isFeedLoading && state.feedPosts.isNotEmpty(),
@@ -718,60 +705,49 @@ private fun InstagramFeedTabContent(
                 top = 6.dp,
                 bottom = if (isRadialNavEnabled) 84.dp else 28.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
         ) {
             if (state.storyReels.isNotEmpty()) {
-                item(key = "stories_tray") {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp)
+                item(key = "stories_tray", contentType = "stories_tray") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SettingsSectionHeader(text = "Stories")
-                        GroupedCard(
-                            colors = colors,
-                            contentPadding = PaddingValues(vertical = 8.dp)
-                        ) {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(state.storyReels, key = { it.user.id }) { reel ->
-                                    InstagramStoryTrayItem(
-                                        reel = reel,
-                                        colors = colors,
-                                        blurImages = blurCovers,
-                                        onClick = { onOpenStory(reel) }
-                                    )
-                                }
-                            }
+                        items(state.storyReels, key = { it.user.id }, contentType = { "story_item" }) { reel ->
+                            InstagramStoryTrayItem(
+                                reel = reel,
+                                colors = colors,
+                                blurImages = blurCovers,
+                                onClick = { onOpenStory(reel) }
+                            )
                         }
                     }
                 }
             } else if (state.isStoriesLoading) {
-                item(key = "stories_loading") {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp)
+                item(key = "stories_loading", contentType = "stories_loading") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        userScrollEnabled = false
                     ) {
-                        SettingsSectionHeader(text = "Stories")
-                        GroupedCard(
-                            colors = colors,
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        items(6, key = { "story_skeleton_$it" }) { idx ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 2.dp)
                             ) {
-                                CircularProgressIndicator(
-                                    color = accent,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .sharedShimmerBackground(staggerIndex = idx)
                                 )
-                                Text(
-                                    text = stringResource(R.string.instagram_loading_stories),
-                                    color = colors.textSecondary,
-                                    fontSize = 13.sp
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 48.dp, height = 10.dp)
+                                        .clip(CircleShape)
+                                        .sharedShimmerBackground(staggerIndex = idx)
                                 )
                             }
                         }
@@ -783,62 +759,53 @@ private fun InstagramFeedTabContent(
                         state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
                     )
                 if (!hidingRedundantAuthGate) {
-                    item(key = "stories_error") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp)
+                    item(key = "stories_error", contentType = "stories_error") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SettingsTokens.PageGutter, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            SettingsSectionHeader(text = "Stories")
-                            GroupedCard(
-                                colors = colors,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            Icon(
+                                imageVector = appIcon(AppIconRole.WARNING),
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Stories unavailable",
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = state.storiesError.orEmpty(),
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = onRetryStories,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.buttonContainer,
+                                    contentColor = colors.textPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("instagram_stories_retry_button")
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = appIcon(AppIconRole.WARNING),
-                                        contentDescription = null,
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Stories unavailable",
-                                            color = colors.textPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = state.storiesError.orEmpty(),
-                                            color = colors.textSecondary,
-                                            fontSize = 12.sp,
-                                            lineHeight = 16.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Button(
-                                        onClick = onRetryStories,
-                                        shape = CircleShape,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.buttonContainer,
-                                            contentColor = colors.textPrimary
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("instagram_stories_retry_button")
-                                    ) {
-                                        Text(
-                                            text = "Retry",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Retry",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
@@ -846,7 +813,7 @@ private fun InstagramFeedTabContent(
             }
 
             if (state.feedIssue.kind != InstagramIssueKind.NONE && state.feedPosts.isEmpty()) {
-                item(key = "feed_issue") {
+                item(key = "feed_issue", contentType = "feed_issue") {
                     val needsAuth = state.feedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                         state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
                     Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 8.dp)) {
@@ -865,7 +832,7 @@ private fun InstagramFeedTabContent(
                     }
                 }
             } else if (state.isFeedLoading && state.feedPosts.isEmpty()) {
-                item(key = "feed_loading") {
+                item(key = "feed_loading", contentType = "feed_loading") {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                         contentAlignment = Alignment.Center
@@ -874,7 +841,7 @@ private fun InstagramFeedTabContent(
                     }
                 }
             } else if (state.feedPosts.isEmpty()) {
-                item(key = "feed_empty") {
+                item(key = "feed_empty", contentType = "feed_empty") {
                     Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 8.dp)) {
                         InstagramNoticeCard(
                             title = "Feed is Empty",
@@ -887,7 +854,11 @@ private fun InstagramFeedTabContent(
                     }
                 }
             } else {
-                items(state.feedPosts, key = { it.id }) { post ->
+                items(
+                    items = state.feedPosts,
+                    key = { it.id },
+                    contentType = { if (it.isCarousel) "carousel_post" else if (it.isVideo) "video_post" else "photo_post" }
+                ) { post ->
                     InstagramPostCard(
                         post = post,
                         userAgent = state.session.userAgent,
@@ -895,7 +866,6 @@ private fun InstagramFeedTabContent(
                         accent = accent,
                         blurCovers = blurCovers,
                         isTogglingBookmark = post.id in state.togglingSaveIds,
-                        isInlineVideoActive = post.id == activeInlineVideoPostId,
                         isMuted = isFeedMuted,
                         onToggleMute = { isFeedMuted = !isFeedMuted },
                         onOpenProfile = onOpenProfile,
@@ -907,7 +877,7 @@ private fun InstagramFeedTabContent(
             }
 
             if (state.isFeedLoadingMore) {
-                item(key = "feed_loading_more") {
+                item(key = "feed_loading_more", contentType = "feed_footer") {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         contentAlignment = Alignment.Center
@@ -916,7 +886,7 @@ private fun InstagramFeedTabContent(
                     }
                 }
             } else if (state.feedPosts.isNotEmpty() && state.feedIssue.kind != InstagramIssueKind.NONE) {
-                item(key = "feed_pagination_error") {
+                item(key = "feed_pagination_error", contentType = "feed_footer") {
                     val needsAuth = state.feedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                         state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
                     Box(
@@ -963,7 +933,7 @@ private fun InstagramFeedTabContent(
                     }
                 }
             } else if (state.feedPosts.isNotEmpty() && state.feedMoreAvailable) {
-                item(key = "feed_load_more_footer") {
+                item(key = "feed_load_more_footer", contentType = "feed_footer") {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         contentAlignment = Alignment.Center
@@ -1003,15 +973,14 @@ private fun InstagramSavedTabContent(
     onOpenPost: (InstagramPost) -> Unit,
     onReAuth: () -> Unit
 ) {
-    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val pullState = rememberPullToRefreshState()
-    val rows = remember(state.savedPosts) { state.savedPosts.chunked(3) }
 
     val shouldLoadMore by remember {
         derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            val total = listState.layoutInfo.totalItemsCount
-            total > 0 && lastVisible >= total - 2
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = gridState.layoutInfo.totalItemsCount
+            total > 0 && lastVisible >= (total - 6).coerceAtLeast(0)
         }
     }
     LaunchedEffect(
@@ -1049,131 +1018,145 @@ private fun InstagramSavedTabContent(
         modifier = Modifier.fillMaxSize()
     ) {
         val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
-        LazyColumn(
-            state = listState,
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            state = gridState,
             contentPadding = PaddingValues(
-                start = SettingsTokens.PageGutter,
-                end = SettingsTokens.PageGutter,
-                top = 6.dp,
+                start = 2.dp,
+                end = 2.dp,
+                top = 2.dp,
                 bottom = if (isRadialNavEnabled) 84.dp else 28.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxSize().testTag("instagram_saved_list")
         ) {
             if (state.savedIssue.kind != InstagramIssueKind.NONE && state.savedPosts.isEmpty()) {
-                item(key = "saved_issue") {
+                item(
+                    key = "saved_issue",
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "notice"
+                ) {
                     val needsAuth = state.savedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                         state.savedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
-                    InstagramNoticeCard(
-                        title = when (state.savedIssue.kind) {
-                            InstagramIssueKind.AUTH_REQUIRED -> "Session Expired"
-                            InstagramIssueKind.CHALLENGE_REQUIRED -> "Verification Required"
-                            InstagramIssueKind.RATE_LIMITED -> "Rate Limited"
-                            else -> "Could Not Load Bookmarks"
-                        },
-                        subtitle = state.savedIssue.message,
-                        actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
-                        onAction = if (needsAuth) onReAuth else onRefresh,
-                        colors = colors
-                    )
+                    Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 12.dp)) {
+                        InstagramNoticeCard(
+                            title = when (state.savedIssue.kind) {
+                                InstagramIssueKind.AUTH_REQUIRED -> "Session Expired"
+                                InstagramIssueKind.CHALLENGE_REQUIRED -> "Verification Required"
+                                InstagramIssueKind.RATE_LIMITED -> "Rate Limited"
+                                else -> "Could Not Load Bookmarks"
+                            },
+                            subtitle = state.savedIssue.message,
+                            actionLabel = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
+                            onAction = if (needsAuth) onReAuth else onRefresh,
+                            colors = colors
+                        )
+                    }
                 }
             } else if (state.isSavedLoading && state.savedPosts.isEmpty()) {
-                item(key = "saved_loading") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = colors.textPrimary)
-                    }
+                items(
+                    count = 12,
+                    key = { "saved_skeleton_$it" },
+                    contentType = { "skeleton_tile" }
+                ) { idx ->
+                    InstagramGridSkeletonTile(staggerIndex = idx)
                 }
-            } else if (rows.isEmpty()) {
-                item(key = "saved_empty") {
-                    InstagramNoticeCard(
-                        title = stringResource(R.string.instagram_saved_empty_title),
-                        subtitle = stringResource(R.string.instagram_saved_empty_hint),
-                        actionLabel = "Refresh",
-                        onAction = onRefresh,
-                        colors = colors,
-                        useInstagramIcon = true
-                    )
+            } else if (state.savedPosts.isEmpty()) {
+                item(
+                    key = "saved_empty",
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "notice"
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 12.dp)) {
+                        InstagramNoticeCard(
+                            title = stringResource(R.string.instagram_saved_empty_title),
+                            subtitle = stringResource(R.string.instagram_saved_empty_hint),
+                            actionLabel = "Refresh",
+                            onAction = onRefresh,
+                            colors = colors,
+                            useInstagramIcon = true
+                        )
+                    }
                 }
             } else {
-                items(rows.size, key = { rows[it].first().id }) { rowIndex ->
-                    val rowItems = rows[rowIndex]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        rowItems.forEach { post ->
-                            InstagramGridTile(
-                                post = post,
-                                colors = colors,
-                                blurCovers = blurCovers,
-                                onClick = { onOpenPost(post) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat(3 - rowItems.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
+                items(
+                    items = state.savedPosts,
+                    key = { it.id },
+                    contentType = { "saved_grid_tile" }
+                ) { post ->
+                    InstagramGridTile(
+                        post = post,
+                        colors = colors,
+                        blurCovers = blurCovers,
+                        onClick = { onOpenPost(post) }
+                    )
                 }
             }
 
             if (state.isSavedLoadingMore) {
-                item(key = "saved_loading_more") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = colors.textPrimary, modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
-                    }
+                items(
+                    count = 3,
+                    key = { "saved_more_skeleton_$it" },
+                    contentType = { "skeleton_tile" }
+                ) { idx ->
+                    InstagramGridSkeletonTile(staggerIndex = idx)
                 }
             } else if (state.savedPosts.isNotEmpty() && state.savedIssue.kind != InstagramIssueKind.NONE) {
-                item(key = "saved_pagination_error") {
+                item(
+                    key = "saved_pagination_error",
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "footer"
+                ) {
                     val needsAuth = state.savedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
                         state.savedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
-                    GroupedCard(
-                        colors = colors,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Box(modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 10.dp)) {
+                        GroupedCard(
+                            colors = colors,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
                         ) {
-                            Text(
-                                text = state.savedIssue.message.ifBlank { "Could not load more posts." },
-                                color = colors.textSecondary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 16.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                onClick = if (needsAuth) onReAuth else onLoadMore,
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.buttonContainer,
-                                    contentColor = colors.textPrimary
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("instagram_saved_retry_more_button")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
+                                    text = state.savedIssue.message.ifBlank { "Could not load more posts." },
+                                    color = colors.textSecondary,
                                     fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Button(
+                                    onClick = if (needsAuth) onReAuth else onLoadMore,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.buttonContainer,
+                                        contentColor = colors.textPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("instagram_saved_retry_more_button")
+                                ) {
+                                    Text(
+                                        text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else stringResource(R.string.instagram_retry),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
                 }
             } else if (state.savedPosts.isNotEmpty() && state.savedMoreAvailable) {
-                item(key = "saved_load_more_footer") {
+                item(
+                    key = "saved_load_more_footer",
+                    span = { GridItemSpan(maxLineSpan) },
+                    contentType = "footer"
+                ) {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Button(

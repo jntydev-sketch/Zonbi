@@ -24,8 +24,9 @@ object InstagramClient {
     private const val IG_WEB_APP_ID = "936619743392459"
     private const val IG_ASBD_ID = "129477"
     private const val MIN_REQUEST_INTERVAL_MS = 450L
+    const val CACHE_TTL_MS = 60L * 60L * 1000L
     private const val BOOTSTRAP_CACHE_TTL_MS = 15_000L
-    private const val DOC_IDS_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+    private const val DOC_IDS_CACHE_TTL_MS = CACHE_TTL_MS
     private const val MAX_BUNDLE_SCAN_COUNT = 10
 
     private val requestMutex = Mutex()
@@ -56,11 +57,24 @@ object InstagramClient {
     private var cachedBridgeStoriesUserId: String = ""
     @Volatile
     private var cachedBridgeStoriesAtMs: Long = 0L
+    @Volatile
+    private var lastCacheResetAtMs: Long = System.currentTimeMillis()
     private val bridgePageSeq = java.util.concurrent.atomic.AtomicLong(1L)
 
     private val emptyFormBody = "".toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
-    fun clearCache() {
+    fun evictExpiredCacheIfNeeded(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val ctx = InstagramSessionStore.getAppContext()
+        val persistedExpired = ctx != null && InstagramSessionStore.isCacheExpired(ctx, nowMs)
+        val memoryExpired = (nowMs - lastCacheResetAtMs) >= CACHE_TTL_MS
+        if (persistedExpired || memoryExpired) {
+            clearCache(nowMs)
+            return true
+        }
+        return false
+    }
+
+    fun clearCache(nowMs: Long = System.currentTimeMillis()) {
         cachedBootstrapUserId = ""
         cachedBootstrap = null
         cachedDocIds = InstagramDiscoveredDocIds()
@@ -69,6 +83,7 @@ object InstagramClient {
         cachedBridgeStories = null
         cachedBridgeStoriesUserId = ""
         cachedBridgeStoriesAtMs = 0L
+        lastCacheResetAtMs = nowMs
         InstagramWebBridge.destroy()
     }
 
@@ -1672,30 +1687,47 @@ object InstagramClient {
     suspend fun toggleSavePost(
         session: InstagramSession,
         mediaId: String,
-        shouldSave: Boolean
+        shouldSave: Boolean,
+        postCode: String = ""
     ): InstagramApiResult<Boolean> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val numericId = mediaId.substringBefore('_').trim()
         if (numericId.isBlank()) return InstagramApiResult.Error("Invalid post ID.")
         val activeSession = ensureWebSessionReady(session)
         val action = if (shouldSave) "save" else "unsave"
-        val url = "$BASE_URL/api/v1/web/save/$numericId/$action/"
-        val rawRes = executeJsonPost(url, activeSession, highPriority = true)
-        val effectiveRes = if (rawRes is InstagramApiResult.Error) {
-            bridgePostJson(url, activeSession) ?: rawRes
-        } else {
-            rawRes
-        }
-        return when (effectiveRes) {
-            is InstagramApiResult.Success -> {
-                val ok = effectiveRes.data.optString("status").equals("ok", ignoreCase = true)
-                if (ok) InstagramApiResult.Success(shouldSave)
-                else InstagramApiResult.Error("Could not update bookmark on Instagram.")
+        val cleanCode = postCode.trim()
+        val referer = if (cleanCode.isNotBlank()) "$BASE_URL/p/$cleanCode/" else "$BASE_URL/"
+        val candidateUrls = listOf(
+            "$BASE_URL/api/v1/web/save/$numericId/$action/",
+            "$BASE_URL/api/v1/media/$numericId/$action/"
+        )
+        var lastError: InstagramApiResult<JSONObject>? = null
+        for (url in candidateUrls) {
+            val rawRes = executeJsonPost(url, activeSession, referer = referer, highPriority = true)
+            val effectiveRes = if (rawRes is InstagramApiResult.Error) {
+                bridgePostJson(url, activeSession) ?: rawRes
+            } else {
+                rawRes
             }
-            is InstagramApiResult.AuthRequired -> effectiveRes
-            is InstagramApiResult.ChallengeRequired -> effectiveRes
-            is InstagramApiResult.RateLimited -> effectiveRes
-            is InstagramApiResult.Error -> effectiveRes
+            when (effectiveRes) {
+                is InstagramApiResult.Success -> {
+                    val ok = effectiveRes.data.optString("status").equals("ok", ignoreCase = true)
+                    if (ok) return InstagramApiResult.Success(shouldSave)
+                    lastError = effectiveRes
+                }
+                is InstagramApiResult.AuthRequired,
+                is InstagramApiResult.ChallengeRequired,
+                is InstagramApiResult.RateLimited -> {
+                    return effectiveRes
+                }
+                is InstagramApiResult.Error -> {
+                    lastError = effectiveRes
+                }
+            }
+        }
+        return when (val err = lastError) {
+            is InstagramApiResult.Error -> err
+            else -> InstagramApiResult.Error("Could not update bookmark on Instagram.")
         }
     }
 

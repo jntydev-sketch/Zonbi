@@ -94,6 +94,7 @@ data class InstagramPost(
     val takenAtSeconds: Long = 0L,
     val likeCount: Long = 0L,
     val commentCount: Long = 0L,
+    val shareCount: Long = 0L,
     val mediaItems: List<InstagramMediaItem> = emptyList(),
     val hasLiked: Boolean = false,
     val hasSaved: Boolean = false,

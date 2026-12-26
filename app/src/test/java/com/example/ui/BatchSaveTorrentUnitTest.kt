@@ -75,14 +75,14 @@ class BatchSaveTorrentUnitTest {
         val actorNames = listOf(actor).map { it.name }
         val studioNames = listOf(studio).map { it.name }
 
-        val queries = com.example.network.torrent.QueryBuilder.buildCascadeQueries(
+        val queries = com.example.network.torrent.Xxxclub.buildFastQueries(
             title = sceneTitle,
             actors = actorNames,
             studios = studioNames,
             dateStr = "24 03 05"
         )
 
-        assertTrue(queries.isNotEmpty())
-        assertTrue(queries.contains("Angela White Brazzers 24 03 05"))
+        assertEquals(1, queries.size)
+        assertEquals("BrazzersNetwork 24 03 05 Angela White", queries.first())
     }
 }

@@ -974,7 +974,6 @@ fun SettingsScreen(
                                 SettingsIntegrationsHub(
                                     currentSettings = currentSettings,
                                     onNavigateTo = { navigateToSection(it) },
-                                    onUpdateSettings = { transform -> viewModel.updateSettings(transform) },
                                     modifier = contentModifier
                                 )
                             }

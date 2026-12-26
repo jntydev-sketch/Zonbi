@@ -1,8 +1,20 @@
 package com.example.ui.screens.instagram
 
+import android.content.Context
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,9 +22,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,29 +36,35 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,7 +78,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.decode.DataSource
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.R
 import com.example.network.InstagramClient
 import com.example.network.InstagramPost
@@ -70,6 +92,8 @@ import com.example.ui.components.SettingsColors
 import com.example.ui.components.SettingsDivider
 import com.example.ui.components.SettingsModalBottomSheet
 import com.example.ui.components.SettingsSectionHeader
+import com.example.ui.components.rememberSceneCoverRevealAlphaState
+import com.example.ui.components.sharedShimmerBackground
 import com.example.ui.theme.LocalBetaTestPrivacy
 import com.example.ui.theme.icons.AppIconRole
 import com.example.ui.theme.icons.appIcon
@@ -195,6 +219,101 @@ internal fun InstagramStoryTrayItem(
     }
 }
 
+@Composable
+internal fun InstagramVideoScrubBar(
+    positionMs: Long,
+    durationMs: Long,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+    onScrubStart: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinish: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeFraction = if (isScrubbing) {
+        scrubFraction.coerceIn(0f, 1f)
+    } else if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val barHeight by animateDpAsState(
+        targetValue = if (isScrubbing) 4.dp else 2.5.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "ig_scrub_height"
+    )
+    var dragFraction by remember { mutableFloatStateOf(activeFraction) }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .pointerInput(durationMs) {
+                if (durationMs <= 0L) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val width = size.width.coerceAtLeast(1)
+                        val startFrac = (offset.x / width.toFloat()).coerceIn(0f, 1f)
+                        dragFraction = startFrac
+                        onScrubStart(startFrac)
+                    },
+                    onDragEnd = {
+                        onScrubFinish((dragFraction * durationMs).toLong().coerceIn(0L, durationMs))
+                    },
+                    onDragCancel = {
+                        onScrubFinish((dragFraction * durationMs).toLong().coerceIn(0L, durationMs))
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val width = size.width.coerceAtLeast(1)
+                        val next = (dragFraction + dragAmount / width.toFloat()).coerceIn(0f, 1f)
+                        dragFraction = next
+                        onScrubChange(next)
+                    }
+                )
+            }
+    ) {
+        AnimatedVisibility(
+            visible = isScrubbing && durationMs > 0L,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(bottom = 6.dp)
+        ) {
+            val previewMs = (activeFraction * durationMs).toLong()
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 10.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "${formatInstagramDuration(previewMs)} / ${formatInstagramDuration(durationMs)}",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .height(barHeight)
+                .background(Color.White.copy(alpha = 0.28f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(activeFraction)
+                    .background(Color.White)
+            )
+        }
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun InstagramPostCard(
@@ -204,7 +323,6 @@ internal fun InstagramPostCard(
     accent: Color,
     blurCovers: Boolean,
     isTogglingBookmark: Boolean,
-    isInlineVideoActive: Boolean,
     isMuted: Boolean,
     onToggleMute: () -> Unit,
     onOpenProfile: (String) -> Unit,
@@ -223,12 +341,14 @@ internal fun InstagramPostCard(
     val activeAspect by animateFloatAsState(targetValue = targetAspect, label = "post_aspect")
     var captionExpanded by remember(post.id) { mutableStateOf(false) }
     var captionOverflowed by remember(post.id) { mutableStateOf(false) }
-
-    LaunchedEffect(post.id, isInlineVideoActive) {
-        if (isInlineVideoActive && post.mediaItems.any { it.isVideo && it.dashManifest.isBlank() }) {
-            onUpgradeMedia(post)
-        }
-    }
+    var isVideoStarted by remember(post.id, pagerState.currentPage) { mutableStateOf(false) }
+    var isVideoPaused by remember(post.id, pagerState.currentPage) { mutableStateOf(true) }
+    var videoReady by remember(post.id, pagerState.currentPage) { mutableStateOf(false) }
+    var videoPosMs by remember(post.id, pagerState.currentPage) { mutableLongStateOf(0L) }
+    var videoDurMs by remember(post.id, pagerState.currentPage) { mutableLongStateOf(0L) }
+    var seekRequestMs by remember(post.id, pagerState.currentPage) { mutableStateOf<Long?>(null) }
+    var isScrubbing by remember(post.id, pagerState.currentPage) { mutableStateOf(false) }
+    var scrubFraction by remember(post.id, pagerState.currentPage) { mutableFloatStateOf(0f) }
 
     Column(
         modifier = modifier
@@ -293,42 +413,99 @@ internal fun InstagramPostCard(
             }
         }
 
-        // Full-bleed edge-to-edge media pager (zero side gaps)
+        // Full-bleed edge-to-edge media pager (zero side gaps, NO autoplay)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(activeAspect)
                 .background(Color.Black)
-                .clickable { onOpenMedia(post) }
         ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
                 val item = post.mediaItems.getOrNull(pageIndex) ?: return@HorizontalPager
-                val showVideo = item.isVideo &&
-                    isInlineVideoActive &&
-                    pagerState.currentPage == pageIndex &&
+                val hasPlayableVideo = item.isVideo &&
                     (item.videoUrl.isNotBlank() || item.dashManifest.isNotBlank())
+                val showVideoSurface = hasPlayableVideo &&
+                    isVideoStarted &&
+                    pagerState.currentPage == pageIndex
 
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (hasPlayableVideo) {
+                                if (!isVideoStarted) {
+                                    isVideoStarted = true
+                                    isVideoPaused = false
+                                    if (post.mediaItems.any { it.isVideo && it.dashManifest.isBlank() }) {
+                                        onUpgradeMedia(post)
+                                    }
+                                } else {
+                                    isVideoPaused = !isVideoPaused
+                                }
+                            } else {
+                                onOpenMedia(post)
+                            }
+                        }
+                ) {
                     var imageFailed by remember(item.imageUrl) { mutableStateOf(false) }
+                    var imageLoaded by remember(item.imageUrl) { mutableStateOf(false) }
+                    var wasMemHit by remember(item.imageUrl) { mutableStateOf(false) }
+                    val imageAlphaState = rememberSceneCoverRevealAlphaState(
+                        isImageLoaded = imageLoaded,
+                        isImageError = imageFailed,
+                        wasMemoryCacheHit = wasMemHit,
+                        label = "ig_feed_img_alpha"
+                    )
+                    val showThumbShimmer by remember(item.imageUrl) {
+                        derivedStateOf { imageAlphaState.value < 0.99f }
+                    }
+
+                    // Keep thumbnail visible until video is ready (zero black flash)
                     if (item.imageUrl.isNotBlank() && !imageFailed) {
+                        if (showThumbShimmer && !showVideoSurface) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = 1f - imageAlphaState.value }
+                                    .sharedShimmerBackground()
+                            )
+                        }
                         AsyncImage(
-                            model = remember(item.imageUrl) {
+                            model = remember(item.imageUrl, ctx) {
                                 ImageRequest.Builder(ctx)
                                     .data(item.imageUrl)
-                                    .crossfade(180)
+                                    .size(1080, 1350)
+                                    .precision(Precision.INEXACT)
+                                    .allowHardware(true)
+                                    .crossfade(false)
                                     .build()
                             },
-                            onError = { imageFailed = true },
+                            onSuccess = { state ->
+                                if (state.result.dataSource == DataSource.MEMORY_CACHE) {
+                                    wasMemHit = true
+                                }
+                                imageLoaded = true
+                            },
+                            onError = {
+                                imageLoaded = true
+                                imageFailed = true
+                            },
                             contentDescription = post.caption.take(80).ifBlank { post.owner.username },
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = if (showVideoSurface && videoReady) 0f else imageAlphaState.value
+                                }
                                 .privacyImageBlur(enabled = shouldBlur)
                         )
-                    } else if (!showVideo) {
+                    } else if (!showVideoSurface) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -343,22 +520,35 @@ internal fun InstagramPostCard(
                             )
                         }
                     }
-                    if (showVideo) {
+
+                    if (showVideoSurface) {
                         InstagramExoVideoSurface(
                             videoUrl = item.videoUrl,
                             dashManifest = item.dashManifest,
                             userAgent = userAgent,
                             isMuted = isMuted,
-                            isPaused = false,
+                            isPaused = isVideoPaused,
                             blur = shouldBlur,
+                            loopVideo = true,
+                            seekToRequestMs = seekRequestMs,
+                            onSeekApplied = { seekRequestMs = null },
+                            onPlaybackStateChanged = { ready, _, _, posMs, durMs ->
+                                if (ready) videoReady = true
+                                if (!isScrubbing) {
+                                    videoPosMs = posMs
+                                    videoDurMs = durMs
+                                }
+                            },
                             resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else if (item.isVideo) {
+                    }
+
+                    if (hasPlayableVideo && (!isVideoStarted || isVideoPaused)) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(52.dp)
+                                .size(54.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.56f)),
                             contentAlignment = Alignment.Center
@@ -372,12 +562,12 @@ internal fun InstagramPostCard(
                         }
                     }
 
-                    if (showVideo) {
+                    if (showVideoSurface) {
                         IconButton(
                             onClick = onToggleMute,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(6.dp)
+                                .padding(end = 6.dp, bottom = 14.dp)
                                 .testTag("instagram_inline_mute_${post.id}")
                         ) {
                             Box(
@@ -399,6 +589,26 @@ internal fun InstagramPostCard(
                                 )
                             }
                         }
+
+                        InstagramVideoScrubBar(
+                            positionMs = videoPosMs,
+                            durationMs = videoDurMs,
+                            isScrubbing = isScrubbing,
+                            scrubFraction = scrubFraction,
+                            onScrubStart = { frac ->
+                                isScrubbing = true
+                                scrubFraction = frac
+                            },
+                            onScrubChange = { frac ->
+                                scrubFraction = frac
+                            },
+                            onScrubFinish = { targetMs ->
+                                seekRequestMs = targetMs
+                                videoPosMs = targetMs
+                                isScrubbing = false
+                            },
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
                     }
                 }
             }
@@ -422,7 +632,7 @@ internal fun InstagramPostCard(
             }
         }
 
-        // Bottom bar: Heart + Likes count, Comment + Comments count, and Saved bookmark button
+        // Bottom bar: Heart + Likes, Comment + Comments, Share + Shares, and Saved bookmark button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -476,6 +686,29 @@ internal fun InstagramPostCard(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = post.code.isNotBlank()) {
+                            shareInstagramPost(ctx, post)
+                        }
+                        .testTag("instagram_share_${post.id}")
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_share),
+                        contentDescription = stringResource(R.string.instagram_shares_cd),
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = formatCompactCount(post.shareCount),
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             IconButton(
@@ -504,6 +737,12 @@ internal fun InstagramPostCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = spring(
+                            stiffness = Spring.StiffnessMediumLow,
+                            dampingRatio = Spring.DampingRatioNoBouncy
+                        )
+                    )
                     .clickable(enabled = captionOverflowed || captionExpanded) {
                         captionExpanded = !captionExpanded
                     }
@@ -535,11 +774,66 @@ internal fun InstagramPostCard(
                 }
             }
         } else {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
         }
-
-        SettingsDivider(colors = colors)
     }
+}
+
+@Composable
+private fun InstagramMediaBadgeIcon(
+    imageVector: ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    padding: Dp = 6.dp
+) {
+    Box(
+        modifier = modifier
+            .padding(padding)
+            .size(24.dp)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.45f),
+                            Color.Black.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width / 2f, size.height / 2f + 1.5f),
+                        radius = size.minDimension * 0.65f
+                    )
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = imageVector,
+            contentDescription = null,
+            tint = Color.Black.copy(alpha = 0.55f),
+            modifier = Modifier
+                .offset(x = 0.5.dp, y = 1.25.dp)
+                .size(20.dp)
+        )
+        Icon(
+            imageVector = imageVector,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+internal fun InstagramGridSkeletonTile(
+    staggerIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(4f / 5f)
+            .clip(RoundedCornerShape(3.dp))
+            .sharedShimmerBackground(staggerIndex = staggerIndex)
+    )
 }
 
 @Composable
@@ -552,39 +846,78 @@ internal fun InstagramGridTile(
 ) {
     val isBetaPrivacy = LocalBetaTestPrivacy.current
     val ctx = LocalContext.current
+    val thumbUrl = post.coverUrl
+    val thumbRequest = remember(thumbUrl, ctx) {
+        ImageRequest.Builder(ctx)
+            .data(thumbUrl)
+            .size(380, 475)
+            .precision(Precision.INEXACT)
+            .allowHardware(true)
+            .crossfade(false)
+            .build()
+    }
+    var isLoaded by remember(thumbUrl) { mutableStateOf(false) }
+    var isError by remember(thumbUrl) { mutableStateOf(false) }
+    var wasMemoryCacheHit by remember(thumbUrl) { mutableStateOf(false) }
+    val imageAlphaState = rememberSceneCoverRevealAlphaState(
+        isImageLoaded = isLoaded,
+        isImageError = isError,
+        wasMemoryCacheHit = wasMemoryCacheHit,
+        label = "ig_grid_cell_img_alpha"
+    )
+    val showShimmer by remember(thumbUrl) {
+        derivedStateOf { imageAlphaState.value < 0.99f }
+    }
+
     Box(
         modifier = modifier
-            .aspectRatio(0.8f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.buttonContainer)
+            .fillMaxWidth()
+            .aspectRatio(4f / 5f)
+            .clip(RoundedCornerShape(3.dp))
+            .background(colors.cardContainer)
             .clickable(onClick = onClick)
             .testTag("instagram_grid_tile_${post.id}")
     ) {
-        var tileFailed by remember(post.coverUrl) { mutableStateOf(false) }
-        if (post.coverUrl.isNotBlank() && !tileFailed) {
+        if (showShimmer && !isError && thumbUrl.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 1f - imageAlphaState.value }
+                    .sharedShimmerBackground()
+            )
+        }
+        if (thumbUrl.isNotBlank() && !isError) {
             AsyncImage(
-                model = remember(post.coverUrl) {
-                    ImageRequest.Builder(ctx)
-                        .data(post.coverUrl)
-                        .crossfade(160)
-                        .build()
+                model = thumbRequest,
+                onSuccess = { state ->
+                    if (state.result.dataSource == DataSource.MEMORY_CACHE) {
+                        wasMemoryCacheHit = true
+                    }
+                    isLoaded = true
+                    isError = false
                 },
-                onError = { tileFailed = true },
+                onError = {
+                    isLoaded = true
+                    isError = true
+                },
                 contentDescription = post.caption.take(60).ifBlank { post.owner.username },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer { alpha = imageAlphaState.value }
                     .privacyImageBlur(enabled = blurCovers || isBetaPrivacy)
             )
         } else {
             Box(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.cardContainer),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = appIcon(AppIconRole.GALLERY),
                     contentDescription = null,
-                    tint = colors.textSecondary,
+                    tint = colors.textSecondary.copy(alpha = 0.45f),
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -593,28 +926,18 @@ internal fun InstagramGridTile(
             val badgeRole = when {
                 post.isCarousel -> AppIconRole.CAROUSEL
                 post.isReel -> AppIconRole.VIDEO_LIBRARY
-                else -> AppIconRole.PLAY
+                else -> AppIconRole.VIDEOCAM
             }
             val badgeCd = when {
                 post.isCarousel -> R.string.instagram_carousel_tile_cd
                 post.isReel -> R.string.instagram_reel_tile_cd
                 else -> R.string.instagram_video_tile_cd
             }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .padding(4.dp)
-            ) {
-                Icon(
-                    imageVector = appIcon(badgeRole),
-                    contentDescription = stringResource(badgeCd),
-                    tint = Color.White,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
+            InstagramMediaBadgeIcon(
+                imageVector = appIcon(badgeRole, isActive = true),
+                contentDescription = stringResource(badgeCd),
+                modifier = Modifier.align(Alignment.TopEnd)
+            )
         }
     }
 }
@@ -899,7 +1222,7 @@ internal fun InstagramAccountSheet(
                 SettingsDivider(colors = colors)
                 SettingsBottomSheetOptionRow(
                     title = stringResource(R.string.instagram_sign_out),
-                    subtitle = "Removes encrypted cookies from this device only",
+                    subtitle = "Clears encrypted cookies from this device and cloud sync",
                     iconRole = AppIconRole.DELETE,
                     danger = true,
                     onClick = { showSignOutConfirm = true },
@@ -972,5 +1295,28 @@ internal fun formatInstagramRelativeTime(takenAtSeconds: Long): String {
         hours < 24 -> "${hours}h"
         days < 7 -> "${days}d"
         else -> "${days / 7}w"
+    }
+}
+
+internal fun formatInstagramDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
+}
+
+internal fun shareInstagramPost(context: Context, post: InstagramPost) {
+    if (post.code.isBlank()) return
+    val url = if (post.isReel) {
+        "${InstagramClient.BASE_URL}/reel/${post.code}/"
+    } else {
+        "${InstagramClient.BASE_URL}/p/${post.code}/"
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, url)
+    }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, null))
     }
 }

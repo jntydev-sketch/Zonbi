@@ -48,7 +48,7 @@ class GoonyApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         StashDbApiService.initialize(this)
         com.example.network.ManhwaReadScraper.initialize(this)
-        com.example.network.torrent.TorrentScraper.initialize(this)
+        com.example.network.torrent.Xxxclub.initialize(this)
         com.example.util.CentralCacheRegistry.registerClearable {
             com.example.ui.components.StudioLogoContrastAnalyzer.clearMemoryCache()
             com.example.ui.components.SceneDominantColorExtractor.clearMemoryCache()

@@ -5771,6 +5771,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (isAuth && savedEkentaiSession.isNotBlank()) {
                 restoreEKentaiSessionFromSupabaseIfPresent(savedEkentaiSession)
             }
+            com.example.network.InstagramSessionStore.onSessionCloudSyncRequested = { igSession ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    syncInstagramSessionToSupabaseIfAuthenticated(igSession)
+                }
+            }
+            val savedInstagramSessionEnc = p.getString("sb_instagram_session_enc", "").orEmpty()
+            if (isAuth && savedInstagramSessionEnc.isNotBlank() && userId.isNotBlank()) {
+                restoreInstagramSessionFromSupabaseIfPresent(userId, savedInstagramSessionEnc)
+            }
             isAuth
         } catch (_: Exception) {
             false
@@ -5865,6 +5874,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (session.ekentaiSessionJson.isNotBlank()) {
                     putString("sb_ekentai_session", session.ekentaiSessionJson)
                 }
+                if (session.instagramSessionEnc.isNotBlank()) {
+                    putString("sb_instagram_session_enc", session.instagramSessionEnc)
+                }
             }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             editor.apply()
@@ -5873,6 +5885,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (session.ekentaiSessionJson.isNotBlank()) {
             restoreEKentaiSessionFromSupabaseIfPresent(session.ekentaiSessionJson)
+        }
+        if (session.instagramSessionEnc.isNotBlank() && resolvedUserId.isNotBlank()) {
+            restoreInstagramSessionFromSupabaseIfPresent(resolvedUserId, session.instagramSessionEnc)
         }
     }
 
@@ -6374,6 +6389,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             accessToken = activeToken,
                             ekentaiSessionJson = localSessionJson
                         )
+                    }
+                }
+                val cloudInstagramSessionEnc = cloudProfile.instagramSessionEnc.trim()
+                if (cloudInstagramSessionEnc.isNotBlank()) {
+                    supabasePrefs().edit()
+                        .putString("sb_instagram_session_enc", cloudInstagramSessionEnc)
+                        .apply()
+                    restoreInstagramSessionFromSupabaseIfPresent(activeUserId, cloudInstagramSessionEnc)
+                } else {
+                    val localIg = com.example.network.InstagramSessionStore.load(getApplication())
+                    if (localIg.isLoggedIn) {
+                        val enc = com.example.network.InstagramSessionStore.exportCompactEncryptedForCloud(activeUserId, localIg)
+                        if (enc.isNotBlank()) {
+                            supabasePrefs().edit()
+                                .putString("sb_instagram_session_enc", enc)
+                                .apply()
+                            com.example.network.SupabaseSyncService.updateUserInstagramSession(
+                                projectUrl = state.projectUrl,
+                                apiKey = state.publishableKey,
+                                accessToken = activeToken,
+                                encryptedPayload = enc
+                            )
+                        }
                     }
                 }
             }
@@ -7146,6 +7184,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncEKentaiSessionToSupabaseIfAuthenticated()
             }
         }
+        if (session.instagramSessionEnc.isNotBlank()) {
+            restoreInstagramSessionFromSupabaseIfPresent(session.userId, session.instagramSessionEnc)
+        } else {
+            val localIg = com.example.network.InstagramSessionStore.load(getApplication())
+            if (localIg.isLoggedIn) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    syncInstagramSessionToSupabaseIfAuthenticated(localIg)
+                }
+            }
+        }
     }
 
     fun supabaseVerifyEmailOtp(rawEmail: String, rawOtp: String) {
@@ -7564,6 +7612,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .remove("sb_sync_blocked")
             .remove("sb_storage_backend")
             .remove("sb_ekentai_session")
+            .remove("sb_instagram_session_enc")
             .putBoolean("sb_awaiting_confirm", false)
             .commit()
 
@@ -8695,8 +8744,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         urlHD: String = "",
         url4K: String = ""
     ): com.example.network.torrent.TorrentSearchResult? {
-        val cleanTitle = com.example.network.torrent.QueryBuilder.cleanTitle(title)
-        val javMatch = com.example.network.torrent.QueryBuilder.extractJavMatch(title)
+        val cleanTitle = com.example.network.torrent.Xxxclub.cleanTitle(title)
+        val javMatch = com.example.network.torrent.Xxxclub.extractJavCode(title)
 
         val directExtractCandidate = listOf(title, urlHD, url4K)
             .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
@@ -8713,55 +8762,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (directExtractCandidate != null) {
             val directUrlMatch = XXXCLUB_DIRECT_URL_REGEX
                 .find(directExtractCandidate)?.value ?: directExtractCandidate
-            val directRes = com.example.network.torrent.TorrentScraper.directExtract(directUrlMatch, getApplication())
+            val directRes = com.example.network.torrent.Xxxclub.directExtract(directUrlMatch, getApplication())
             if (directRes != null && directRes.hasResult) return directRes
         }
 
-        // Step 2: JAV mode
+        // Step 2: JAV mode (Sukebei — untouched)
         if (javMatch != null) {
-            val sukebeiRes = com.example.network.torrent.TorrentScraper.searchSukebei(javMatch, getApplication())
+            val sukebeiRes = com.example.network.torrent.Xxxclub.searchSukebei(javMatch, getApplication())
             return if (sukebeiRes.hasResult) sukebeiRes else null
         }
 
-        // Step 3: XXXClub search (western) — route to selected engine
+        // Step 3: xxxclub.kt fast western search
         val actorNames = selectedActors.map { it.name }
         val studioNames = selectedStudios.map { it.name }
-        val activeEngine = runCatching { repository.getSettingsOnce().torrentSearchEngine }
-            .getOrDefault(settings.value.torrentSearchEngine)
-
-        if (activeEngine == com.example.network.torrent.Xxxclub.ENGINE_FAST) {
-            val fastRes = com.example.network.torrent.Xxxclub.search(
-                title = title,
-                actors = actorNames,
-                studios = studioNames,
-                assignedDateMs = assignedDate,
-                context = getApplication()
-            )
-            return if (fastRes != null && fastRes.hasResult) fastRes else null
-        }
-
-        val dateStr = com.example.network.torrent.DatePatterns.formatDateStr(assignedDate)
-        val datePatterns = com.example.network.torrent.DatePatterns.generatePatterns(
-            dateStr = dateStr,
-            targetDateMs = assignedDate
-        )
-        val queries = com.example.network.torrent.QueryBuilder.buildCascadeQueries(
+        val fastRes = com.example.network.torrent.Xxxclub.search(
             title = title,
             actors = actorNames,
             studios = studioNames,
-            dateStr = dateStr,
-            extraSearchText = "$urlHD $url4K".trim()
-        )
-
-        val searchRes = com.example.network.torrent.TorrentScraper.executeQueriesLoop(
-            queries = queries,
-            datePatterns = datePatterns,
-            studios = studioNames,
-            actors = actorNames,
+            assignedDateMs = assignedDate,
             context = getApplication()
         )
-
-        return if (searchRes != null && searchRes.hasResult) searchRes else null
+        return if (fastRes != null && fastRes.hasResult) fastRes else null
     }
 
     fun fetchMagnet(
@@ -8777,8 +8798,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         fetchMagnetJob?.cancel()
 
-        val cleanTitle = com.example.network.torrent.QueryBuilder.cleanTitle(title)
-        val javMatch = com.example.network.torrent.QueryBuilder.extractJavMatch(title)
+        val cleanTitle = com.example.network.torrent.Xxxclub.cleanTitle(title)
+        val javMatch = com.example.network.torrent.Xxxclub.extractJavCode(title)
         val directExtractCandidate = listOf(title, urlHD, url4K)
             .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
 
@@ -12513,6 +12534,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiKey = sbState.publishableKey,
             accessToken = accessToken,
             ekentaiSessionJson = sessionJson
+        )
+    }
+
+    private fun restoreInstagramSessionFromSupabaseIfPresent(userId: String, encryptedPayload: String) {
+        if (userId.isBlank() || encryptedPayload.isBlank()) return
+        com.example.network.InstagramSessionStore.restoreFromEncryptedCloud(
+            context = getApplication(),
+            userId = userId,
+            encryptedPayload = encryptedPayload
+        )
+    }
+
+    private suspend fun syncInstagramSessionToSupabaseIfAuthenticated(
+        explicitSession: com.example.network.InstagramSession? = null
+    ) {
+        val sbState = _supabaseSyncState.value
+        if (!sbState.isAuthenticated || sbState.userId.isBlank()) return
+        val encryptedPayload = if (explicitSession != null) {
+            com.example.network.InstagramSessionStore.exportCompactEncryptedForCloud(
+                userId = sbState.userId,
+                explicitSession = explicitSession
+            )
+        } else {
+            ""
+        }
+        supabasePrefs().edit().apply {
+            if (encryptedPayload.isBlank()) remove("sb_instagram_session_enc")
+            else putString("sb_instagram_session_enc", encryptedPayload)
+        }.apply()
+
+        val accessToken = getValidSupabaseAccessToken() ?: return
+        com.example.network.SupabaseSyncService.updateUserInstagramSession(
+            projectUrl = sbState.projectUrl,
+            apiKey = sbState.publishableKey,
+            accessToken = accessToken,
+            encryptedPayload = encryptedPayload
         )
     }
 
@@ -19986,7 +20043,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         com.example.network.torrent.MagnetParser.parseHash(effectiveUri) == null
                     ) {
                         val directRes = runCatching {
-                            com.example.network.torrent.TorrentScraper.directExtract(effectiveUri, getApplication())
+                            com.example.network.torrent.Xxxclub.directExtract(effectiveUri, getApplication())
                         }.getOrNull()
                         val resolvedMag = when (qualityKey.uppercase(java.util.Locale.US)) {
                             "4K", "2160P" -> directRes?.magnet2160p ?: directRes?.magnet1080p ?: directRes?.magnetVR

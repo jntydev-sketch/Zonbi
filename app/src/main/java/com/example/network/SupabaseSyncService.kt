@@ -26,7 +26,8 @@ data class SupabaseUserProfile(
     val backgroundPosX: Float = 50f,
     val backgroundPosY: Float = 50f,
     val backgroundZoom: Float = 1.0f,
-    val ekentaiSessionJson: String = ""
+    val ekentaiSessionJson: String = "",
+    val instagramSessionEnc: String = ""
 )
 
 data class SupabaseSession(
@@ -45,7 +46,8 @@ data class SupabaseSession(
     val backgroundPosX: Float = 50f,
     val backgroundPosY: Float = 50f,
     val backgroundZoom: Float = 1.0f,
-    val ekentaiSessionJson: String = ""
+    val ekentaiSessionJson: String = "",
+    val instagramSessionEnc: String = ""
 )
 
 sealed class SupabaseAuthResult {
@@ -346,6 +348,9 @@ create trigger trg_archive_user_vault_before_update
         val ekentaiSession = meta?.optString("ekentai_session").orEmpty().trim()
             .takeIf { it.length <= 2048 }
             .orEmpty()
+        val instagramSessionEnc = meta?.optString("instagram_session_enc").orEmpty().trim()
+            .takeIf { it.length <= 4096 }
+            .orEmpty()
         return SupabaseUserProfile(
             username = cleanUsername,
             avatarUrl = url,
@@ -356,7 +361,8 @@ create trigger trg_archive_user_vault_before_update
             backgroundPosX = bgPosX,
             backgroundPosY = bgPosY,
             backgroundZoom = bgZoom,
-            ekentaiSessionJson = ekentaiSession
+            ekentaiSessionJson = ekentaiSession,
+            instagramSessionEnc = instagramSessionEnc
         )
     }
 
@@ -446,6 +452,61 @@ create trigger trg_archive_user_vault_before_update
                         put("ekentai_session", JSONObject.NULL)
                     } else {
                         put("ekentai_session", trimmed)
+                    }
+                }
+            )
+        }.toString()
+    }
+
+    /**
+     * Persists the AES-256-GCM encrypted Instagram session payload (`instagram_session_enc`)
+     * in Supabase `user_metadata` so the session stays synced across restarts and devices.
+     */
+    suspend fun updateUserInstagramSession(
+        projectUrl: String = DEFAULT_PROJECT_URL,
+        apiKey: String = DEFAULT_PUBLISHABLE_KEY,
+        accessToken: String,
+        encryptedPayload: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val trimmed = encryptedPayload.trim()
+            if (trimmed.length > 4096) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Instagram session payload is too large.")
+                )
+            }
+            val baseUrl = normalizeBaseUrl(projectUrl)
+            val key = normalizeApiKey(apiKey)
+            val bodyJson = buildInstagramSessionUpdateBody(trimmed)
+            val req = Request.Builder()
+                .url("$baseUrl/auth/v1/user")
+                .applySupabaseHeaders(apiKey = key, accessToken = accessToken)
+                .put(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            NetworkClient.okHttpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException(parseErrorMessage(body, resp.code)))
+                }
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    internal fun buildInstagramSessionUpdateBody(encryptedPayload: String): String {
+        val trimmed = encryptedPayload.trim()
+        return JSONObject().apply {
+            put(
+                "data",
+                JSONObject().apply {
+                    if (trimmed.isEmpty()) {
+                        put("instagram_session_enc", JSONObject.NULL)
+                    } else {
+                        put("instagram_session_enc", trimmed)
                     }
                 }
             )
@@ -606,7 +667,8 @@ create trigger trg_archive_user_vault_before_update
                                 backgroundPosX = profile.backgroundPosX,
                                 backgroundPosY = profile.backgroundPosY,
                                 backgroundZoom = profile.backgroundZoom,
-                                ekentaiSessionJson = profile.ekentaiSessionJson
+                                ekentaiSessionJson = profile.ekentaiSessionJson,
+                                instagramSessionEnc = profile.instagramSessionEnc
                             )
                         )
                     )
@@ -776,7 +838,8 @@ create trigger trg_archive_user_vault_before_update
                             backgroundPosX = profile.backgroundPosX,
                             backgroundPosY = profile.backgroundPosY,
                             backgroundZoom = profile.backgroundZoom,
-                            ekentaiSessionJson = profile.ekentaiSessionJson
+                            ekentaiSessionJson = profile.ekentaiSessionJson,
+                            instagramSessionEnc = profile.instagramSessionEnc
                         )
                     )
                 )
@@ -858,7 +921,8 @@ create trigger trg_archive_user_vault_before_update
                         backgroundPosX = profile.backgroundPosX,
                         backgroundPosY = profile.backgroundPosY,
                         backgroundZoom = profile.backgroundZoom,
-                        ekentaiSessionJson = profile.ekentaiSessionJson
+                        ekentaiSessionJson = profile.ekentaiSessionJson,
+                        instagramSessionEnc = profile.instagramSessionEnc
                     )
                 )
             }
@@ -973,7 +1037,8 @@ create trigger trg_archive_user_vault_before_update
                         backgroundPosX = profile.backgroundPosX,
                         backgroundPosY = profile.backgroundPosY,
                         backgroundZoom = profile.backgroundZoom,
-                        ekentaiSessionJson = profile.ekentaiSessionJson
+                        ekentaiSessionJson = profile.ekentaiSessionJson,
+                        instagramSessionEnc = profile.instagramSessionEnc
                     )
                 )
             }

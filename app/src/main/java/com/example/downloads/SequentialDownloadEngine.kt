@@ -19,10 +19,8 @@ import com.example.network.VideoResolvers
 import com.example.network.debrid.DebridManager
 import com.example.network.debrid.DebridOrder
 import com.example.network.debrid.DebridResult
-import com.example.network.torrent.DatePatterns
 import com.example.network.torrent.MagnetParser
-import com.example.network.torrent.QueryBuilder
-import com.example.network.torrent.TorrentScraper
+import com.example.network.torrent.Xxxclub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -447,7 +445,7 @@ class SequentialDownloadEngine(
     ): String? {
         val cleanUrl = XXXCLUB_DIRECT_URL_REGEX.find(detailsUrl)?.value ?: detailsUrl
         val result = runCatching {
-            TorrentScraper.directExtract(cleanUrl, context.applicationContext)
+            Xxxclub.directExtract(cleanUrl, context.applicationContext)
         }.getOrNull() ?: return null
 
         return when (preferredQuality.uppercase(Locale.US)) {
@@ -473,12 +471,12 @@ class SequentialDownloadEngine(
         val torrentResult = when {
             directExtractCandidate != null -> {
                 val matched = XXXCLUB_DIRECT_URL_REGEX.find(directExtractCandidate)?.value ?: directExtractCandidate
-                TorrentScraper.directExtract(matched, context.applicationContext)
+                Xxxclub.directExtract(matched, context.applicationContext)
             }
 
-            QueryBuilder.extractJavMatch(searchTitle) != null -> {
-                val javMatch = QueryBuilder.extractJavMatch(searchTitle)!!
-                TorrentScraper.searchSukebei(javMatch, context.applicationContext).takeIf { it.hasResult }
+            Xxxclub.extractJavCode(searchTitle) != null -> {
+                val javMatch = Xxxclub.extractJavCode(searchTitle)!!
+                Xxxclub.searchSukebei(javMatch, context.applicationContext).takeIf { it.hasResult }
             }
 
             else -> {
@@ -490,7 +488,6 @@ class SequentialDownloadEngine(
                     db.settingsDao().getSettingsOnce()
                 }.getOrNull()
                 val blockMale = appSettings?.blockMalePerformers ?: true
-                val engine = appSettings?.torrentSearchEngine ?: com.example.network.torrent.Xxxclub.ENGINE_CLASSIC
 
                 val effectiveScene = com.example.data.util.ActorPhotoFraming.applyActorNameOverrides(scene, savedActors)
                 val rawPerformers = if (blockMale) {
@@ -506,35 +503,13 @@ class SequentialDownloadEngine(
                 val studios = listOfNotNull(scene.studioName?.trim()?.takeIf { it.isNotEmpty() })
                 val parsedDate = StashDbApiService.parseDateToMillis(scene.date)
 
-                if (engine == com.example.network.torrent.Xxxclub.ENGINE_FAST) {
-                    com.example.network.torrent.Xxxclub.search(
-                        title = searchTitle,
-                        actors = performers,
-                        studios = studios,
-                        assignedDateMs = parsedDate,
-                        context = context.applicationContext
-                    )?.takeIf { it.hasResult }
-                } else {
-                    val dateStr = DatePatterns.formatDateStr(parsedDate)
-                    val datePatterns = DatePatterns.generatePatterns(
-                        dateStr = dateStr,
-                        targetDateMs = parsedDate
-                    )
-                    val queries = QueryBuilder.buildCascadeQueries(
-                        title = searchTitle,
-                        actors = performers,
-                        studios = studios,
-                        dateStr = dateStr,
-                        extraSearchText = ""
-                    )
-                    TorrentScraper.executeQueriesLoop(
-                        queries = queries,
-                        datePatterns = datePatterns,
-                        studios = studios,
-                        actors = performers,
-                        context = context.applicationContext
-                    )?.takeIf { it.hasResult }
-                }
+                Xxxclub.search(
+                    title = searchTitle,
+                    actors = performers,
+                    studios = studios,
+                    assignedDateMs = parsedDate,
+                    context = context.applicationContext
+                )?.takeIf { it.hasResult }
             }
         } ?: return null
 

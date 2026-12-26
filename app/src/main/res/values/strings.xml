@@ -463,6 +463,7 @@
     <string name="instagram_bookmark_cd">Toggle bookmark on Instagram</string>
     <string name="instagram_likes_cd">Likes</string>
     <string name="instagram_comments_cd">Comments</string>
+    <string name="instagram_shares_cd">Shares</string>
     <string name="instagram_play_video_cd">Play video</string>
     <string name="instagram_close_viewer_cd">Close viewer</string>
     <string name="instagram_mute_cd">Toggle mute</string>
@@ -495,11 +496,11 @@
     <string name="instagram_video_tile_cd">Instagram video</string>
     <string name="instagram_carousel_tile_cd">Instagram carousel post</string>
     <string name="instagram_account_title">Instagram Account</string>
-    <string name="instagram_account_local_note">Encrypted locally in Android Keystore. Never synced or uploaded.</string>
+    <string name="instagram_account_local_note">Encrypted locally in Android Keystore and synced securely (AES-256-GCM) when signed in to Supabase.</string>
     <string name="instagram_session_active">Session active</string>
     <string name="instagram_session_saved_fmt">Saved %1$s</string>
     <string name="instagram_sign_out_confirm_title">Sign out of Instagram?</string>
-    <string name="instagram_sign_out_confirm_body">This will clear your saved encrypted session cookies from this device.</string>
+    <string name="instagram_sign_out_confirm_body">This will clear your saved encrypted session cookies from this device and Supabase sync.</string>
     <string name="instagram_cancel">Cancel</string>
     <string name="instagram_view_my_profile">View My Profile</string>
     <string name="instagram_refresh_session">Switch / Refresh Session</string>

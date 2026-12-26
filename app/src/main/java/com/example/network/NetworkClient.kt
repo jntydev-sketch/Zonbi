@@ -224,7 +224,7 @@ object NetworkClient {
                         host.contains("ehgt.org", ignoreCase = true) ||
                         host.contains("hath.network", ignoreCase = true) -> EKentaiScraper.effectiveUserAgent()
                     host.contains("xxxclub", ignoreCase = true) ->
-                        com.example.network.torrent.TorrentScraper.effectiveUserAgent()
+                        com.example.network.torrent.Xxxclub.effectiveUserAgent()
                     else -> DEFAULT_BROWSER_UA
                 }
             if (original.header("User-Agent") == null) {

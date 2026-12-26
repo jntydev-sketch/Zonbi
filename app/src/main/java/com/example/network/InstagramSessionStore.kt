@@ -13,22 +13,34 @@ import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * Local-only Android Keystore (AES-256-GCM) encrypted storage for Instagram web session cookies.
- * Never synced to Supabase or any cloud backup.
+ * Android Keystore (AES-256-GCM) encrypted local storage for Instagram web session cookies,
+ * with optional AES-256-GCM encrypted backup/restore scoped to the authenticated Supabase user.
  */
 object InstagramSessionStore {
+    const val CACHE_TTL_MS = 60L * 60L * 1000L
     private const val PREFS_NAME = "ig_encrypted_session_prefs"
     private const val KEY_PAYLOAD = "encrypted_session_v1"
+    private const val KEY_CACHE_TIMESTAMP = "ig_cache_timestamp_ms"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEY_ALIAS = "goony_ig_session_aes_key"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_BITS = 128
+    private const val CLOUD_PREFIX = "v1:"
+    private const val CLOUD_SALT_BYTES = 16
+    private const val CLOUD_IV_BYTES = 12
+    private const val CLOUD_PBKDF2_ITERATIONS = 100_000
+    private const val CLOUD_KEY_DOMAIN_SALT = "ig_sb_session_v1:"
+    private const val CLOUD_MAX_ENCRYPTED_CHARS = 4096
 
     private val INSTAGRAM_COOKIE_URLS = listOf(
         "https://www.instagram.com/",
@@ -51,7 +63,37 @@ object InstagramSessionStore {
     var lastStorageError: String? = null
         private set
 
+    @Volatile
+    var onSessionCloudSyncRequested: ((InstagramSession?) -> Unit)? = null
+
     internal fun getAppContext(): Context? = appContextRef?.get()
+
+    fun getCacheTimestampMs(context: Context): Long {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_CACHE_TIMESTAMP, 0L)
+    }
+
+    fun markCacheFresh(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_CACHE_TIMESTAMP, nowMs)
+            .apply()
+    }
+
+    fun isCacheExpired(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val ts = getCacheTimestampMs(context)
+        return ts <= 0L || (nowMs - ts) >= CACHE_TTL_MS
+    }
+
+    fun clearCacheTimestamp(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_CACHE_TIMESTAMP)
+            .apply()
+    }
 
     fun load(context: Context): InstagramSession {
         val appCtx = context.applicationContext
@@ -249,8 +291,11 @@ object InstagramSessionStore {
         return buildSessionCandidateFromCookies(context, map, userAgent)
     }
 
-    fun commitSession(context: Context, session: InstagramSession): InstagramSession {
+    fun commitSession(context: Context, session: InstagramSession, syncToCloud: Boolean = true): InstagramSession {
         persist(context, session)
+        if (syncToCloud && session.isLoggedIn) {
+            onSessionCloudSyncRequested?.invoke(session)
+        }
         return session
     }
 
@@ -384,7 +429,10 @@ object InstagramSessionStore {
             fullName = fullName.ifBlank { current.fullName },
             profilePicUrl = profilePicUrl.ifBlank { current.profilePicUrl }
         )
-        persist(context, updated)
+        if (updated != current) {
+            persist(context, updated)
+            onSessionCloudSyncRequested?.invoke(updated)
+        }
     }
 
     fun clearAllInstagramWebCookies(cookieManager: CookieManager) {
@@ -423,12 +471,13 @@ object InstagramSessionStore {
         }
     }
 
-    fun clearSession(context: Context) {
+    fun clearSession(context: Context, syncToCloud: Boolean = true) {
         val appCtx = context.applicationContext
         runCatching {
             appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_PAYLOAD)
+                .remove(KEY_CACHE_TIMESTAMP)
                 .apply()
         }
         runCatching {
@@ -437,6 +486,94 @@ object InstagramSessionStore {
         loadedFromDisk = true
         lastStorageError = null
         _session.value = InstagramSession()
+        if (syncToCloud) {
+            onSessionCloudSyncRequested?.invoke(null)
+        }
+    }
+
+    /**
+     * Exports a compact, AES-256-GCM encrypted representation of the Instagram session
+     * bound to the authenticated Supabase [userId] (returns "" if logged out or encryption fails).
+     */
+    fun exportCompactEncryptedForCloud(userId: String, explicitSession: InstagramSession? = null): String {
+        val cleanUserId = userId.trim()
+        if (cleanUserId.isBlank()) return ""
+        val session = explicitSession ?: _session.value
+        if (!session.isLoggedIn) return ""
+        return runCatching {
+            val compactPic = session.profilePicUrl.takeIf { it.length <= 300 }.orEmpty()
+            val payload = JSONObject().apply {
+                put("s", session.sessionId)
+                put("c", session.csrfToken)
+                put("d", session.dsUserId)
+                put("m", session.mid)
+                put("i", session.igDid)
+                put("r", session.rur)
+                put("ua", session.userAgent.take(220))
+                put("u", session.username)
+                put("fn", session.fullName.take(80))
+                if (compactPic.isNotBlank()) put("p", compactPic)
+                put("t", if (session.savedAtMs > 0L) session.savedAtMs else System.currentTimeMillis())
+            }.toString()
+            val encrypted = encryptForCloud(cleanUserId, payload)
+            if (encrypted.length <= CLOUD_MAX_ENCRYPTED_CHARS) encrypted else ""
+        }.getOrDefault("")
+    }
+
+    /**
+     * Decrypts and restores an Instagram session synced from Supabase [encryptedPayload]
+     * only when the local session is logged out or older than the remote snapshot.
+     */
+    fun restoreFromEncryptedCloud(
+        context: Context,
+        userId: String,
+        encryptedPayload: String
+    ): Boolean {
+        val cleanUserId = userId.trim()
+        val cleanPayload = encryptedPayload.trim()
+        if (cleanUserId.isBlank() || !cleanPayload.startsWith(CLOUD_PREFIX)) return false
+        return runCatching {
+            val decrypted = decryptFromCloud(cleanUserId, cleanPayload) ?: return false
+            val obj = JSONObject(decrypted)
+            val sessionId = obj.optString("s").trim()
+            if (sessionId.isBlank()) return false
+            val dsUserId = obj.optString("d").trim().ifBlank { extractUserIdFromSessionId(sessionId) }
+            if (dsUserId.isBlank()) return false
+            val remoteSavedAt = obj.optLong("t", 0L)
+            val current = load(context)
+            if (current.isLoggedIn && remoteSavedAt <= current.savedAtMs) {
+                return false
+            }
+
+            val cookiePairs = linkedMapOf<String, String>()
+            cookiePairs["sessionid"] = sessionId
+            cookiePairs["ds_user_id"] = dsUserId
+            val csrf = obj.optString("c").trim()
+            val mid = obj.optString("m").trim()
+            val igDid = obj.optString("i").trim()
+            val rur = obj.optString("r").trim()
+            if (csrf.isNotBlank()) cookiePairs["csrftoken"] = csrf
+            if (mid.isNotBlank()) cookiePairs["mid"] = mid
+            if (igDid.isNotBlank()) cookiePairs["ig_did"] = igDid
+            if (rur.isNotBlank()) cookiePairs["rur"] = rur
+
+            val restored = InstagramSession(
+                sessionId = sessionId,
+                csrfToken = csrf,
+                dsUserId = dsUserId,
+                mid = mid,
+                igDid = igDid,
+                rur = rur,
+                rawCookieHeader = cookiePairs.entries.joinToString("; ") { (k, v) -> "$k=$v" },
+                userAgent = obj.optString("ua").trim().ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT },
+                username = obj.optString("u").trim(),
+                fullName = obj.optString("fn").trim(),
+                profilePicUrl = obj.optString("p").trim(),
+                savedAtMs = if (remoteSavedAt > 0L) remoteSavedAt else System.currentTimeMillis()
+            )
+            persist(context, restored)
+            true
+        }.getOrDefault(false)
     }
 
     fun sanitizeWebViewUserAgent(rawUa: String?): String? {
@@ -568,6 +705,42 @@ object InstagramSessionStore {
         val cipherBytes = combined.copyOfRange(1 + ivLength, combined.size)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+        return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    private fun deriveCloudKey(userId: String, salt: ByteArray): SecretKeySpec {
+        val secretInput = "$CLOUD_KEY_DOMAIN_SALT$userId".toCharArray()
+        val spec = PBEKeySpec(secretInput, salt, CLOUD_PBKDF2_ITERATIONS, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val derived = factory.generateSecret(spec).encoded
+        return SecretKeySpec(derived, "AES")
+    }
+
+    private fun encryptForCloud(userId: String, plainText: String): String {
+        val rng = SecureRandom()
+        val salt = ByteArray(CLOUD_SALT_BYTES).also { rng.nextBytes(it) }
+        val iv = ByteArray(CLOUD_IV_BYTES).also { rng.nextBytes(it) }
+        val key = deriveCloudKey(userId, salt)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(salt.size + iv.size + cipherBytes.size)
+        System.arraycopy(salt, 0, combined, 0, salt.size)
+        System.arraycopy(iv, 0, combined, salt.size, iv.size)
+        System.arraycopy(cipherBytes, 0, combined, salt.size + iv.size, cipherBytes.size)
+        return CLOUD_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decryptFromCloud(userId: String, encoded: String): String? {
+        if (!encoded.startsWith(CLOUD_PREFIX)) return null
+        val combined = Base64.decode(encoded.removePrefix(CLOUD_PREFIX), Base64.NO_WRAP)
+        if (combined.size <= CLOUD_SALT_BYTES + CLOUD_IV_BYTES + 16) return null
+        val salt = combined.copyOfRange(0, CLOUD_SALT_BYTES)
+        val iv = combined.copyOfRange(CLOUD_SALT_BYTES, CLOUD_SALT_BYTES + CLOUD_IV_BYTES)
+        val cipherBytes = combined.copyOfRange(CLOUD_SALT_BYTES + CLOUD_IV_BYTES, combined.size)
+        val key = deriveCloudKey(userId, salt)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
     }
 }

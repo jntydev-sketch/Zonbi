@@ -771,6 +771,7 @@ internal object InstagramWebParser {
             obj.has("viewer_has_saved") && !obj.isNull("viewer_has_saved") -> obj.optBoolean("viewer_has_saved", false)
             else -> false
         }
+        val shareCount = extractShareCount(obj)
         return InstagramPost(
             id = id,
             code = obj.optString("code").ifBlank { obj.optString("shortcode") },
@@ -779,12 +780,44 @@ internal object InstagramWebParser {
             takenAtSeconds = obj.optLong("taken_at", obj.optLong("taken_at_timestamp", 0L)),
             likeCount = obj.optLong("like_count", 0L),
             commentCount = obj.optLong("comment_count", 0L),
+            shareCount = shareCount,
             mediaItems = mediaItems,
             hasLiked = obj.optBoolean("has_liked", false),
             hasSaved = hasSaved,
             productType = obj.optString("product_type"),
             likeCountDisabled = obj.optBoolean("like_and_view_counts_disabled", false)
         )
+    }
+
+    private fun extractShareCount(obj: JSONObject): Long {
+        val directKeys = listOf("reshare_count", "share_count", "send_count", "external_share_count")
+        for (key in directKeys) {
+            if (obj.has(key) && !obj.isNull(key)) {
+                val value = obj.optLong(key, 0L)
+                if (value > 0L) return value
+            }
+        }
+        val clipsMeta = obj.optJSONObject("clips_metadata")
+        if (clipsMeta != null) {
+            for (key in directKeys) {
+                val value = clipsMeta.optLong(key, 0L)
+                if (value > 0L) return value
+            }
+        }
+        val feedback = obj.optJSONObject("feedback_info")
+        if (feedback != null) {
+            for (key in directKeys) {
+                val value = feedback.optLong(key, 0L)
+                if (value > 0L) return value
+            }
+        }
+        val shareEdge = obj.optJSONObject("edge_media_to_share")
+            ?: obj.optJSONObject("edge_media_to_reshare")
+        if (shareEdge != null) {
+            val value = shareEdge.optLong("count", 0L)
+            if (value > 0L) return value
+        }
+        return 0L
     }
 
     private fun parseMediaItem(obj: JSONObject): InstagramMediaItem? {
@@ -849,6 +882,7 @@ internal object InstagramWebParser {
                 ?: node.optJSONObject("edge_media_preview_like")?.optLong("count", 0L)
                 ?: 0L,
             commentCount = node.optJSONObject("edge_media_to_comment")?.optLong("count", 0L) ?: 0L,
+            shareCount = extractShareCount(node),
             mediaItems = mediaItems,
             hasLiked = node.optBoolean("viewer_has_liked", node.optBoolean("has_liked", false)),
             hasSaved = node.optBoolean("viewer_has_saved", false),
