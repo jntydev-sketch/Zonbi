@@ -247,17 +247,19 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _hubState.value
         val activeSession = InstagramSessionStore.load(appContext)
         if (!activeSession.isLoggedIn || state.isFeedLoading || state.isFeedLoadingMore || !state.feedMoreAvailable) return
-        val maxId = state.feedNextMaxId ?: return
+        val maxId = state.feedNextMaxId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            _hubState.update { it.copy(isFeedLoadingMore = true) }
+            _hubState.update { it.copy(isFeedLoadingMore = true, feedIssue = InstagramUiIssue()) }
             when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId)) {
                 is InstagramApiResult.Success -> {
+                    val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _hubState.update { current ->
                         current.copy(
                             feedPosts = (current.feedPosts + res.data.items).distinctBy { it.id },
-                            feedNextMaxId = res.data.nextMaxId,
-                            feedMoreAvailable = res.data.moreAvailable,
-                            isFeedLoadingMore = false
+                            feedNextMaxId = returnedCursor,
+                            feedMoreAvailable = res.data.moreAvailable && returnedCursor != null,
+                            isFeedLoadingMore = false,
+                            feedIssue = InstagramUiIssue()
                         )
                     }
                 }
@@ -402,7 +404,16 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadProfile(rawUsername: String, force: Boolean = false) {
         val key = rawUsername.trim().removePrefix("@").lowercase()
-        if (key.isBlank()) return
+        if (key.isBlank()) {
+            _profileStates.update { map ->
+                map + ("" to InstagramProfileUiState(
+                    username = "",
+                    isLoading = false,
+                    issue = InstagramUiIssue(InstagramIssueKind.ERROR, "Invalid Instagram username.")
+                ))
+            }
+            return
+        }
         val session = InstagramSessionStore.load(appContext)
         if (!session.isLoggedIn) {
             _profileStates.update { map ->
@@ -423,10 +434,19 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             }
             when (val res = InstagramClient.fetchUserProfile(session, key)) {
                 is InstagramApiResult.Success -> {
+                    val resolvedUser = res.data.user
+                    if (resolvedUser.id == session.dsUserId && session.username.isBlank() && resolvedUser.username.isNotBlank()) {
+                        InstagramSessionStore.updateAccountIdentity(
+                            context = appContext,
+                            username = resolvedUser.username,
+                            fullName = resolvedUser.fullName,
+                            profilePicUrl = resolvedUser.profilePicUrl
+                        )
+                    }
                     _profileStates.update { map ->
                         map + (key to InstagramProfileUiState(
-                            username = res.data.user.username.ifBlank { key },
-                            user = res.data.user,
+                            username = resolvedUser.username.ifBlank { key },
+                            user = resolvedUser,
                             posts = res.data.posts,
                             nextMaxId = res.data.nextMaxId,
                             moreAvailable = res.data.moreAvailable,
@@ -450,24 +470,27 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         val key = rawUsername.trim().removePrefix("@").lowercase()
         val state = _profileStates.value[key] ?: return
         val userId = state.user?.id?.takeIf { it.isNotBlank() } ?: return
-        val maxId = state.nextMaxId ?: return
+        val maxId = state.nextMaxId?.takeIf { it.isNotBlank() } ?: return
         if (state.isLoading || state.isLoadingMore || !state.moreAvailable) return
         val session = InstagramSessionStore.load(appContext)
         if (!session.isLoggedIn) return
 
         viewModelScope.launch {
             _profileStates.update { map ->
-                map + (key to state.copy(isLoadingMore = true))
+                val cur = map[key] ?: return@update map
+                map + (key to cur.copy(isLoadingMore = true, issue = InstagramUiIssue()))
             }
             when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username)) {
                 is InstagramApiResult.Success -> {
+                    val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _profileStates.update { map ->
                         val cur = map[key] ?: return@update map
                         map + (key to cur.copy(
                             posts = (cur.posts + res.data.items).distinctBy { it.id },
-                            nextMaxId = res.data.nextMaxId,
-                            moreAvailable = res.data.moreAvailable,
-                            isLoadingMore = false
+                            nextMaxId = returnedCursor,
+                            moreAvailable = res.data.moreAvailable && returnedCursor != null,
+                            isLoadingMore = false,
+                            issue = InstagramUiIssue()
                         ))
                     }
                 }

@@ -227,7 +227,10 @@ internal fun InstagramPostCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .minimumInteractiveComponentSize()
-                .clickable { onOpenProfile(post.owner.username) }
+                .clickable {
+                    val target = post.owner.username.ifBlank { post.owner.id }
+                    if (target.isNotBlank()) onOpenProfile(target)
+                }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -716,14 +719,15 @@ internal fun InstagramAccountSheet(
     ) {
         SettingsSectionHeader(text = "Account")
         GroupedCard(colors = colors) {
-            if (session.isLoggedIn && session.username.isNotBlank()) {
+            if (session.isLoggedIn) {
+                val ownTarget = session.username.ifBlank { session.dsUserId.ifBlank { "me" } }
                 SettingsBottomSheetOptionRow(
                     title = "Open My Profile",
-                    subtitle = "@${session.username}",
+                    subtitle = if (session.username.isNotBlank()) "@${session.username}" else "View your Instagram profile",
                     iconRole = AppIconRole.ACTOR,
                     onClick = {
                         onDismiss()
-                        onOpenOwnProfile(session.username)
+                        onOpenOwnProfile(ownTarget)
                     },
                     colors = colors
                 )

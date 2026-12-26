@@ -90,8 +90,8 @@ internal object InstagramWebParser {
             val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return@forEach
 
             if (hasFeedSignal) {
-                val connectionObj = findNestedObjectByKey(rootObj, "xdt_api__v1__feed__timeline__connection")
-                if (connectionObj != null) {
+                val connectionObjs = findAllNestedObjectsByKey(rootObj, "xdt_api__v1__feed__timeline__connection")
+                for (connectionObj in connectionObjs) {
                     sawFeedContainer = true
                     val extracted = extractTimelineConnection(connectionObj)
                     feedPosts.addAll(extracted.items)
@@ -100,8 +100,8 @@ internal object InstagramWebParser {
                         feedHasMore = extracted.moreAvailable
                     }
                 }
-                val directFeedContainer = findObjectWithKey(rootObj, "feed_items")
-                if (directFeedContainer != null) {
+                val directFeedContainers = findAllObjectsWithKey(rootObj, "feed_items")
+                for (directFeedContainer in directFeedContainers) {
                     sawFeedContainer = true
                     val page = extractFeedPageFromJson(directFeedContainer)
                     feedPosts.addAll(page.items)
@@ -160,6 +160,62 @@ internal object InstagramWebParser {
             ssrStoryReels = ssrStories,
             ssrStoryItems = storyItems.distinctBy { it.id }.takeIf { it.isNotEmpty() }
         )
+    }
+
+    private fun findAllNestedObjectsByKey(
+        node: Any?,
+        targetKey: String,
+        depth: Int = 0,
+        out: MutableList<JSONObject> = mutableListOf()
+    ): List<JSONObject> {
+        if (node == null || depth > 24 || out.size >= 16) return out
+        when (node) {
+            is JSONObject -> {
+                val direct = node.optJSONObject(targetKey)
+                if (direct != null) {
+                    out.add(direct)
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key == targetKey && direct != null) continue
+                    findAllNestedObjectsByKey(node.opt(key), targetKey, depth + 1, out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findAllNestedObjectsByKey(node.opt(i), targetKey, depth + 1, out)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun findAllObjectsWithKey(
+        node: Any?,
+        keyName: String,
+        depth: Int = 0,
+        out: MutableList<JSONObject> = mutableListOf()
+    ): List<JSONObject> {
+        if (node == null || depth > 24 || out.size >= 16) return out
+        when (node) {
+            is JSONObject -> {
+                if (!node.isNull(keyName)) {
+                    out.add(node)
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    findAllObjectsWithKey(node.opt(key), keyName, depth + 1, out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    findAllObjectsWithKey(node.opt(i), keyName, depth + 1, out)
+                }
+            }
+        }
+        return out
     }
 
     private fun findNestedObjectByKey(node: Any?, targetKey: String, depth: Int = 0): JSONObject? {
@@ -241,10 +297,22 @@ internal object InstagramWebParser {
         }
 
         val posts = extractFeedPosts(json)
+        val dataObj = json.optJSONObject("data")
         val rawNextMax = json.takeIf { !it.isNull("next_max_id") }
             ?.optString("next_max_id")
             ?.takeIf { it.isNotBlank() && it != "null" }
-        val moreAvailable = json.optBoolean("more_available", rawNextMax != null)
+            ?: dataObj?.takeIf { !it.isNull("next_max_id") }
+                ?.optString("next_max_id")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+            ?: json.optJSONObject("page_info")?.takeIf { !it.isNull("end_cursor") }
+                ?.optString("end_cursor")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+        val moreAvailable = when {
+            json.has("more_available") && !json.isNull("more_available") -> json.optBoolean("more_available", rawNextMax != null)
+            dataObj != null && dataObj.has("more_available") && !dataObj.isNull("more_available") -> dataObj.optBoolean("more_available", rawNextMax != null)
+            json.has("auto_load_more_enabled") && !json.isNull("auto_load_more_enabled") -> json.optBoolean("auto_load_more_enabled", false) && rawNextMax != null
+            else -> rawNextMax != null
+        }
         return InstagramPagedResult(
             items = posts.distinctBy { it.id },
             nextMaxId = rawNextMax,
@@ -265,7 +333,10 @@ internal object InstagramWebParser {
         val endCursor = pageInfo?.takeIf { !it.isNull("end_cursor") }
             ?.optString("end_cursor")
             ?.takeIf { it.isNotBlank() && it != "null" }
-        val hasNext = pageInfo?.optBoolean("has_next_page", endCursor != null) == true
+            ?: conn.takeIf { !it.isNull("next_max_id") }
+                ?.optString("next_max_id")
+                ?.takeIf { it.isNotBlank() && it != "null" }
+        val hasNext = pageInfo?.optBoolean("has_next_page", endCursor != null) ?: (endCursor != null)
         return InstagramPagedResult(
             items = posts.distinctBy { it.id },
             nextMaxId = if (hasNext) endCursor else null,
@@ -289,15 +360,15 @@ internal object InstagramWebParser {
                 extractPostsFromFeedEntry(entry, posts)
             }
         }
-        if (posts.isEmpty()) {
-            val items = json.optJSONArray("items") ?: json.optJSONArray("posts")
-            if (items != null) {
-                for (i in 0 until items.length()) {
-                    val entry = items.optJSONObject(i) ?: continue
-                    val media = entry.optJSONObject("media") ?: entry
-                    if (isInjectedAdItem(entry.takeIf { it !== media }, media)) continue
-                    parsePost(media)?.let(posts::add)
-                }
+        val items = json.optJSONArray("items")
+            ?: json.optJSONArray("posts")
+            ?: json.optJSONObject("data")?.optJSONArray("items")
+        if (items != null) {
+            for (i in 0 until items.length()) {
+                val entry = items.optJSONObject(i) ?: continue
+                val media = entry.optJSONObject("media") ?: entry
+                if (isInjectedAdItem(entry.takeIf { it !== media }, media)) continue
+                parsePost(media)?.let(posts::add)
             }
         }
         return posts.distinctBy { it.id }
@@ -322,8 +393,9 @@ internal object InstagramWebParser {
         val media = entry.optJSONObject("media_or_ad")
             ?: entry.optJSONObject("media")
             ?: entry.optJSONObject("explore_story")?.optJSONObject("media")
+            ?: entry.optJSONObject("clips")?.optJSONObject("media")
             ?: entry.takeIf {
-                (it.has("user") || it.has("owner")) &&
+                (it.has("user") || it.has("owner") || it.optJSONObject("caption")?.has("user") == true) &&
                     (it.has("image_versions2") || it.has("video_versions") || it.has("carousel_media") || it.has("display_url"))
             }
             ?: return
@@ -332,25 +404,30 @@ internal object InstagramWebParser {
         parsePost(media)?.let(out::add)
     }
 
+    private fun isInjectedMetadataAd(inj: Any?): Boolean {
+        return when (inj) {
+            is Boolean -> inj
+            is String -> inj.isNotBlank() && !inj.equals("null", true) && !inj.equals("false", true)
+            is JSONObject -> {
+                inj.optString("ad_id").let { it.isNotBlank() && it != "null" && it != "0" } ||
+                    inj.optString("ad_title").let { it.isNotBlank() && it != "null" } ||
+                    inj.optString("tracking_token").let { it.isNotBlank() && it != "null" } ||
+                    inj.optString("label").let { it.contains("sponsored", ignoreCase = true) || it.contains("ad", ignoreCase = true) } ||
+                    inj.optBoolean("is_demo", false) ||
+                    (inj.optJSONArray("hide_reasons_v2")?.length() ?: 0) > 0
+            }
+            else -> false
+        }
+    }
+
     fun isInjectedAdItem(entry: JSONObject?, media: JSONObject): Boolean {
-        if (entry != null && !entry.isNull("injected")) {
-            val inj = entry.opt("injected")
-            if ((inj is JSONObject && inj.length() > 0) ||
-                (inj is String && inj.isNotBlank() && !inj.equals("null", true) && !inj.equals("false", true)) ||
-                (inj is Boolean && inj)
-            ) {
-                return true
-            }
+        if (entry != null && !entry.isNull("injected") && isInjectedMetadataAd(entry.opt("injected"))) {
+            return true
         }
-        if (!media.isNull("injected")) {
-            val inj = media.opt("injected")
-            if ((inj is JSONObject && inj.length() > 0) ||
-                (inj is String && inj.isNotBlank() && !inj.equals("null", true) && !inj.equals("false", true)) ||
-                (inj is Boolean && inj)
-            ) {
-                return true
-            }
+        if (!media.isNull("injected") && isInjectedMetadataAd(media.opt("injected"))) {
+            return true
         }
+        if (media.optBoolean("is_ad", false) || entry?.optBoolean("is_ad", false) == true) return true
         if (media.optString("ad_action").let { it.isNotBlank() && it != "null" }) return true
         if (!media.isNull("ad_id") && media.optString("ad_id").let { it.isNotBlank() && it != "null" && it != "0" }) return true
         if (!media.isNull("dr_ad_type") && media.optInt("dr_ad_type", 0) != 0) return true
@@ -463,7 +540,11 @@ internal object InstagramWebParser {
     fun parsePost(obj: JSONObject): InstagramPost? {
         val id = obj.optString("id").ifBlank { obj.optString("pk") }
         if (id.isBlank()) return null
-        val userObj = obj.optJSONObject("user") ?: obj.optJSONObject("owner") ?: return null
+        val userObj = obj.optJSONObject("user")
+            ?: obj.optJSONObject("owner")
+            ?: obj.optJSONObject("caption")?.optJSONObject("user")
+            ?: obj.optJSONArray("coauthor_producers")?.optJSONObject(0)
+            ?: return null
         val owner = parseUser(userObj)
         val mediaItems = mutableListOf<InstagramMediaItem>()
         val carousel = obj.optJSONArray("carousel_media")
@@ -706,5 +787,117 @@ internal object InstagramWebParser {
             }
         }
         return bestUrl
+    }
+    fun parseProfileFromHtml(html: String, targetUsername: String): InstagramProfilePayload? {
+        if (html.isBlank()) return null
+        val targetLower = targetUsername.trim().removePrefix("@").lowercase()
+        var bestUser: InstagramUser? = null
+        val posts = mutableListOf<InstagramPost>()
+        var nextCursor: String? = null
+        var hasNext = false
+
+        SCRIPT_JSON_REGEX.findAll(html).forEach { match ->
+            val rawJson = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (rawJson.length < 2 || !rawJson.startsWith("{")) return@forEach
+            val hasProfileSignal = rawJson.contains("edge_owner_to_timeline_media") ||
+                rawJson.contains("xdt_api__v1__feed__user_timeline_graphql_connection") ||
+                rawJson.contains("profile_pic_url_hd") ||
+                (targetLower.isNotBlank() && rawJson.lowercase().contains("\"$targetLower\""))
+            if (!hasProfileSignal) return@forEach
+            val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return@forEach
+
+            val userObj = findMatchingUserObject(rootObj, targetLower)
+            if (userObj != null) {
+                val parsed = if (userObj.has("edge_owner_to_timeline_media") || userObj.has("edge_followed_by")) {
+                    parseGraphUser(userObj)
+                } else {
+                    parseUser(userObj)
+                }
+                if (bestUser == null || parsed.followerCount > 0 || parsed.postCount > 0 || parsed.biography.isNotBlank()) {
+                    bestUser = parsed
+                }
+                val timeline = userObj.optJSONObject("edge_owner_to_timeline_media")
+                val edges = timeline?.optJSONArray("edges")
+                if (edges != null && edges.length() > 0) {
+                    for (i in 0 until edges.length()) {
+                        val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
+                        parseGraphNodePost(node, parsed)?.let(posts::add)
+                    }
+                    val pageInfo = timeline.optJSONObject("page_info")
+                    val c = pageInfo?.takeIf { !it.isNull("end_cursor") }
+                        ?.optString("end_cursor")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    if (c != null) {
+                        nextCursor = c
+                        hasNext = pageInfo.optBoolean("has_next_page", true)
+                    }
+                }
+            }
+
+            val timelineConns = findAllNestedObjectsByKey(rootObj, "xdt_api__v1__feed__user_timeline_graphql_connection")
+            for (conn in timelineConns) {
+                val page = extractTimelineConnection(conn)
+                posts.addAll(page.items)
+                if (nextCursor.isNullOrBlank() && !page.nextMaxId.isNullOrBlank()) {
+                    nextCursor = page.nextMaxId
+                    hasNext = page.moreAvailable
+                }
+            }
+        }
+
+        val resolvedUser = bestUser ?: run {
+            val userId = Regex(""""profilePage_(\d+)"""").find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(""""user_id"\s*:\s*"(\d+)"""").find(html)?.groupValues?.getOrNull(1)
+                ?: ""
+            if (userId.isBlank()) return null
+            val ogImage = Regex("""<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1).orEmpty().replace("&amp;", "&")
+            val ogTitle = Regex("""<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.getOrNull(1).orEmpty()
+            val fullName = ogTitle.substringBefore("(@").trim().takeIf { it.isNotBlank() && !it.contains("Instagram", ignoreCase = true) }.orEmpty()
+            InstagramUser(
+                id = userId,
+                username = targetLower,
+                fullName = fullName,
+                profilePicUrl = ogImage
+            )
+        }
+
+        return InstagramProfilePayload(
+            user = resolvedUser,
+            posts = posts.distinctBy { it.id },
+            nextMaxId = if (hasNext) nextCursor else null,
+            moreAvailable = hasNext && !nextCursor.isNullOrBlank()
+        )
+    }
+
+    private fun findMatchingUserObject(node: Any?, targetLower: String, depth: Int = 0): JSONObject? {
+        if (node == null || depth > 24) return null
+        when (node) {
+            is JSONObject -> {
+                val uname = node.optString("username").trim().lowercase()
+                val hasUserShape = node.has("edge_owner_to_timeline_media") ||
+                    node.has("edge_followed_by") ||
+                    node.has("follower_count") ||
+                    node.has("biography") ||
+                    node.has("profile_pic_url_hd") ||
+                    node.has("hd_profile_pic_url_info")
+                if (hasUserShape && (targetLower.isBlank() || uname == targetLower)) {
+                    return node
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findMatchingUserObject(node.opt(keys.next()), targetLower, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findMatchingUserObject(node.opt(i), targetLower, depth + 1)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
     }
 }

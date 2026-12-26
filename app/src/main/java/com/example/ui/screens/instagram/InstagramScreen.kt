@@ -623,11 +623,24 @@ private fun InstagramFeedTabContent(
         derivedStateOf {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             val total = listState.layoutInfo.totalItemsCount
-            total > 0 && lastVisible >= total - 3
+            total > 0 && lastVisible >= (total - 4).coerceAtLeast(0)
         }
     }
-    LaunchedEffect(shouldLoadMore, state.feedMoreAvailable, state.isFeedLoadingMore) {
-        if (shouldLoadMore && state.feedMoreAvailable && !state.isFeedLoadingMore && !state.isFeedLoading) {
+    LaunchedEffect(
+        shouldLoadMore,
+        state.feedMoreAvailable,
+        state.isFeedLoadingMore,
+        state.isFeedLoading,
+        state.feedPosts.size,
+        state.feedNextMaxId,
+        state.feedIssue.kind
+    ) {
+        if (shouldLoadMore &&
+            state.feedMoreAvailable &&
+            !state.isFeedLoadingMore &&
+            !state.isFeedLoading &&
+            state.feedIssue.kind == InstagramIssueKind.NONE
+        ) {
             onLoadMore()
         }
     }
@@ -873,6 +886,78 @@ private fun InstagramFeedTabContent(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(color = accent, modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                    }
+                }
+            } else if (state.feedPosts.isNotEmpty() && state.feedIssue.kind != InstagramIssueKind.NONE) {
+                item(key = "feed_pagination_error") {
+                    val needsAuth = state.feedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
+                        state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = SettingsTokens.PageGutter, vertical = 10.dp)
+                    ) {
+                        GroupedCard(
+                            colors = colors,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = state.feedIssue.message.ifBlank { "Could not load more posts." },
+                                    color = colors.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = if (needsAuth) onReAuth else onLoadMore,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.buttonContainer,
+                                        contentColor = colors.textPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("instagram_feed_retry_more_button")
+                                ) {
+                                    Text(
+                                        text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (state.feedPosts.isNotEmpty() && state.feedMoreAvailable) {
+                item(key = "feed_load_more_footer") {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Button(
+                            onClick = onLoadMore,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.buttonContainer,
+                                contentColor = colors.textPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("instagram_feed_load_more_button")
+                        ) {
+                            Text(
+                                text = "Load more posts",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

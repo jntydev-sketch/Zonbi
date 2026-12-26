@@ -1320,8 +1320,11 @@ internal fun InstagramStoryViewer(
                     modifier = Modifier
                         .weight(1f)
                         .clickable {
-                            onDismiss()
-                            onOpenProfile(reel.user.username)
+                            val target = reel.user.username.ifBlank { reel.user.id }
+                            if (target.isNotBlank()) {
+                                onDismiss()
+                                onOpenProfile(target)
+                            }
                         },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1420,8 +1423,11 @@ internal fun InstagramPostDetailViewer(
                 modifier = Modifier
                     .weight(1f)
                     .clickable {
-                        onDismiss()
-                        onOpenProfile(post.owner.username)
+                        val target = post.owner.username.ifBlank { post.owner.id }
+                        if (target.isNotBlank()) {
+                            onDismiss()
+                            onOpenProfile(target)
+                        }
                     }
                     .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -125,14 +125,31 @@ fun InstagramProfileScreen(
             total > 0 && lastVisible >= total - 2
         }
     }
-    LaunchedEffect(shouldLoadMore, profileState.moreAvailable, profileState.isLoadingMore) {
-        if (shouldLoadMore && profileState.moreAvailable && !profileState.isLoadingMore && !profileState.isLoading) {
+    LaunchedEffect(
+        shouldLoadMore,
+        profileState.moreAvailable,
+        profileState.isLoadingMore,
+        profileState.isLoading,
+        profileState.posts.size,
+        profileState.nextMaxId,
+        profileState.issue.kind
+    ) {
+        if (shouldLoadMore &&
+            profileState.moreAvailable &&
+            !profileState.isLoadingMore &&
+            !profileState.isLoading &&
+            profileState.issue.kind == InstagramIssueKind.NONE
+        ) {
             igViewModel.loadMoreProfilePosts(profileKey)
         }
     }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val headerTitle = profileState.user?.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "@$profileKey"
+    val headerTitle = profileState.user?.username?.takeIf { it.isNotBlank() }?.let { "@$it" }
+        ?: when {
+            profileKey.isBlank() || profileKey == "me" || profileKey.all { it.isDigit() } -> "Profile"
+            else -> "@$profileKey"
+        }
 
     Box(modifier = modifier.fillMaxSize()) {
         Scaffold(
@@ -417,6 +434,74 @@ fun InstagramProfileScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(color = accent, modifier = Modifier.size(24.dp), strokeWidth = 2.4.dp)
+                            }
+                        }
+                    } else if (user != null && profileState.issue.kind != InstagramIssueKind.NONE) {
+                        item(key = "profile_pagination_error") {
+                            val needsAuth = profileState.issue.kind == InstagramIssueKind.AUTH_REQUIRED ||
+                                profileState.issue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
+                            GroupedCard(
+                                colors = colors,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = profileState.issue.message.ifBlank { "Could not load more posts." },
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    androidx.compose.material3.Button(
+                                        onClick = if (needsAuth) {
+                                            { showLoginSheet = true }
+                                        } else {
+                                            { igViewModel.loadMoreProfilePosts(profileKey) }
+                                        },
+                                        shape = androidx.compose.foundation.shape.CircleShape,
+                                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                            containerColor = colors.buttonContainer,
+                                            contentColor = colors.textPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("instagram_profile_retry_more_button")
+                                    ) {
+                                        Text(
+                                            text = if (needsAuth) stringResource(R.string.instagram_sign_in_web) else "Retry",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else if (user != null && profileState.moreAvailable) {
+                        item(key = "profile_load_more_footer") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.material3.Button(
+                                    onClick = { igViewModel.loadMoreProfilePosts(profileKey) },
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = colors.buttonContainer,
+                                        contentColor = colors.textPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("instagram_profile_load_more_button")
+                                ) {
+                                    Text(
+                                        text = "Load more posts",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
