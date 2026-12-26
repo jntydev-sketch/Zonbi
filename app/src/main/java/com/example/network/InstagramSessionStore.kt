@@ -104,7 +104,11 @@ object InstagramSessionStore {
     fun buildSessionCandidateFromCookies(
         context: Context,
         cookieMap: Map<String, String>,
-        userAgent: String?
+        userAgent: String?,
+        extraWwwClaim: String = "",
+        ajaxRolloutHash: String = "",
+        fbDtsg: String = "",
+        lsdToken: String = ""
     ): InstagramSession? {
         if (cookieMap.isEmpty()) return null
         val sessionId = cookieMap["sessionid"].orEmpty().trim()
@@ -125,6 +129,10 @@ object InstagramSessionStore {
         val sanitizedUa = sanitizeWebViewUserAgent(userAgent)
             ?: previous.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
 
+        val resolvedClaim = extraWwwClaim.trim()
+            .takeIf { it.isNotBlank() && it != "0" }
+            ?: if (sameUser) previous.wwwClaim else ""
+
         return InstagramSession(
             sessionId = sessionId,
             csrfToken = normalizedMap["csrftoken"].orEmpty().ifBlank { if (sameUser) previous.csrfToken else "" },
@@ -132,7 +140,10 @@ object InstagramSessionStore {
             mid = normalizedMap["mid"].orEmpty().ifBlank { if (sameUser) previous.mid else "" },
             igDid = normalizedMap["ig_did"].orEmpty().ifBlank { if (sameUser) previous.igDid else "" },
             rur = normalizedMap["rur"].orEmpty().ifBlank { if (sameUser) previous.rur else "" },
-            wwwClaim = if (sameUser) previous.wwwClaim else "",
+            wwwClaim = resolvedClaim,
+            ajaxRolloutHash = ajaxRolloutHash.trim().ifBlank { if (sameUser) previous.ajaxRolloutHash else "" },
+            fbDtsg = fbDtsg.trim().ifBlank { if (sameUser) previous.fbDtsg else "" },
+            lsdToken = lsdToken.trim().ifBlank { if (sameUser) previous.lsdToken else "" },
             rawCookieHeader = normalizedHeader,
             userAgent = sanitizedUa,
             username = if (sameUser) previous.username else "",
@@ -252,17 +263,15 @@ object InstagramSessionStore {
         return candidate
     }
 
-    /**
-     * Merges rotated `Set-Cookie` values and `x-ig-set-www-claim` returned by Instagram API calls
-     * so `csrftoken`, `mid`, `rur`, and claim headers stay valid without forcing re-login.
-     */
-    fun mergeResponseMetadata(
-        setCookieHeaders: List<String>,
-        wwwClaimHeader: String?
-    ) {
-        val ctx = appContextRef?.get() ?: return
-        val current = _session.value
-        if (!current.isLoggedIn) return
+    fun applyMetadataToSession(
+        base: InstagramSession,
+        setCookieHeaders: List<String> = emptyList(),
+        wwwClaimHeader: String? = null,
+        ajaxRolloutHash: String? = null,
+        fbDtsg: String? = null,
+        lsdToken: String? = null
+    ): InstagramSession {
+        if (!base.isLoggedIn) return base
 
         val updates = linkedMapOf<String, String>()
         setCookieHeaders.forEach { header ->
@@ -277,20 +286,58 @@ object InstagramSessionStore {
             }
         }
         val cleanClaim = wwwClaimHeader?.trim().orEmpty().takeIf { it.isNotBlank() && it != "0" }
-        if (updates.isEmpty() && (cleanClaim == null || cleanClaim == current.wwwClaim)) return
+        val cleanAjax = ajaxRolloutHash?.trim().orEmpty().takeIf { it.isNotBlank() }
+        val cleanDtsg = fbDtsg?.trim().orEmpty().takeIf { it.isNotBlank() }
+        val cleanLsd = lsdToken?.trim().orEmpty().takeIf { it.isNotBlank() }
 
-        val mergedMap = parseCookieMap(current.rawCookieHeader).toMutableMap()
+        if (updates.isEmpty() &&
+            (cleanClaim == null || cleanClaim == base.wwwClaim) &&
+            (cleanAjax == null || cleanAjax == base.ajaxRolloutHash) &&
+            (cleanDtsg == null || cleanDtsg == base.fbDtsg) &&
+            (cleanLsd == null || cleanLsd == base.lsdToken)
+        ) {
+            return base
+        }
+
+        val mergedMap = parseCookieMap(base.rawCookieHeader).toMutableMap()
         updates.forEach { (k, v) -> mergedMap[k] = v }
 
-        val updated = current.copy(
-            sessionId = updates["sessionid"] ?: current.sessionId,
-            csrfToken = updates["csrftoken"] ?: current.csrfToken,
-            dsUserId = updates["ds_user_id"] ?: current.dsUserId,
-            mid = updates["mid"] ?: current.mid,
-            igDid = updates["ig_did"] ?: current.igDid,
-            rur = updates["rur"] ?: current.rur,
-            wwwClaim = cleanClaim ?: current.wwwClaim,
+        return base.copy(
+            sessionId = updates["sessionid"] ?: base.sessionId,
+            csrfToken = updates["csrftoken"] ?: base.csrfToken,
+            dsUserId = updates["ds_user_id"] ?: base.dsUserId,
+            mid = updates["mid"] ?: base.mid,
+            igDid = updates["ig_did"] ?: base.igDid,
+            rur = updates["rur"] ?: base.rur,
+            wwwClaim = cleanClaim ?: base.wwwClaim,
+            ajaxRolloutHash = cleanAjax ?: base.ajaxRolloutHash,
+            fbDtsg = cleanDtsg ?: base.fbDtsg,
+            lsdToken = cleanLsd ?: base.lsdToken,
             rawCookieHeader = mergedMap.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+        )
+    }
+
+    /**
+     * Merges rotated `Set-Cookie` values, `x-ig-set-www-claim`, and web page tokens returned by
+     * Instagram calls so `csrftoken`, `mid`, `rur`, and claim headers stay valid without forcing re-login.
+     */
+    fun mergeResponseMetadata(
+        setCookieHeaders: List<String>,
+        wwwClaimHeader: String?,
+        ajaxRolloutHash: String? = null,
+        fbDtsg: String? = null,
+        lsdToken: String? = null
+    ) {
+        val ctx = appContextRef?.get() ?: return
+        val current = _session.value
+        if (!current.isLoggedIn) return
+        val updated = applyMetadataToSession(
+            base = current,
+            setCookieHeaders = setCookieHeaders,
+            wwwClaimHeader = wwwClaimHeader,
+            ajaxRolloutHash = ajaxRolloutHash,
+            fbDtsg = fbDtsg,
+            lsdToken = lsdToken
         )
         if (updated != current) {
             persist(ctx, updated)
@@ -422,6 +469,9 @@ object InstagramSessionStore {
             put("igDid", session.igDid)
             put("rur", session.rur)
             put("wwwClaim", session.wwwClaim)
+            put("ajaxRolloutHash", session.ajaxRolloutHash)
+            put("fbDtsg", session.fbDtsg)
+            put("lsdToken", session.lsdToken)
             put("rawCookieHeader", session.rawCookieHeader)
             put("userAgent", session.userAgent)
             put("username", session.username)
@@ -442,6 +492,9 @@ object InstagramSessionStore {
                 igDid = obj.optString("igDid"),
                 rur = obj.optString("rur"),
                 wwwClaim = obj.optString("wwwClaim"),
+                ajaxRolloutHash = obj.optString("ajaxRolloutHash"),
+                fbDtsg = obj.optString("fbDtsg"),
+                lsdToken = obj.optString("lsdToken"),
                 rawCookieHeader = obj.optString("rawCookieHeader"),
                 userAgent = obj.optString("userAgent").ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT },
                 username = obj.optString("username"),

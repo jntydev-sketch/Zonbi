@@ -1003,18 +1003,23 @@ internal fun PawchiveTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val isRadialNavEnabled = LocalIsRadialNavEnabled.current
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            SettingsCircleIconButton(
-                                icon = appIcon(AppIconRole.BACK),
-                                contentDescription = "Back",
-                                onClick = onBack,
-                                colors = colors,
-                                modifier = Modifier.testTag("back_button")
-                            )
+                            if (!isRadialNavEnabled) {
+                                SettingsCircleIconButton(
+                                    icon = appIcon(AppIconRole.BACK),
+                                    contentDescription = "Back",
+                                    onClick = onBack,
+                                    colors = colors,
+                                    modifier = Modifier.testTag("back_button")
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
 
                             Text(
                                 text = title,

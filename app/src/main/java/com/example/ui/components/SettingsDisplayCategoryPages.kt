@@ -273,7 +273,7 @@ fun SettingsDisplayNavigationMotionPage(
             GroupedCard {
                 SettingsRow(
                     title = "Header Icon Circles",
-                    subtitle = "Show circular backgrounds behind top bar icons across all screens",
+                    subtitle = "Show a circular layer behind top bar icons while keeping icon sizes unchanged",
                     trailing = {
                         AppSwitch(
                             checked = showHeaderIconCircles,

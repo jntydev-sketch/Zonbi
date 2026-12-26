@@ -1169,26 +1169,32 @@ private fun DownloadsSettingsTopBar(
                         colors = colors
                     )
                 } else {
+                    val isRadialNavEnabled = LocalIsRadialNavEnabled.current
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SettingsCircleIconButton(
-                            icon = appIcon(AppIconRole.BACK),
-                            contentDescription = "Back",
-                            onClick = onBack,
-                            colors = colors,
-                            modifier = Modifier.testTag("back_button")
-                        )
+                        if (!isRadialNavEnabled) {
+                            SettingsCircleIconButton(
+                                icon = appIcon(AppIconRole.BACK),
+                                contentDescription = "Back",
+                                onClick = onBack,
+                                colors = colors,
+                                modifier = Modifier.testTag("back_button")
+                            )
+                        }
 
                         Column(
                             horizontalAlignment = Alignment.Start,
                             verticalArrangement = Arrangement.Center,
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(start = 10.dp, end = 8.dp)
+                                .padding(
+                                    start = if (isRadialNavEnabled) 6.dp else 10.dp,
+                                    end = 8.dp
+                                )
                         ) {
                             Text(
                                 text = "Downloads",

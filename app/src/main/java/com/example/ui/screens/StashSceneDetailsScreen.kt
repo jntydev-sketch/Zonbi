@@ -30,13 +30,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1150,32 +1147,11 @@ fun StashSceneDetailsScreen(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        val linkCardShape = RoundedCornerShape(
-                            if (useStageCardsStyle) {
-                                com.example.ui.components.SceneStageCardTokens.CornerRadius
-                            } else {
-                                10.dp
-                            }
-                        )
+                        val linkCardShape = RoundedCornerShape(10.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(linkCardShape)
-                                .then(
-                                    if (useStageCardsStyle) {
-                                        Modifier
-                                            .background(
-                                                com.example.ui.components.SceneStageCardTokens.cardBrush(stageIsLight)
-                                            )
-                                            .border(
-                                                width = com.example.ui.components.SceneStageCardTokens.BorderWidth,
-                                                color = com.example.ui.components.SceneStageCardTokens.borderColor(stageIsLight),
-                                                shape = linkCardShape
-                                            )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
                                 .clickable {
                                     val parsed = runCatching { Uri.parse(targetStudioUrl.trim()) }.getOrNull()
                                     val scheme = parsed?.scheme?.lowercase(Locale.US)
@@ -1198,10 +1174,7 @@ fun StashSceneDetailsScreen(
                                         ).show()
                                     }
                                 }
-                                .padding(
-                                    horizontal = if (useStageCardsStyle) 14.dp else 0.dp,
-                                    vertical = if (useStageCardsStyle) 12.dp else 10.dp
-                                ),
+                                .padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
@@ -1256,105 +1229,47 @@ fun StashSceneDetailsScreen(
 
         pendingUnfollowPerformer?.let { perf ->
             val cleanName = cleanPerformerName(perf.name).ifBlank { perf.name }
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val settingsColors = rememberSettingsColors()
-            SettingsModalBottomSheet(
+            com.example.ui.components.SettingsConfirmBottomSheet(
                 title = stringResource(R.string.scene_details_unfollow_title),
-                subtitle = stringResource(R.string.scene_details_unfollow_actor_subtitle, cleanName),
+                message = stringResource(R.string.scene_details_unfollow_actor_subtitle, cleanName),
+                confirmLabel = stringResource(R.string.scene_details_unfollow_confirm),
+                cancelLabel = stringResource(R.string.scene_details_cancel),
+                isDanger = true,
+                dismissOnConfirm = true,
+                iconRole = AppIconRole.HEART,
+                confirmTestTag = "confirm_unfollow_performer_button",
+                onConfirm = { viewModel.toggleSaveActor(perf) },
                 onDismissRequest = { pendingUnfollowPerformerKey = null },
-                sheetState = sheetState,
-                colors = settingsColors,
                 modifier = Modifier.testTag("unfollow_performer_sheet")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            viewModel.toggleSaveActor(perf)
-                            pendingUnfollowPerformerKey = null
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("confirm_unfollow_performer_button")
-                    ) {
-                        Text(stringResource(R.string.scene_details_unfollow_confirm), fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = { pendingUnfollowPerformerKey = null },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.scene_details_cancel), color = settingsColors.textPrimary)
-                    }
-                    Spacer(modifier = Modifier.height(24.dp))
-                }
-            }
+            )
         }
 
         pendingUnfollowStudioName?.let { studioName ->
             val studioIdToUnfollow = pendingUnfollowStudioId
             val isJavToUnfollow = pendingUnfollowStudioIsJav
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val settingsColors = rememberSettingsColors()
-            SettingsModalBottomSheet(
+            com.example.ui.components.SettingsConfirmBottomSheet(
                 title = stringResource(R.string.scene_details_unfollow_title),
-                subtitle = stringResource(R.string.scene_details_unfollow_studio_subtitle, studioName),
+                message = stringResource(R.string.scene_details_unfollow_studio_subtitle, studioName),
+                confirmLabel = stringResource(R.string.scene_details_unfollow_confirm),
+                cancelLabel = stringResource(R.string.scene_details_cancel),
+                isDanger = true,
+                dismissOnConfirm = true,
+                iconRole = AppIconRole.HEART,
+                confirmTestTag = "confirm_unfollow_studio_button",
+                onConfirm = {
+                    viewModel.toggleSaveStudio(
+                        studioId = studioIdToUnfollow,
+                        studioName = studioName,
+                        isJavStash = isJavToUnfollow
+                    )
+                },
                 onDismissRequest = {
                     pendingUnfollowStudioName = null
                     pendingUnfollowStudioId = null
                     pendingUnfollowStudioIsJav = false
                 },
-                sheetState = sheetState,
-                colors = settingsColors,
                 modifier = Modifier.testTag("unfollow_studio_sheet")
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            viewModel.toggleSaveStudio(
-                                studioId = studioIdToUnfollow,
-                                studioName = studioName,
-                                isJavStash = isJavToUnfollow
-                            )
-                            pendingUnfollowStudioName = null
-                            pendingUnfollowStudioId = null
-                            pendingUnfollowStudioIsJav = false
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("confirm_unfollow_studio_button")
-                    ) {
-                        Text(stringResource(R.string.scene_details_unfollow_confirm), fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            pendingUnfollowStudioName = null
-                            pendingUnfollowStudioId = null
-                            pendingUnfollowStudioIsJav = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.scene_details_cancel), color = settingsColors.textPrimary)
-                    }
-                    Spacer(modifier = Modifier.height(24.dp))
-                }
-            }
+            )
         }
 
         val previewPhotos = photosetResult?.items.orEmpty()
@@ -1428,16 +1343,16 @@ private fun SceneDetailsDownloadActionButton(
             }
         },
         modifier = Modifier.testTag("scene_details_download_top_button")
-    ) { iconSize, showCircles ->
+    ) { iconSize, _ ->
         Box(
-            modifier = Modifier.size(if (showCircles) 28.dp else 32.dp),
+            modifier = Modifier.size(32.dp),
             contentAlignment = Alignment.Center
         ) {
             if (download != null && download.status == com.example.data.local.entity.DownloadStatus.DOWNLOADING) {
                 val frac = (download.progressPercent / 100f).coerceIn(0f, 1f)
                 CircularProgressIndicator(
                     progress = { frac },
-                    modifier = Modifier.size(if (showCircles) 24.dp else 28.dp),
+                    modifier = Modifier.size(28.dp),
                     color = accent,
                     trackColor = palette.border,
                     strokeWidth = 2.4.dp
@@ -1451,7 +1366,7 @@ private fun SceneDetailsDownloadActionButton(
                 )
             } else if (isDownloadActive) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(if (showCircles) 22.dp else 26.dp),
+                    modifier = Modifier.size(26.dp),
                     color = accent,
                     trackColor = palette.border,
                     strokeWidth = 2.dp
@@ -1460,7 +1375,7 @@ private fun SceneDetailsDownloadActionButton(
                     imageVector = appIcon(AppIconRole.DOWNLOAD, isActive = true),
                     contentDescription = stringResource(R.string.scene_details_download_queued_cd),
                     tint = accent,
-                    modifier = Modifier.size(if (showCircles) 12.dp else 14.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             } else {
                 Icon(

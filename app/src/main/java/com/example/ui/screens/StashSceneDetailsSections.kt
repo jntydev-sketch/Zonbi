@@ -19,8 +19,10 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -778,6 +780,11 @@ internal fun SceneDetailsDescriptionSection(
         }
     }
 
+    var lastNonEmptyStory by remember(isPornhubScene) { mutableStateOf(storyDetails) }
+    if (!isPornhubScene && storyDetails.isNotEmpty() && lastNonEmptyStory != storyDetails) {
+        lastNonEmptyStory = storyDetails
+    }
+
     if (isPornhubScene) {
         Spacer(modifier = Modifier.height(22.dp))
         Text(
@@ -794,204 +801,223 @@ internal fun SceneDetailsDescriptionSection(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.testTag("scene_details_description_unavailable")
         )
-    } else if (storyDetails.isNotEmpty()) {
-        val translationScope = rememberCoroutineScope()
-        var translatedStory by remember(storyDetails, descriptionTargetLang) {
-            mutableStateOf<String?>(null)
-        }
-        var isShowingTranslatedStory by remember(storyDetails, descriptionTargetLang) {
-            mutableStateOf(false)
-        }
-        var isTranslatingStory by remember(storyDetails, descriptionTargetLang) {
-            mutableStateOf(false)
-        }
-        var isStoryExpanded by remember(storyDetails) { mutableStateOf(false) }
-
-        val currentTranslated = translatedStory
-        val activeStoryText = if (isShowingTranslatedStory && !currentTranslated.isNullOrBlank()) {
-            currentTranslated
-        } else {
-            storyDetails
-        }
-
-        Spacer(modifier = Modifier.height(22.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+    } else {
+        AnimatedVisibility(
+            visible = storyDetails.isNotEmpty(),
+            enter = expandVertically(
+                animationSpec = AppMotion.DefaultIntSizeSpec,
+                expandFrom = Alignment.Top,
+                clip = true
+            ) + slideInVertically(
+                animationSpec = AppMotion.DefaultIntOffsetSpec,
+                initialOffsetY = { (it * 0.24f).toInt().coerceAtLeast(18) }
+            ) + AppMotion.DefaultFadeIn,
+            exit = AppMotion.DefaultShrinkVertically,
+            label = "scene_details_description_reveal"
         ) {
-            Text(
-                text = stringResource(R.string.scene_details_description_heading),
-                color = palette.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+            val displayStory = storyDetails.ifEmpty { lastNonEmptyStory }
+            if (displayStory.isNotEmpty()) {
+                val translationScope = rememberCoroutineScope()
+                var translatedStory by remember(displayStory, descriptionTargetLang) {
+                    mutableStateOf<String?>(null)
+                }
+                var isShowingTranslatedStory by remember(displayStory, descriptionTargetLang) {
+                    mutableStateOf(false)
+                }
+                var isTranslatingStory by remember(displayStory, descriptionTargetLang) {
+                    mutableStateOf(false)
+                }
+                var isStoryExpanded by remember(displayStory) { mutableStateOf(false) }
 
-            if (translateDescriptions) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !isTranslatingStory, role = Role.Button) {
-                            if (isShowingTranslatedStory) {
-                                isShowingTranslatedStory = false
-                            } else if (!currentTranslated.isNullOrBlank()) {
-                                isShowingTranslatedStory = true
-                            } else {
-                                isTranslatingStory = true
-                                translationScope.launch {
-                                    val result = com.example.network.GoogleTranslateService.translateOnline(
-                                        text = storyDetails,
-                                        targetLang = descriptionTargetLang
-                                    )
-                                    isTranslatingStory = false
-                                    result.onSuccess { translated ->
-                                        translatedStory = translated
-                                        isShowingTranslatedStory = true
-                                    }.onFailure {
-                                        Toast.makeText(
-                                            context,
-                                            context.getString(R.string.scene_details_translation_failed),
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                val currentTranslated = translatedStory
+                val activeStoryText = if (isShowingTranslatedStory && !currentTranslated.isNullOrBlank()) {
+                    currentTranslated
+                } else {
+                    displayStory
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.scene_details_description_heading),
+                            color = palette.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        if (translateDescriptions) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isTranslatingStory, role = Role.Button) {
+                                        if (isShowingTranslatedStory) {
+                                            isShowingTranslatedStory = false
+                                        } else if (!currentTranslated.isNullOrBlank()) {
+                                            isShowingTranslatedStory = true
+                                        } else {
+                                            isTranslatingStory = true
+                                            translationScope.launch {
+                                                val result = com.example.network.GoogleTranslateService.translateOnline(
+                                                    text = displayStory,
+                                                    targetLang = descriptionTargetLang
+                                                )
+                                                isTranslatingStory = false
+                                                result.onSuccess { translated ->
+                                                    translatedStory = translated
+                                                    isShowingTranslatedStory = true
+                                                }.onFailure {
+                                                    Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.scene_details_translation_failed),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        }
                                     }
+                                    .testTag("scene_details_translate_description_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isTranslatingStory) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        color = palette.textPrimary,
+                                        strokeWidth = 1.8.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = appIcon(
+                                            AppIconRole.TRANSLATE,
+                                            isActive = isShowingTranslatedStory
+                                        ),
+                                        contentDescription = if (isShowingTranslatedStory) {
+                                            stringResource(R.string.scene_details_translate_show_original_cd)
+                                        } else {
+                                            stringResource(R.string.scene_details_translate_cd)
+                                        },
+                                        tint = if (isShowingTranslatedStory) palette.textPrimary else palette.textSecondary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
                             }
                         }
-                        .testTag("scene_details_translate_description_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isTranslatingStory) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = palette.textPrimary,
-                            strokeWidth = 1.8.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = appIcon(
-                                AppIconRole.TRANSLATE,
-                                isActive = isShowingTranslatedStory
-                            ),
-                            contentDescription = if (isShowingTranslatedStory) {
-                                stringResource(R.string.scene_details_translate_show_original_cd)
-                            } else {
-                                stringResource(R.string.scene_details_translate_cd)
-                            },
-                            tint = if (isShowingTranslatedStory) palette.textPrimary else palette.textSecondary,
-                            modifier = Modifier.size(21.dp)
-                        )
                     }
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-        val isRtlStory = remember(activeStoryText, descriptionTargetLang, isShowingTranslatedStory) {
-            val baseLang = descriptionTargetLang.trim().lowercase()
-                .substringBefore('-').substringBefore('_')
-            val rtlLangs = setOf("ar", "he", "iw", "fa", "ur", "ps", "sd", "ug", "yi", "ku", "ckb", "dv")
-            (isShowingTranslatedStory && baseLang in rtlLangs) || activeStoryText.any { ch ->
-                val dir = Character.getDirectionality(ch)
-                dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
-                    dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC ||
-                    dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING ||
-                    dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE
-            }
-        }
-        val storyLayoutDirection = if (isRtlStory) LayoutDirection.Rtl else LayoutDirection.Ltr
-        val storyTextStyle = remember(palette.textSecondary, isRtlStory) {
-            androidx.compose.ui.text.TextStyle(
-                color = palette.textSecondary,
-                fontSize = 14.sp,
-                lineHeight = 22.sp,
-                textDirection = if (isRtlStory) TextDirection.Rtl else TextDirection.Ltr,
-                textAlign = TextAlign.Start
-            )
-        }
-        val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
-        val density = androidx.compose.ui.platform.LocalDensity.current
-
-        CompositionLocalProvider(LocalLayoutDirection provides storyLayoutDirection) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val maxWidthPx = constraints.maxWidth
-                val collapsedLayout = remember(activeStoryText, maxWidthPx, storyTextStyle, storyLayoutDirection) {
-                    textMeasurer.measure(
-                        text = androidx.compose.ui.text.AnnotatedString(activeStoryText),
-                        style = storyTextStyle,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = true,
-                        maxLines = 3,
-                        layoutDirection = storyLayoutDirection,
-                        constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxWidthPx)
-                    )
-                }
-                val fullLayout = remember(activeStoryText, maxWidthPx, storyTextStyle, storyLayoutDirection) {
-                    textMeasurer.measure(
-                        text = androidx.compose.ui.text.AnnotatedString(activeStoryText),
-                        style = storyTextStyle,
-                        overflow = TextOverflow.Clip,
-                        softWrap = true,
-                        maxLines = Int.MAX_VALUE,
-                        layoutDirection = storyLayoutDirection,
-                        constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxWidthPx)
-                    )
-                }
-                val collapsedHeightPx = collapsedLayout.size.height
-                val expandedHeightPx = fullLayout.size.height.coerceAtLeast(collapsedHeightPx)
-                val canToggleStory = fullLayout.lineCount > 3 || collapsedLayout.hasVisualOverflow
-
-                val animatedStoryHeightPx by animateIntAsState(
-                    targetValue = if (isStoryExpanded) expandedHeightPx else collapsedHeightPx,
-                    animationSpec = AppMotion.DefaultIntSpec,
-                    label = "scene_story_height_px"
-                )
-                val isAnimatingOrExpanded = isStoryExpanded || animatedStoryHeightPx > collapsedHeightPx + 2
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (canToggleStory) {
-                                    Modifier
-                                        .height(with(density) { animatedStoryHeightPx.toDp() })
-                                        .clipToBounds()
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    ) {
-                        Text(
-                            text = activeStoryText,
-                            style = storyTextStyle,
-                            maxLines = if (!canToggleStory || isAnimatingOrExpanded) Int.MAX_VALUE else 3,
-                            overflow = if (!canToggleStory || isAnimatingOrExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("scene_details_story_text")
-                        )
+                    val isRtlStory = remember(activeStoryText, descriptionTargetLang, isShowingTranslatedStory) {
+                        val baseLang = descriptionTargetLang.trim().lowercase()
+                            .substringBefore('-').substringBefore('_')
+                        val rtlLangs = setOf("ar", "he", "iw", "fa", "ur", "ps", "sd", "ug", "yi", "ku", "ckb", "dv")
+                        (isShowingTranslatedStory && baseLang in rtlLangs) || activeStoryText.any { ch ->
+                            val dir = Character.getDirectionality(ch)
+                            dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+                                dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC ||
+                                dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING ||
+                                dir == Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE
+                        }
                     }
-
-                    if (canToggleStory || isStoryExpanded) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (isStoryExpanded) {
-                                stringResource(R.string.scene_details_show_less)
-                            } else {
-                                stringResource(R.string.scene_details_show_more)
-                            },
-                            color = accent,
+                    val storyLayoutDirection = if (isRtlStory) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    val storyTextStyle = remember(palette.textSecondary, isRtlStory) {
+                        androidx.compose.ui.text.TextStyle(
+                            color = palette.textSecondary,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(role = Role.Button) { isStoryExpanded = !isStoryExpanded }
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                .testTag("scene_details_story_toggle")
+                            lineHeight = 22.sp,
+                            textDirection = if (isRtlStory) TextDirection.Rtl else TextDirection.Ltr,
+                            textAlign = TextAlign.Start
                         )
+                    }
+                    val textMeasurer = androidx.compose.ui.text.rememberTextMeasurer()
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+
+                    CompositionLocalProvider(LocalLayoutDirection provides storyLayoutDirection) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val maxWidthPx = constraints.maxWidth
+                            val collapsedLayout = remember(activeStoryText, maxWidthPx, storyTextStyle, storyLayoutDirection) {
+                                textMeasurer.measure(
+                                    text = androidx.compose.ui.text.AnnotatedString(activeStoryText),
+                                    style = storyTextStyle,
+                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = true,
+                                    maxLines = 3,
+                                    layoutDirection = storyLayoutDirection,
+                                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxWidthPx)
+                                )
+                            }
+                            val fullLayout = remember(activeStoryText, maxWidthPx, storyTextStyle, storyLayoutDirection) {
+                                textMeasurer.measure(
+                                    text = androidx.compose.ui.text.AnnotatedString(activeStoryText),
+                                    style = storyTextStyle,
+                                    overflow = TextOverflow.Clip,
+                                    softWrap = true,
+                                    maxLines = Int.MAX_VALUE,
+                                    layoutDirection = storyLayoutDirection,
+                                    constraints = androidx.compose.ui.unit.Constraints(maxWidth = maxWidthPx)
+                                )
+                            }
+                            val collapsedHeightPx = collapsedLayout.size.height
+                            val expandedHeightPx = fullLayout.size.height.coerceAtLeast(collapsedHeightPx)
+                            val canToggleStory = fullLayout.lineCount > 3 || collapsedLayout.hasVisualOverflow
+
+                            val animatedStoryHeightPx by animateIntAsState(
+                                targetValue = if (isStoryExpanded) expandedHeightPx else collapsedHeightPx,
+                                animationSpec = AppMotion.DefaultIntSpec,
+                                label = "scene_story_height_px"
+                            )
+                            val isAnimatingOrExpanded = isStoryExpanded || animatedStoryHeightPx > collapsedHeightPx + 2
+
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (canToggleStory) {
+                                                Modifier
+                                                    .height(with(density) { animatedStoryHeightPx.toDp() })
+                                                    .clipToBounds()
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) {
+                                    Text(
+                                        text = activeStoryText,
+                                        style = storyTextStyle,
+                                        maxLines = if (!canToggleStory || isAnimatingOrExpanded) Int.MAX_VALUE else 3,
+                                        overflow = if (!canToggleStory || isAnimatingOrExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("scene_details_story_text")
+                                    )
+                                }
+
+                                if (canToggleStory || isStoryExpanded) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = if (isStoryExpanded) {
+                                            stringResource(R.string.scene_details_show_less)
+                                        } else {
+                                            stringResource(R.string.scene_details_show_more)
+                                        },
+                                        color = accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(role = Role.Button) { isStoryExpanded = !isStoryExpanded }
+                                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                                            .testTag("scene_details_story_toggle")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1408,7 +1434,7 @@ internal fun SceneDetailsPerformersSection(
                         }
                     )
                     .testTag("scene_performer_${perf.id}")
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 6.dp)
             ) {
                 Box(
                     modifier = Modifier.size(76.dp),
@@ -1520,7 +1546,7 @@ internal fun SceneDetailsPerformersSection(
                             followContentDescription = stringResource(R.string.scene_details_follow_performer_cd),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .offset(x = 6.dp, y = 6.dp)
+                                .offset(x = 13.dp, y = 13.dp)
                         )
                     }
                 }
@@ -1794,7 +1820,6 @@ internal fun SceneDetailsTagsSection(
 
     val collapsedTagLimit = 8
     val canExpand = cleanTags.size > collapsedTagLimit
-    val remainingCount = (cleanTags.size - collapsedTagLimit).coerceAtLeast(0)
     var isExpanded by rememberSaveable(sceneId) { mutableStateOf(false) }
     val visibleTags = remember(cleanTags, isExpanded, canExpand) {
         if (isExpanded || !canExpand) cleanTags else cleanTags.take(collapsedTagLimit)
@@ -1809,35 +1834,15 @@ internal fun SceneDetailsTagsSection(
         label = "scene_tags_chevron_rotation"
     )
 
-    val targetChipBg = when {
-        useStageCardsStyle -> SceneStageCardTokens.pillBackgroundColor(stageIsLight)
-        dominantChipColor != null -> dominantChipColor
-        else -> settingsColors.buttonContainer
+    val targetChipBg = dominantChipColor ?: settingsColors.buttonContainer
+    val targetChipText = dominantContentColor ?: settingsColors.textPrimary
+    val targetToggleBg = if (dominantChipColor != null && dominantContentColor != null) {
+        androidx.compose.ui.graphics.lerp(dominantChipColor, dominantContentColor, 0.14f)
+    } else {
+        colorScheme.primaryContainer
     }
-    val targetChipText = when {
-        useStageCardsStyle && !stageIsLight -> Color.White
-        dominantContentColor != null -> dominantContentColor
-        else -> settingsColors.textPrimary
-    }
-    val targetToggleBg = when {
-        useStageCardsStyle -> androidx.compose.ui.graphics.lerp(
-            SceneStageCardTokens.pillBackgroundColor(stageIsLight),
-            if (stageIsLight) Color.Black else Color.White,
-            0.12f
-        )
-        dominantChipColor != null && dominantContentColor != null ->
-            androidx.compose.ui.graphics.lerp(dominantChipColor, dominantContentColor, 0.14f)
-        else -> colorScheme.primaryContainer
-    }
-    val targetToggleText = when {
-        useStageCardsStyle && !stageIsLight -> Color.White
-        dominantContentColor != null -> dominantContentColor
-        else -> colorScheme.onPrimaryContainer
-    }
-    val targetCardBg = when {
-        dominantCardColor != null -> dominantCardColor
-        else -> settingsColors.cardContainer
-    }
+    val targetToggleText = dominantContentColor ?: colorScheme.onPrimaryContainer
+    val targetCardBg = dominantCardColor ?: settingsColors.cardContainer
     val chipBgColor by animateColorAsState(
         targetValue = targetChipBg,
         animationSpec = AppMotion.DefaultColorSpec,
@@ -1863,13 +1868,8 @@ internal fun SceneDetailsTagsSection(
         animationSpec = AppMotion.DefaultColorSpec,
         label = "scene_tags_card_bg"
     )
-    val subtleDividerColor = chipTextColor.copy(alpha = if (useStageCardsStyle && !stageIsLight) 0.12f else 0.08f)
-
-    val cardShape = if (useStageCardsStyle) {
-        RoundedCornerShape(SceneStageCardTokens.CornerRadius)
-    } else {
-        RoundedCornerShape(22.dp)
-    }
+    val subtleDividerColor = chipTextColor.copy(alpha = 0.08f)
+    val cardShape = RoundedCornerShape(22.dp)
 
     val cardContent: @Composable () -> Unit = {
         Column(
@@ -1929,17 +1929,6 @@ internal fun SceneDetailsTagsSection(
                                     )
                                     .clip(CircleShape)
                                     .background(chipBgColor)
-                                    .then(
-                                        if (useStageCardsStyle) {
-                                            Modifier.border(
-                                                width = 1.dp,
-                                                color = SceneStageCardTokens.pillBorderColor(stageIsLight),
-                                                shape = CircleShape
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
                                     .indication(
                                         interactionSource = tagInteraction,
                                         indication = LocalIndication.current
@@ -1973,11 +1962,15 @@ internal fun SceneDetailsTagsSection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End
                 ) {
                     val toggleInteraction = remember { MutableInteractionSource() }
+                    val toggleCd = stringResource(
+                        if (isExpanded) R.string.scene_details_tags_toggle_cd_collapse
+                        else R.string.scene_details_tags_toggle_cd_expand
+                    )
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1993,50 +1986,24 @@ internal fun SceneDetailsTagsSection(
                             .testTag("scene_details_tags_expand_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
+                                .size(30.dp)
                                 .manhwaPressSpring(
                                     interactionSource = toggleInteraction,
-                                    pressedScale = 0.93f
+                                    pressedScale = 0.92f
                                 )
                                 .clip(CircleShape)
                                 .background(toggleBgColor)
-                                .then(
-                                    if (useStageCardsStyle) {
-                                        Modifier.border(
-                                            width = 1.dp,
-                                            color = SceneStageCardTokens.pillBorderColor(stageIsLight),
-                                            shape = CircleShape
-                                        )
-                                    } else {
-                                        Modifier
-                                    }
-                                )
                                 .indication(
                                     interactionSource = toggleInteraction,
                                     indication = LocalIndication.current
-                                )
-                                .padding(start = 13.dp, end = 9.dp, top = 7.dp, bottom = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = if (isExpanded) {
-                                    stringResource(R.string.scene_details_tags_show_less)
-                                } else {
-                                    stringResource(R.string.scene_details_tags_more_count, remainingCount)
-                                },
-                                color = toggleTextColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
                             Icon(
                                 imageVector = appIcon(AppIconRole.CHEVRON_DOWN),
-                                contentDescription = stringResource(
-                                    if (isExpanded) R.string.scene_details_tags_toggle_cd_collapse
-                                    else R.string.scene_details_tags_toggle_cd_expand
-                                ),
+                                contentDescription = toggleCd,
                                 tint = toggleTextColor,
                                 modifier = Modifier
                                     .size(16.dp)
@@ -2068,7 +2035,7 @@ internal fun SceneDetailsTagsSection(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(chipBgColor.copy(alpha = if (useStageCardsStyle) 0.72f else 0.85f))
+                    .background(chipBgColor.copy(alpha = 0.85f))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -2082,31 +2049,14 @@ internal fun SceneDetailsTagsSection(
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
-        if (useStageCardsStyle) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(SceneStageCardTokens.cardBrush(stageIsLight))
-                    .border(
-                        width = SceneStageCardTokens.BorderWidth,
-                        color = SceneStageCardTokens.borderColor(stageIsLight),
-                        shape = cardShape
-                    )
-                    .testTag("scene_details_tags_card")
-            ) {
-                cardContent()
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(cardBgColor)
-                    .testTag("scene_details_tags_card")
-            ) {
-                cardContent()
-            }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(cardBgColor)
+                .testTag("scene_details_tags_card")
+        ) {
+            cardContent()
         }
     }
 }
@@ -2389,7 +2339,7 @@ private fun SceneStudioItem(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .padding(vertical = 6.dp, horizontal = 4.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -2483,7 +2433,7 @@ private fun SceneStudioItem(
                     followContentDescription = stringResource(R.string.scene_details_follow_studio_cd),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .offset(x = 6.dp, y = 6.dp)
+                        .offset(x = 14.3.dp, y = 14.3.dp)
                 )
             }
         }

@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -165,6 +167,7 @@ fun InstagramScreen(
                             .appHeaderBackground(colors.background)
                             .padding(top = statusTop)
                     ) {
+                        val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -174,17 +177,22 @@ fun InstagramScreen(
                                 .align(Alignment.Center)
                                 .padding(horizontal = 10.dp)
                         ) {
-                            SettingsCircleIconButton(
-                                icon = appIcon(AppIconRole.BACK),
-                                contentDescription = "Back",
-                                onClick = onBack,
-                                colors = colors,
-                                modifier = Modifier.testTag("instagram_back_button")
-                            )
+                            if (!isRadialNavEnabled) {
+                                SettingsCircleIconButton(
+                                    icon = appIcon(AppIconRole.BACK),
+                                    contentDescription = "Back",
+                                    onClick = onBack,
+                                    colors = colors,
+                                    modifier = Modifier.testTag("instagram_back_button")
+                                )
+                            }
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(start = 10.dp, end = 6.dp)
+                                    .padding(
+                                        start = if (isRadialNavEnabled) 8.dp else 10.dp,
+                                        end = 6.dp
+                                    )
                             ) {
                                 Text(
                                     text = stringResource(R.string.instagram_title),
@@ -301,6 +309,7 @@ fun InstagramScreen(
                         blurCovers = appSettings.blurCovers,
                         allowInlineVideo = allowInlineVideo,
                         onRefresh = { igViewModel.refreshFeedAndStories(force = true) },
+                        onRetryStories = { igViewModel.refreshStoriesOnly() },
                         onLoadMore = { igViewModel.loadMoreFeed() },
                         onOpenStory = { reel -> igViewModel.openStoryForUser(reel.user, reel) },
                         onOpenProfile = onOpenProfile,
@@ -598,6 +607,7 @@ private fun InstagramFeedTabContent(
     blurCovers: Boolean,
     allowInlineVideo: Boolean,
     onRefresh: () -> Unit,
+    onRetryStories: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenStory: (InstagramStoryReel) -> Unit,
     onOpenProfile: (String) -> Unit,
@@ -662,9 +672,13 @@ private fun InstagramFeedTabContent(
         },
         modifier = Modifier.fillMaxSize()
     ) {
+        val isRadialNavEnabled = com.example.ui.screens.LocalIsRadialNavEnabled.current
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(
+                top = 6.dp,
+                bottom = if (isRadialNavEnabled) 84.dp else 28.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxSize().testTag("instagram_feed_list")
         ) {
@@ -690,6 +704,101 @@ private fun InstagramFeedTabContent(
                                         blurImages = blurCovers,
                                         onClick = { onOpenStory(reel) }
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (state.isStoriesLoading && !state.isFeedLoading) {
+                item(key = "stories_loading") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp)
+                    ) {
+                        SettingsSectionHeader(text = "Stories")
+                        GroupedCard(
+                            colors = colors,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = accent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Loading stories...",
+                                    color = colors.textSecondary,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (!state.storiesError.isNullOrBlank()) {
+                val hidingRedundantAuthGate = state.feedPosts.isEmpty() && (
+                    state.feedIssue.kind == InstagramIssueKind.AUTH_REQUIRED ||
+                        state.feedIssue.kind == InstagramIssueKind.CHALLENGE_REQUIRED
+                    )
+                if (!hidingRedundantAuthGate) {
+                    item(key = "stories_error") {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = SettingsTokens.PageGutter, vertical = 4.dp)
+                        ) {
+                            SettingsSectionHeader(text = "Stories")
+                            GroupedCard(
+                                colors = colors,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = appIcon(AppIconRole.WARNING),
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Stories unavailable",
+                                            color = colors.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = state.storiesError.orEmpty(),
+                                            color = colors.textSecondary,
+                                            fontSize = 12.sp,
+                                            lineHeight = 16.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onRetryStories,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.buttonContainer,
+                                            contentColor = colors.textPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("instagram_stories_retry_button")
+                                    ) {
+                                        Text(
+                                            text = "Retry",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }

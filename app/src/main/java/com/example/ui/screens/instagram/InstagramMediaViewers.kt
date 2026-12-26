@@ -217,13 +217,14 @@ internal fun InstagramLoginSheet(
         statusIsError = false
         statusMessage = "Verifying Instagram session..."
         scope.launch {
-            when (val res = InstagramClient.verifySession(candidate)) {
+            when (val res = InstagramClient.verifySessionWithMetadata(candidate)) {
                 is InstagramApiResult.Success -> {
                     if (isDisposed) return@launch
-                    val enriched = candidate.copy(
-                        username = res.data.username.ifBlank { candidate.username },
-                        fullName = res.data.fullName.ifBlank { candidate.fullName },
-                        profilePicUrl = res.data.profilePicUrl.ifBlank { candidate.profilePicUrl }
+                    val (verifiedUser, updatedSession) = res.data
+                    val enriched = updatedSession.copy(
+                        username = verifiedUser.username.ifBlank { updatedSession.username },
+                        fullName = verifiedUser.fullName.ifBlank { updatedSession.fullName },
+                        profilePicUrl = verifiedUser.profilePicUrl.ifBlank { updatedSession.profilePicUrl }
                     )
                     InstagramSessionStore.commitSession(context, enriched)
                     runCatching { CookieManager.getInstance().flush() }
@@ -292,46 +293,89 @@ internal fun InstagramLoginSheet(
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
 
-        val finalizeWithJs: (String) -> Unit = { jsCookies ->
-            if (!isDisposed && !isVerifying && (!autoCompleted || manual)) {
-                val merged = InstagramSessionStore.readMergedWebViewCookies(cm, jsCookies)
-                val sessionId = merged["sessionid"].orEmpty().trim()
-                val ua = view?.settings?.userAgentString ?: defaultMobileUa.ifBlank { null }
+        val finalizeWithJsPayload: (String, String, String, String, String) -> Unit =
+            { jsCookies, jsClaim, jsRollout, jsDtsg, jsLsd ->
+                if (!isDisposed && !isVerifying && (!autoCompleted || manual)) {
+                    val merged = InstagramSessionStore.readMergedWebViewCookies(cm, jsCookies)
+                    val sessionId = merged["sessionid"].orEmpty().trim()
+                    val ua = view?.settings?.userAgentString ?: defaultMobileUa.ifBlank { null }
 
-                if (sessionId.isBlank()) {
-                    if (manual) {
-                        val found = merged.keys.take(4).joinToString(", ")
-                        statusIsError = true
-                        statusMessage = if (found.isNotBlank()) {
-                            "Waiting for login cookie (sessionid). Found: $found. Finish signing in or paste Cookie."
-                        } else {
-                            "No Instagram cookies found yet. Finish signing in or paste Cookie."
+                    if (sessionId.isBlank()) {
+                        if (manual) {
+                            val found = merged.keys.take(4).joinToString(", ")
+                            statusIsError = true
+                            statusMessage = if (found.isNotBlank()) {
+                                "Waiting for login cookie (sessionid). Found: $found. Finish signing in or paste Cookie."
+                            } else {
+                                "No Instagram cookies found yet. Finish signing in or paste Cookie."
+                            }
                         }
-                    }
-                } else if (!manual && (sessionId == initialSessionId || sessionId == rejectedSessionId)) {
-                    // Never auto-capture a stale/rejected session left over in CookieManager
-                } else {
-                    val candidate = InstagramSessionStore.buildSessionCandidateFromCookies(context, merged, ua)
-                    if (candidate != null) {
-                        verifyAndCommit(candidate, fromManualAction = manual)
-                    } else if (manual) {
-                        statusIsError = true
-                        statusMessage = "Found sessionid but could not extract user ID. Try pasting the full Cookie header."
+                    } else if (!manual && (sessionId == initialSessionId || sessionId == rejectedSessionId)) {
+                        // Never auto-capture a stale/rejected session left over in CookieManager
+                    } else {
+                        val candidate = InstagramSessionStore.buildSessionCandidateFromCookies(
+                            context = context,
+                            cookieMap = merged,
+                            userAgent = ua,
+                            extraWwwClaim = jsClaim,
+                            ajaxRolloutHash = jsRollout,
+                            fbDtsg = jsDtsg,
+                            lsdToken = jsLsd
+                        )
+                        if (candidate != null) {
+                            verifyAndCommit(candidate, fromManualAction = manual)
+                        } else if (manual) {
+                            statusIsError = true
+                            statusMessage = "Found sessionid but could not extract user ID. Try pasting the full Cookie header."
+                        }
                     }
                 }
             }
-        }
 
         if (view != null) {
             runCatching {
-                view.evaluateJavascript("document.cookie") { raw ->
-                    finalizeWithJs(decodeJsCookieString(raw))
+                view.evaluateJavascript(
+                    """
+                    (function(){
+                      try {
+                        var claim = '';
+                        try { claim = sessionStorage.getItem('www-claim-v2') || localStorage.getItem('www-claim-v2') || ''; } catch(e){}
+                        var html = (document.documentElement && document.documentElement.innerHTML) ? document.documentElement.innerHTML : '';
+                        var revMatch = html.match(/"server_revision"\s*:\s*(\d+)/) || html.match(/"rollout_hash"\s*:\s*"([^"]+)"/);
+                        var dtsgMatch = html.match(/"DTSGInitialData"\s*,\s*\[\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)"/) || html.match(/"dtsg"\s*:\s*\{\s*"token"\s*:\s*"([^"]+)"/);
+                        var lsdMatch = html.match(/"LSD"\s*,\s*\[\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)"/);
+                        return JSON.stringify({
+                          cookie: document.cookie || '',
+                          claim: claim || '',
+                          rev: revMatch ? revMatch[1] : '',
+                          dtsg: dtsgMatch ? dtsgMatch[1] : '',
+                          lsd: lsdMatch ? lsdMatch[1] : ''
+                        });
+                      } catch (e) {
+                        return JSON.stringify({cookie: document.cookie || ''});
+                      }
+                    })();
+                    """.trimIndent()
+                ) { raw ->
+                    val decoded = decodeJsCookieString(raw)
+                    val obj = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+                    if (obj != null) {
+                        finalizeWithJsPayload(
+                            obj.optString("cookie"),
+                            obj.optString("claim"),
+                            obj.optString("rev"),
+                            obj.optString("dtsg"),
+                            obj.optString("lsd")
+                        )
+                    } else {
+                        finalizeWithJsPayload(decoded, "", "", "", "")
+                    }
                 }
             }.onFailure {
-                finalizeWithJs("")
+                finalizeWithJsPayload("", "", "", "", "")
             }
         } else {
-            finalizeWithJs("")
+            finalizeWithJsPayload("", "", "", "", "")
         }
     }
 

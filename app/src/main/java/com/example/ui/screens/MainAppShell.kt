@@ -332,12 +332,16 @@ fun MainAppShell(viewModel: MainViewModel) {
     val isShellLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val isSettingsSubScreen = currentScreen is ScreenState.Settings &&
         activeSettingsSection != com.example.ui.SettingsSection.MAIN_MENU
+    val showRadialArcOnScreen = isRadialNavEnabled && currentScreen.isRadialArcDestination()
+    val effectiveRouteShowsNav = currentScreen.routePolicy.showBottomBar || showRadialArcOnScreen
     val shouldShowBottomBar = activeVideo == null &&
-        currentScreen.routePolicy.showBottomBar &&
+        effectiveRouteShowsNav &&
         !(currentScreen.routePolicy.hideBottomBarOnSettingsSubScreen && isSettingsSubScreen)
     val sysNavBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var measuredNavBarHeightPx by remember { mutableIntStateOf(0) }
-    val shouldReserveBottomBarInset = activeVideo == null && currentScreen.routePolicy.showBottomBar
+    val shouldReserveBottomBarInset = activeVideo == null &&
+        effectiveRouteShowsNav &&
+        !(currentScreen.routePolicy.hideBottomBarOnSettingsSubScreen && isSettingsSubScreen)
     val navBarBottomInsetDp = remember(
         shouldReserveBottomBarInset,
         isRadialNavEnabled,
@@ -1842,5 +1846,21 @@ private fun PersistentTabLayerSlot(
     ) {
         content()
     }
+}
+
+private fun ScreenState.isRadialArcDestination(): Boolean = when (this) {
+    is ScreenState.Home,
+    is ScreenState.ActorStudio,
+    is ScreenState.Actors,
+    is ScreenState.Studios,
+    is ScreenState.Downloads,
+    is ScreenState.Settings,
+    is ScreenState.Onlyhaven,
+    is ScreenState.Kanime,
+    is ScreenState.Instagram,
+    is ScreenState.Pawchive,
+    is ScreenState.EKentai,
+    is ScreenState.Manhwa -> true
+    else -> false
 }
 

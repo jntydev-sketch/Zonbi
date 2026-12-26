@@ -119,17 +119,6 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 hasLoadedSavedOnce = false
             )
         }
-        viewModelScope.launch {
-            val userRes = InstagramClient.fetchCurrentUser(session)
-            if (userRes is InstagramApiResult.Success) {
-                InstagramSessionStore.updateAccountIdentity(
-                    context = appContext,
-                    username = userRes.data.username,
-                    fullName = userRes.data.fullName,
-                    profilePicUrl = userRes.data.profilePicUrl
-                )
-            }
-        }
         refreshFeedAndStories(force = true)
     }
 
@@ -226,13 +215,42 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun refreshStoriesOnly() {
+        val session = InstagramSessionStore.load(appContext)
+        if (!session.isLoggedIn || _hubState.value.isStoriesLoading) return
+        viewModelScope.launch {
+            _hubState.update { it.copy(isStoriesLoading = true, storiesError = null) }
+            when (val storiesRes = InstagramClient.fetchStoriesTray(session)) {
+                is InstagramApiResult.Success -> {
+                    _hubState.update {
+                        it.copy(
+                            storyReels = storiesRes.data,
+                            isStoriesLoading = false,
+                            storiesError = null
+                        )
+                    }
+                }
+                else -> {
+                    val issue = mapIssue(storiesRes)
+                    _hubState.update {
+                        it.copy(
+                            isStoriesLoading = false,
+                            storiesError = issue.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     fun loadMoreFeed() {
         val state = _hubState.value
-        if (!state.session.isLoggedIn || state.isFeedLoading || state.isFeedLoadingMore || !state.feedMoreAvailable) return
+        val activeSession = InstagramSessionStore.load(appContext)
+        if (!activeSession.isLoggedIn || state.isFeedLoading || state.isFeedLoadingMore || !state.feedMoreAvailable) return
         val maxId = state.feedNextMaxId ?: return
         viewModelScope.launch {
             _hubState.update { it.copy(isFeedLoadingMore = true) }
-            when (val res = InstagramClient.fetchTimelineFeed(state.session, maxId = maxId)) {
+            when (val res = InstagramClient.fetchTimelineFeed(activeSession, maxId = maxId)) {
                 is InstagramApiResult.Success -> {
                     _hubState.update { current ->
                         current.copy(
@@ -340,7 +358,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         viewModelScope.launch {
-            when (val res = InstagramClient.fetchStoryReelMedia(session, reel.user.id)) {
+            when (val res = InstagramClient.fetchStoryReelMedia(session, reel.user.id, reel.user.username)) {
                 is InstagramApiResult.Success -> {
                     if (_hubState.value.activeStoryReel?.user?.id == reel.user.id) {
                         _hubState.update { state ->

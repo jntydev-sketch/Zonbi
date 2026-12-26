@@ -1,0 +1,710 @@
+package com.example.network
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class InstagramHomeBootstrapData(
+    val ajaxRolloutHash: String = "",
+    val fbDtsg: String = "",
+    val lsdToken: String = "",
+    val wwwClaim: String = "",
+    val feedTimelineDocId: String = "",
+    val feedPaginationDocId: String = "",
+    val storiesTrayDocId: String = "",
+    val storiesMediaDocId: String = "",
+    val ssrFeedPage: InstagramPagedResult<InstagramPost>? = null,
+    val ssrStoryReels: List<InstagramStoryReel>? = null,
+    val ssrStoryItems: List<InstagramStoryItem>? = null,
+    val fetchedAtMs: Long = System.currentTimeMillis()
+)
+
+internal object InstagramWebParser {
+    private val SCRIPT_JSON_REGEX = Regex(
+        """<script[^>]*type=["']application/json["'][^>]*>(.*?)</script>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val ROLLOUT_REGEXES = listOf(
+        Regex(""""server_revision"\s*:\s*(\d+)"""),
+        Regex(""""rev"\s*:\s*(\d+)"""),
+        Regex(""""rollout_hash"\s*:\s*"([^"]+)"""")
+    )
+    private val DTSG_REGEXES = listOf(
+        Regex(""""DTSGInitialData"\s*,\s*\[\s*\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)""""),
+        Regex(""""dtsg"\s*:\s*\{\s*"token"\s*:\s*"([^"]+)""""),
+        Regex("""name=["']fb_dtsg["'][^>]*value=["']([^"']+)["']""")
+    )
+    private val LSD_REGEXES = listOf(
+        Regex(""""LSD"\s*,\s*\[\s*\]\s*,\s*\{\s*"token"\s*:\s*"([^"]+)""""),
+        Regex(""""lsd"\s*:\s*"([^"]+)"""")
+    )
+    private val CLAIM_REGEX = Regex(""""(?:www_claim|claim)"\s*:\s*"(hmac\.[^"]+)"""")
+
+    private fun findDocIdNearQuery(html: String, queryName: String): String {
+        val idx = html.indexOf(queryName)
+        if (idx < 0) return ""
+        val start = (idx - 220).coerceAtLeast(0)
+        val end = (idx + queryName.length + 420).coerceAtMost(html.length)
+        val window = html.substring(start, end)
+        val idPattern = Regex("""(?:"queryID"|"id"|queryID|doc_id)\s*[:=]\s*["'](\d{10,24})["']""")
+        return idPattern.find(window)?.groupValues?.getOrNull(1).orEmpty()
+    }
+
+    fun parseHtmlBootstrap(html: String, targetStoryUserId: String = ""): InstagramHomeBootstrapData {
+        if (html.isBlank()) return InstagramHomeBootstrapData()
+
+        val rollout = ROLLOUT_REGEXES.firstNotNullOfOrNull { it.find(html)?.groupValues?.getOrNull(1) }.orEmpty()
+        val fbDtsg = DTSG_REGEXES.firstNotNullOfOrNull { it.find(html)?.groupValues?.getOrNull(1) }.orEmpty()
+        val lsd = LSD_REGEXES.firstNotNullOfOrNull { it.find(html)?.groupValues?.getOrNull(1) }.orEmpty()
+        val claim = CLAIM_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
+
+        val feedDocId = findDocIdNearQuery(html, "PolarisFeedTimelineRootV2Query")
+            .ifBlank { findDocIdNearQuery(html, "PolarisFeedTimelineQuery") }
+        val feedPageDocId = findDocIdNearQuery(html, "PolarisFeedTimelinePaginationQuery")
+            .ifBlank { feedDocId }
+        val storiesTrayDocId = findDocIdNearQuery(html, "PolarisStoriesV3TrayContainerQuery")
+            .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3TrayQuery") }
+        val storiesMediaDocId = findDocIdNearQuery(html, "PolarisStoriesV3ReelPageGalleryQuery")
+            .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3ReelPageStandaloneQuery") }
+
+        val feedPosts = mutableListOf<InstagramPost>()
+        var feedNextCursor: String? = null
+        var feedHasMore = false
+        var sawFeedContainer = false
+
+        val storyReels = mutableListOf<InstagramStoryReel>()
+        var sawStoryTray = false
+
+        val storyItems = mutableListOf<InstagramStoryItem>()
+
+        SCRIPT_JSON_REGEX.findAll(html).forEach { match ->
+            val rawJson = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (rawJson.length < 2 || !rawJson.startsWith("{")) return@forEach
+            val hasFeedSignal = rawJson.contains("xdt_api__v1__feed__timeline__connection") ||
+                rawJson.contains("feed_items")
+            val hasStoryTraySignal = rawJson.contains("xdt_api__v1__feed__reels_tray") ||
+                rawJson.contains("\"tray\"")
+            val hasStoryMediaSignal = rawJson.contains("xdt_api__v1__feed__reels_media") ||
+                rawJson.contains("reels_media")
+            if (!hasFeedSignal && !hasStoryTraySignal && !hasStoryMediaSignal) return@forEach
+
+            val rootObj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return@forEach
+
+            if (hasFeedSignal) {
+                val connectionObj = findNestedObjectByKey(rootObj, "xdt_api__v1__feed__timeline__connection")
+                if (connectionObj != null) {
+                    sawFeedContainer = true
+                    val extracted = extractTimelineConnection(connectionObj)
+                    feedPosts.addAll(extracted.items)
+                    if (!extracted.nextMaxId.isNullOrBlank()) {
+                        feedNextCursor = extracted.nextMaxId
+                        feedHasMore = extracted.moreAvailable
+                    }
+                }
+                val directFeedContainer = findObjectWithKey(rootObj, "feed_items")
+                if (directFeedContainer != null) {
+                    sawFeedContainer = true
+                    val page = extractFeedPageFromJson(directFeedContainer)
+                    feedPosts.addAll(page.items)
+                    if (feedNextCursor.isNullOrBlank() && !page.nextMaxId.isNullOrBlank()) {
+                        feedNextCursor = page.nextMaxId
+                        feedHasMore = page.moreAvailable
+                    }
+                }
+            }
+
+            if (hasStoryTraySignal) {
+                val trayWrapper = findNestedObjectByKey(rootObj, "xdt_api__v1__feed__reels_tray")
+                    ?: findObjectWithKey(rootObj, "tray")
+                if (trayWrapper != null && (trayWrapper.has("tray") || trayWrapper.has("reels"))) {
+                    sawStoryTray = true
+                    storyReels.addAll(extractStoryReels(trayWrapper))
+                }
+            }
+
+            if (hasStoryMediaSignal) {
+                val mediaWrapper = findNestedObjectByKey(rootObj, "xdt_api__v1__feed__reels_media")
+                    ?: findObjectWithKey(rootObj, "reels_media")
+                if (mediaWrapper != null) {
+                    storyItems.addAll(extractStoryItemsFromPayload(mediaWrapper, targetStoryUserId))
+                }
+            }
+        }
+
+        val ssrFeed = if (sawFeedContainer || feedPosts.isNotEmpty()) {
+            InstagramPagedResult(
+                items = feedPosts.distinctBy { it.id },
+                nextMaxId = feedNextCursor,
+                moreAvailable = feedHasMore && !feedNextCursor.isNullOrBlank()
+            )
+        } else null
+
+        val ssrStories = if (sawStoryTray || storyReels.isNotEmpty()) {
+            storyReels
+                .distinctBy { it.user.id }
+                .sortedWith(
+                    compareByDescending<InstagramStoryReel> { it.hasUnseen }
+                        .thenByDescending { it.latestReelMedia }
+                )
+        } else null
+
+        return InstagramHomeBootstrapData(
+            ajaxRolloutHash = rollout,
+            fbDtsg = fbDtsg,
+            lsdToken = lsd,
+            wwwClaim = claim,
+            feedTimelineDocId = feedDocId,
+            feedPaginationDocId = feedPageDocId,
+            storiesTrayDocId = storiesTrayDocId,
+            storiesMediaDocId = storiesMediaDocId,
+            ssrFeedPage = ssrFeed,
+            ssrStoryReels = ssrStories,
+            ssrStoryItems = storyItems.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    private fun findNestedObjectByKey(node: Any?, targetKey: String, depth: Int = 0): JSONObject? {
+        if (node == null || depth > 24) return null
+        when (node) {
+            is JSONObject -> {
+                val direct = node.optJSONObject(targetKey)
+                if (direct != null) return direct
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val found = findNestedObjectByKey(node.opt(key), targetKey, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findNestedObjectByKey(node.opt(i), targetKey, depth + 1)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findObjectWithKey(node: Any?, keyName: String, depth: Int = 0): JSONObject? {
+        if (node == null || depth > 24) return null
+        when (node) {
+            is JSONObject -> {
+                if (!node.isNull(keyName)) return node
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val found = findObjectWithKey(node.opt(key), keyName, depth + 1)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findObjectWithKey(node.opt(i), keyName, depth + 1)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    fun hasRecognizedFeedContainer(json: JSONObject): Boolean {
+        if (json.optJSONArray("feed_items") != null ||
+            json.optJSONArray("items") != null ||
+            json.optJSONArray("posts") != null ||
+            json.optJSONObject("xdt_api__v1__feed__timeline__connection") != null
+        ) {
+            return true
+        }
+        val dataObj = json.optJSONObject("data") ?: return false
+        return dataObj.optJSONObject("xdt_api__v1__feed__timeline__connection") != null ||
+            dataObj.optJSONArray("feed_items") != null
+    }
+
+    fun hasRecognizedStoryTrayContainer(json: JSONObject): Boolean {
+        if (json.optJSONArray("tray") != null ||
+            json.optJSONArray("reels") != null ||
+            json.optJSONArray("story_tray") != null ||
+            json.optJSONObject("xdt_api__v1__feed__reels_tray") != null
+        ) {
+            return true
+        }
+        val dataObj = json.optJSONObject("data") ?: return false
+        return dataObj.optJSONObject("xdt_api__v1__feed__reels_tray") != null ||
+            dataObj.optJSONArray("tray") != null
+    }
+
+    fun extractFeedPageFromJson(json: JSONObject): InstagramPagedResult<InstagramPost> {
+        val graphConn = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__timeline__connection")
+            ?: json.optJSONObject("xdt_api__v1__feed__timeline__connection")
+        if (graphConn != null) {
+            return extractTimelineConnection(graphConn)
+        }
+
+        val posts = extractFeedPosts(json)
+        val rawNextMax = json.takeIf { !it.isNull("next_max_id") }
+            ?.optString("next_max_id")
+            ?.takeIf { it.isNotBlank() && it != "null" }
+        val moreAvailable = json.optBoolean("more_available", rawNextMax != null)
+        return InstagramPagedResult(
+            items = posts.distinctBy { it.id },
+            nextMaxId = rawNextMax,
+            moreAvailable = moreAvailable && rawNextMax != null
+        )
+    }
+
+    private fun extractTimelineConnection(conn: JSONObject): InstagramPagedResult<InstagramPost> {
+        val posts = mutableListOf<InstagramPost>()
+        val edges = conn.optJSONArray("edges")
+        if (edges != null) {
+            for (i in 0 until edges.length()) {
+                val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
+                extractPostsFromFeedEntry(node, posts)
+            }
+        }
+        val pageInfo = conn.optJSONObject("page_info")
+        val endCursor = pageInfo?.takeIf { !it.isNull("end_cursor") }
+            ?.optString("end_cursor")
+            ?.takeIf { it.isNotBlank() && it != "null" }
+        val hasNext = pageInfo?.optBoolean("has_next_page", endCursor != null) == true
+        return InstagramPagedResult(
+            items = posts.distinctBy { it.id },
+            nextMaxId = if (hasNext) endCursor else null,
+            moreAvailable = hasNext && !endCursor.isNullOrBlank()
+        )
+    }
+
+    fun extractFeedPosts(json: JSONObject): List<InstagramPost> {
+        val graphConn = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__timeline__connection")
+            ?: json.optJSONObject("xdt_api__v1__feed__timeline__connection")
+        if (graphConn != null) {
+            return extractTimelineConnection(graphConn).items
+        }
+
+        val posts = mutableListOf<InstagramPost>()
+        val feedItems = json.optJSONArray("feed_items")
+            ?: json.optJSONObject("data")?.optJSONArray("feed_items")
+        if (feedItems != null) {
+            for (i in 0 until feedItems.length()) {
+                val entry = feedItems.optJSONObject(i) ?: continue
+                extractPostsFromFeedEntry(entry, posts)
+            }
+        }
+        if (posts.isEmpty()) {
+            val items = json.optJSONArray("items") ?: json.optJSONArray("posts")
+            if (items != null) {
+                for (i in 0 until items.length()) {
+                    val entry = items.optJSONObject(i) ?: continue
+                    val media = entry.optJSONObject("media") ?: entry
+                    if (isInjectedAdItem(entry.takeIf { it !== media }, media)) continue
+                    parsePost(media)?.let(posts::add)
+                }
+            }
+        }
+        return posts.distinctBy { it.id }
+    }
+
+    private fun extractPostsFromFeedEntry(entry: JSONObject, out: MutableList<InstagramPost>) {
+        // Handle end-of-feed / Past Posts / Favorites grouped feed items
+        val demarcator = entry.optJSONObject("end_of_feed_demarcator")
+        val groups = demarcator?.optJSONObject("group_set")?.optJSONArray("groups")
+        if (groups != null) {
+            for (g in 0 until groups.length()) {
+                val groupItems = groups.optJSONObject(g)?.optJSONArray("feed_items") ?: continue
+                for (j in 0 until groupItems.length()) {
+                    val subEntry = groupItems.optJSONObject(j) ?: continue
+                    extractPostsFromFeedEntry(subEntry, out)
+                }
+            }
+        }
+
+        if (!entry.isNull("ad") && entry.optJSONObject("ad") != null) return
+
+        val media = entry.optJSONObject("media_or_ad")
+            ?: entry.optJSONObject("media")
+            ?: entry.optJSONObject("explore_story")?.optJSONObject("media")
+            ?: entry.takeIf {
+                (it.has("user") || it.has("owner")) &&
+                    (it.has("image_versions2") || it.has("video_versions") || it.has("carousel_media") || it.has("display_url"))
+            }
+            ?: return
+
+        if (isInjectedAdItem(entry.takeIf { it !== media }, media)) return
+        parsePost(media)?.let(out::add)
+    }
+
+    fun isInjectedAdItem(entry: JSONObject?, media: JSONObject): Boolean {
+        if (entry != null && !entry.isNull("injected")) {
+            val inj = entry.opt("injected")
+            if ((inj is JSONObject && inj.length() > 0) ||
+                (inj is String && inj.isNotBlank() && !inj.equals("null", true) && !inj.equals("false", true)) ||
+                (inj is Boolean && inj)
+            ) {
+                return true
+            }
+        }
+        if (!media.isNull("injected")) {
+            val inj = media.opt("injected")
+            if ((inj is JSONObject && inj.length() > 0) ||
+                (inj is String && inj.isNotBlank() && !inj.equals("null", true) && !inj.equals("false", true)) ||
+                (inj is Boolean && inj)
+            ) {
+                return true
+            }
+        }
+        if (media.optString("ad_action").let { it.isNotBlank() && it != "null" }) return true
+        if (!media.isNull("ad_id") && media.optString("ad_id").let { it.isNotBlank() && it != "null" && it != "0" }) return true
+        if (!media.isNull("dr_ad_type") && media.optInt("dr_ad_type", 0) != 0) return true
+        return false
+    }
+
+    fun extractStoryReels(json: JSONObject): List<InstagramStoryReel> {
+        val reels = mutableListOf<InstagramStoryReel>()
+        val graphTray = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__reels_tray")
+            ?: json.optJSONObject("xdt_api__v1__feed__reels_tray")
+        val trayArr = graphTray?.optJSONArray("tray")
+            ?: json.optJSONArray("tray")
+            ?: json.optJSONObject("data")?.optJSONArray("tray")
+            ?: json.optJSONArray("story_tray")
+            ?: json.optJSONArray("reels")
+        if (trayArr != null) {
+            for (i in 0 until trayArr.length()) {
+                val obj = trayArr.optJSONObject(i) ?: continue
+                parseStoryReel(obj)?.let(reels::add)
+            }
+        }
+        return reels.distinctBy { it.user.id }
+    }
+
+    fun extractStoryItemsFromPayload(json: JSONObject, userId: String): List<InstagramStoryItem> {
+        val root = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__reels_media")
+            ?: json.optJSONObject("xdt_api__v1__feed__reels_media")
+            ?: json
+
+        val items = mutableListOf<InstagramStoryItem>()
+        val reelsMedia = root.optJSONArray("reels_media")
+        if (reelsMedia != null && reelsMedia.length() > 0) {
+            var matched = false
+            for (i in 0 until reelsMedia.length()) {
+                val reelObj = reelsMedia.optJSONObject(i) ?: continue
+                val reelId = reelObj.optString("id").substringAfter(':')
+                val ownerId = reelObj.optJSONObject("user")?.let { it.optString("pk").ifBlank { it.optString("id") } }.orEmpty()
+                if (userId.isBlank() || reelId == userId || ownerId == userId || reelsMedia.length() == 1) {
+                    parseStoryItems(reelObj.optJSONArray("items"), items)
+                    matched = true
+                }
+            }
+            if (!matched) {
+                parseStoryItems(reelsMedia.optJSONObject(0)?.optJSONArray("items"), items)
+            }
+        }
+        if (items.isEmpty()) {
+            val reelsMap = root.optJSONObject("reels")
+            if (reelsMap != null) {
+                val directReel = reelsMap.optJSONObject(userId)
+                    ?: reelsMap.optJSONObject("reel:$userId")
+                    ?: run {
+                        val keys = reelsMap.keys()
+                        if (keys.hasNext()) reelsMap.optJSONObject(keys.next()) else null
+                    }
+                parseStoryItems(directReel?.optJSONArray("items"), items)
+            } else {
+                val reelsArr = root.optJSONArray("reels")
+                if (reelsArr != null && reelsArr.length() > 0) {
+                    parseStoryItems(reelsArr.optJSONObject(0)?.optJSONArray("items"), items)
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            val singleReel = root.optJSONObject("reel")
+            parseStoryItems(singleReel?.optJSONArray("items"), items)
+        }
+        if (items.isEmpty()) {
+            parseStoryItems(root.optJSONArray("items"), items)
+        }
+        return items.distinctBy { it.id }
+    }
+
+    fun parseUser(obj: JSONObject): InstagramUser {
+        return InstagramUser(
+            id = obj.optString("pk").ifBlank { obj.optString("id") },
+            username = obj.optString("username"),
+            fullName = obj.optString("full_name"),
+            profilePicUrl = obj.optJSONObject("hd_profile_pic_url_info")?.optString("url")
+                .orEmpty()
+                .ifBlank { obj.optString("profile_pic_url_hd") }
+                .ifBlank { obj.optString("profile_pic_url") },
+            isVerified = obj.optBoolean("is_verified", false),
+            isPrivate = obj.optBoolean("is_private", false),
+            biography = obj.optString("biography"),
+            externalUrl = obj.optString("external_url"),
+            postCount = obj.optInt("media_count", 0),
+            followerCount = obj.optLong("follower_count", 0L),
+            followingCount = obj.optLong("following_count", 0L),
+            hasActiveStory = obj.optLong("latest_reel_media", 0L) > 0L
+        )
+    }
+
+    fun parseGraphUser(obj: JSONObject): InstagramUser {
+        return InstagramUser(
+            id = obj.optString("id"),
+            username = obj.optString("username"),
+            fullName = obj.optString("full_name"),
+            profilePicUrl = obj.optString("profile_pic_url_hd").ifBlank { obj.optString("profile_pic_url") },
+            isVerified = obj.optBoolean("is_verified", false),
+            isPrivate = obj.optBoolean("is_private", false),
+            biography = obj.optString("biography"),
+            externalUrl = obj.optString("external_url"),
+            postCount = obj.optJSONObject("edge_owner_to_timeline_media")?.optInt("count", 0) ?: 0,
+            followerCount = obj.optJSONObject("edge_followed_by")?.optLong("count", 0L) ?: 0L,
+            followingCount = obj.optJSONObject("edge_follow")?.optLong("count", 0L) ?: 0L
+        )
+    }
+
+    fun parsePost(obj: JSONObject): InstagramPost? {
+        val id = obj.optString("id").ifBlank { obj.optString("pk") }
+        if (id.isBlank()) return null
+        val userObj = obj.optJSONObject("user") ?: obj.optJSONObject("owner") ?: return null
+        val owner = parseUser(userObj)
+        val mediaItems = mutableListOf<InstagramMediaItem>()
+        val carousel = obj.optJSONArray("carousel_media")
+        if (carousel != null && carousel.length() > 0) {
+            for (i in 0 until carousel.length()) {
+                val c = carousel.optJSONObject(i) ?: continue
+                parseMediaItem(c)?.let(mediaItems::add)
+            }
+        } else {
+            parseMediaItem(obj)?.let(mediaItems::add)
+        }
+        if (mediaItems.isEmpty()) {
+            if (obj.has("display_url") || obj.has("edge_sidecar_to_children")) {
+                return parseGraphNodePost(obj, owner)
+            }
+            return null
+        }
+        val captionObj = obj.opt("caption")
+        val captionText = when (captionObj) {
+            is JSONObject -> captionObj.optString("text")
+            is String -> captionObj.takeUnless { it == "null" }.orEmpty()
+            else -> ""
+        }.ifBlank {
+            obj.optJSONObject("edge_media_to_caption")
+                ?.optJSONArray("edges")
+                ?.optJSONObject(0)
+                ?.optJSONObject("node")
+                ?.optString("text")
+                .orEmpty()
+        }
+        val hasSaved = when {
+            obj.has("has_viewer_saved") && !obj.isNull("has_viewer_saved") -> obj.optBoolean("has_viewer_saved", false)
+            obj.has("viewer_has_saved") && !obj.isNull("viewer_has_saved") -> obj.optBoolean("viewer_has_saved", false)
+            else -> false
+        }
+        return InstagramPost(
+            id = id,
+            code = obj.optString("code").ifBlank { obj.optString("shortcode") },
+            owner = owner,
+            caption = captionText,
+            takenAtSeconds = obj.optLong("taken_at", obj.optLong("taken_at_timestamp", 0L)),
+            likeCount = obj.optLong("like_count", 0L),
+            commentCount = obj.optLong("comment_count", 0L),
+            mediaItems = mediaItems,
+            hasLiked = obj.optBoolean("has_liked", false),
+            hasSaved = hasSaved,
+            productType = obj.optString("product_type")
+        )
+    }
+
+    private fun parseMediaItem(obj: JSONObject): InstagramMediaItem? {
+        val id = obj.optString("id").ifBlank { obj.optString("pk") }
+        val isVideo = obj.optInt("media_type", 1) == 2 ||
+            (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)
+        val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
+        val (bestImage, imgW, imgH) = pickBestImageCandidate(candidates)
+        val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
+        val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
+            ?.optString("video_dash_manifest")
+            ?.trim()
+            ?.takeIf { it.contains("<MPD", ignoreCase = true) }
+            .orEmpty()
+        if (bestImage.isBlank() && bestVideo.isBlank() && dashXml.isBlank()) return null
+        val origW = obj.optInt("original_width", imgW).coerceAtLeast(1)
+        val origH = obj.optInt("original_height", imgH).coerceAtLeast(1)
+        return InstagramMediaItem(
+            id = id,
+            code = obj.optString("code"),
+            isVideo = isVideo && (bestVideo.isNotBlank() || dashXml.isNotBlank()),
+            imageUrl = bestImage,
+            videoUrl = bestVideo,
+            dashManifest = dashXml,
+            width = origW,
+            height = origH
+        )
+    }
+
+    fun parseGraphNodePost(node: JSONObject, owner: InstagramUser): InstagramPost? {
+        val id = node.optString("id").ifBlank { node.optString("pk") }
+        if (id.isBlank()) return null
+        val mediaItems = mutableListOf<InstagramMediaItem>()
+        val sidecar = node.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+        if (sidecar != null && sidecar.length() > 0) {
+            for (i in 0 until sidecar.length()) {
+                val child = sidecar.optJSONObject(i)?.optJSONObject("node") ?: continue
+                parseGraphMediaNode(child)?.let(mediaItems::add)
+            }
+        } else {
+            parseGraphMediaNode(node)?.let(mediaItems::add)
+        }
+        if (mediaItems.isEmpty()) return null
+        val caption = node.optJSONObject("edge_media_to_caption")
+            ?.optJSONArray("edges")
+            ?.optJSONObject(0)
+            ?.optJSONObject("node")
+            ?.optString("text")
+            .orEmpty()
+        return InstagramPost(
+            id = id,
+            code = node.optString("shortcode").ifBlank { node.optString("code") },
+            owner = owner,
+            caption = caption,
+            takenAtSeconds = node.optLong("taken_at_timestamp", node.optLong("taken_at", 0L)),
+            likeCount = node.optJSONObject("edge_liked_by")?.optLong("count", 0L)
+                ?: node.optJSONObject("edge_media_preview_like")?.optLong("count", 0L)
+                ?: 0L,
+            commentCount = node.optJSONObject("edge_media_to_comment")?.optLong("count", 0L) ?: 0L,
+            mediaItems = mediaItems,
+            hasSaved = node.optBoolean("viewer_has_saved", false),
+            productType = node.optString("product_type")
+        )
+    }
+
+    private fun parseGraphMediaNode(node: JSONObject): InstagramMediaItem? {
+        val isVideo = node.optBoolean("is_video", false)
+        val imageUrl = node.optString("display_url").ifBlank { node.optString("thumbnail_src") }
+        val videoUrl = node.optString("video_url")
+        if (imageUrl.isBlank() && videoUrl.isBlank()) return null
+        val dims = node.optJSONObject("dimensions")
+        val w = dims?.optInt("width", 1)?.coerceAtLeast(1) ?: 1
+        val h = dims?.optInt("height", 1)?.coerceAtLeast(1) ?: 1
+        return InstagramMediaItem(
+            id = node.optString("id"),
+            code = node.optString("shortcode"),
+            isVideo = isVideo && videoUrl.isNotBlank(),
+            imageUrl = imageUrl,
+            videoUrl = videoUrl,
+            width = w,
+            height = h
+        )
+    }
+
+    fun parseStoryReel(obj: JSONObject): InstagramStoryReel? {
+        val adsReelVal = obj.opt("ads_reel")
+        val isAdsReel = (adsReelVal is Boolean && adsReelVal) ||
+            (adsReelVal is JSONObject && adsReelVal.length() > 0) ||
+            (adsReelVal is String && adsReelVal.isNotBlank() &&
+                !adsReelVal.equals("null", ignoreCase = true) &&
+                !adsReelVal.equals("false", ignoreCase = true)) ||
+            obj.optString("reel_type").equals("ads_reel", ignoreCase = true)
+        if (isAdsReel) return null
+
+        val userObj = obj.optJSONObject("user")
+            ?: obj.optJSONObject("owner")
+            ?: obj.optJSONObject("reel_owner")
+            ?: return null
+        val user = parseUser(userObj)
+        if (user.id.isBlank()) return null
+        val items = mutableListOf<InstagramStoryItem>()
+        parseStoryItems(obj.optJSONArray("items"), items)
+        return InstagramStoryReel(
+            user = user,
+            items = items,
+            latestReelMedia = obj.optLong("latest_reel_media", 0L),
+            seen = obj.optLong("seen", 0L)
+        )
+    }
+
+    private fun parseStoryItems(arr: JSONArray?, out: MutableList<InstagramStoryItem>) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").ifBlank { obj.optString("pk") }
+            val candidates = obj.optJSONObject("image_versions2")?.optJSONArray("candidates")
+            val (bestImage, _, _) = pickBestImageCandidate(candidates)
+            val bestVideo = pickBestVideoVersion(obj.optJSONArray("video_versions"))
+            val dashXml = obj.takeIf { !it.isNull("video_dash_manifest") }
+                ?.optString("video_dash_manifest")
+                ?.trim()
+                ?.takeIf { it.contains("<MPD", ignoreCase = true) }
+                .orEmpty()
+            if (bestImage.isBlank() && bestVideo.isBlank() && dashXml.isBlank()) continue
+            val isVideo = (obj.optInt("media_type", 1) == 2 ||
+                (!obj.isNull("video_versions") && (obj.optJSONArray("video_versions")?.length() ?: 0) > 0)) &&
+                (bestVideo.isNotBlank() || dashXml.isNotBlank())
+            out.add(
+                InstagramStoryItem(
+                    id = id,
+                    isVideo = isVideo,
+                    imageUrl = bestImage,
+                    videoUrl = bestVideo,
+                    dashManifest = dashXml,
+                    takenAtSeconds = obj.optLong("taken_at", 0L),
+                    expiringAtSeconds = obj.optLong("expiring_at", 0L),
+                    videoDurationSeconds = obj.optDouble("video_duration", 5.0).toFloat().coerceIn(3f, 60f)
+                )
+            )
+        }
+    }
+
+    private fun pickBestImageCandidate(candidates: JSONArray?): Triple<String, Int, Int> {
+        if (candidates == null || candidates.length() == 0) return Triple("", 1, 1)
+        var bestUrl = ""
+        var bestW = 1
+        var bestH = 1
+        var bestArea = -1L
+        for (i in 0 until candidates.length()) {
+            val c = candidates.optJSONObject(i) ?: continue
+            val url = c.optString("url").trim()
+            if (url.isBlank()) continue
+            val w = c.optInt("width", 1).coerceAtLeast(1)
+            val h = c.optInt("height", 1).coerceAtLeast(1)
+            val area = w.toLong() * h.toLong()
+            if (area > bestArea || (area == bestArea && w > bestW)) {
+                bestArea = area
+                bestUrl = url
+                bestW = w
+                bestH = h
+            }
+        }
+        return Triple(bestUrl, bestW, bestH)
+    }
+
+    private fun pickBestVideoVersion(versions: JSONArray?): String {
+        if (versions == null || versions.length() == 0) return ""
+        var bestUrl = ""
+        var bestPixels = -1L
+        var bestTypeRank = Int.MAX_VALUE
+        var bestBandwidth = -1L
+        for (i in 0 until versions.length()) {
+            val v = versions.optJSONObject(i) ?: continue
+            val url = v.optString("url").trim()
+            if (url.isBlank()) continue
+            val w = v.optInt("width", 0).coerceAtLeast(0)
+            val h = v.optInt("height", 0).coerceAtLeast(0)
+            val pixels = w.toLong() * h.toLong()
+            val typeCode = v.optInt("type", 999)
+            val typeRank = if (typeCode >= 100) typeCode else 999
+            val bandwidth = v.optLong("bandwidth", 0L)
+            val isBetter = when {
+                pixels != bestPixels -> pixels > bestPixels
+                typeRank != bestTypeRank -> typeRank < bestTypeRank
+                else -> bandwidth > bestBandwidth
+            }
+            if (isBetter) {
+                bestPixels = pixels
+                bestTypeRank = typeRank
+                bestBandwidth = bandwidth
+                bestUrl = url
+            }
+        }
+        return bestUrl
+    }
+}

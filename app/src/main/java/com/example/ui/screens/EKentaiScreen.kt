@@ -228,8 +228,13 @@ fun EKentaiScreen(
         }
     }
 
+    val isRadialNavEnabled = LocalIsRadialNavEnabled.current
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val listBottomPadding = 24.dp + navBottomPadding
+    val listBottomPadding = if (isRadialNavEnabled) {
+        LocalNavBarBottomInset.current + 12.dp
+    } else {
+        24.dp + navBottomPadding
+    }
 
     val filterResetKey = remember(
         currentSearchQuery,
@@ -300,7 +305,7 @@ fun EKentaiScreen(
         topBar = {
             AppTophead(
                 title = "E-Kentai",
-                navIconType = NavIconType.BACK,
+                navIconType = if (isRadialNavEnabled) NavIconType.NONE else NavIconType.BACK,
                 onNavClick = {
                     when {
                         isSearchExpanded -> {

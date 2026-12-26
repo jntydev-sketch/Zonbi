@@ -133,7 +133,7 @@ object SettingsTokens {
     val IconSize: Dp = 22.dp
     val IconTextGap: Dp = 16.dp
     val TopBarHeight: Dp = 60.dp
-    val TopBarButtonSize: Dp = 36.dp
+    val TopBarButtonSize: Dp = 38.dp
     val TopBarButtonIconSize: Dp = 17.dp
     val TopBarOpenIconSize: Dp = 22.dp
 }
@@ -260,7 +260,7 @@ fun rememberSettingsColors(): SettingsColors {
 
 /**
  * Unified top bar action button wrapper obeying [com.example.ui.theme.LocalShowHeaderIconCircles].
- * - When circles are ON: renders a 36dp circular container with 17dp icons inside.
+ * - When circles are ON: renders a 38dp circular background layer beneath the icon while keeping icon size unchanged.
  * - When circles are OFF (default): renders a clean frameless button matching Home's 22dp visual scale.
  * Always preserves a 48dp accessible touch target and optional unclipped overlay (e.g., count badge or dot).
  */
@@ -271,7 +271,7 @@ fun HeaderActionIconButton(
     enabled: Boolean = true,
     containerColor: Color? = null,
     openIconSize: Dp = SettingsTokens.TopBarOpenIconSize,
-    circleIconSize: Dp = SettingsTokens.TopBarButtonIconSize,
+    @Suppress("UNUSED_PARAMETER") circleIconSize: Dp = SettingsTokens.TopBarOpenIconSize,
     colors: SettingsColors = rememberSettingsColors(),
     overlay: (@Composable androidx.compose.foundation.layout.BoxScope.(showCircles: Boolean) -> Unit)? = null,
     content: @Composable (iconSize: Dp, showCircles: Boolean) -> Unit
@@ -283,11 +283,7 @@ fun HeaderActionIconButton(
         animationSpec = AppMotion.DefaultColorSpec,
         label = "header_action_circle_bg"
     )
-    val iconSize by animateDpAsState(
-        targetValue = if (showCircles) circleIconSize else openIconSize,
-        animationSpec = AppMotion.DefaultDpSpec,
-        label = "header_action_icon_size"
-    )
+    val iconSize = openIconSize
 
     Box(
         contentAlignment = Alignment.Center,
