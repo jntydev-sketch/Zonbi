@@ -257,4 +257,89 @@ class TorrentScraperUnitTest {
         assertTrue(stripped.contains("Brazzers Exxtra"))
         assertTrue(stripped.contains("BrazzersExxtra")) // noSpace
     }
+
+    @Test
+    fun testXxxclubResilienceFixes() {
+        // 1. Path query encoding uses %20 instead of +
+        assertEquals("Angela%20White%20Brazzers", TorrentScraper.encodePathQuery("Angela White Brazzers"))
+
+        // 2. Adjacent-day patterns (+/- 1 day tolerance)
+        val adjPatterns = DatePatterns.generateAdjacentDayPatterns(date = "2024-03-05")
+        assertTrue(adjPatterns.contains("2024-03-04"))
+        assertTrue(adjPatterns.contains("2024-03-06"))
+        assertFalse(adjPatterns.contains("2024-03-05"))
+
+        // 3. Dateless fallback queries appear after dated queries
+        val cascade = QueryBuilder.buildCascadeQueries(
+            title = "The Boss Returns",
+            actors = listOf("Angela White"),
+            studios = listOf("Brazzers"),
+            dateStr = "24 03 05"
+        )
+        assertTrue(cascade.contains("Angela White Brazzers"))
+        assertTrue(cascade.indexOf("Angela White Brazzers 24 03 05") < cascade.indexOf("Angela White Brazzers"))
+
+        // 4. HTML entity &amp; unescaping + FHD / Full.HD support + Top-3 candidate ranking
+        val htmlFixture = """
+            <ul class="tsearch">
+                <li>
+                    <a href="/torrents/details/201">Angela White Brazzers 24.03.05 Full.HD</a>
+                    <a href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&amp;dn=test">Magnet</a>
+                </li>
+                <li>
+                    <a href="/torrents/details/202">Angela White Brazzers 24.03.05 FHD</a>
+                </li>
+            </ul>
+        """.trimIndent()
+
+        val candidates = TorrentScraper.parseXxxclubList(
+            html = htmlFixture,
+            query = "Angela White Brazzers",
+            datePatterns = setOf("24.03.05"),
+            studios = listOf("Brazzers"),
+            actors = listOf("Angela White")
+        )
+        assertEquals(2, candidates.size)
+        assertTrue(candidates.all { it.is1080p })
+        assertEquals(
+            "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=test",
+            candidates[0].embeddedMagnet
+        )
+
+        val qc = TorrentScraper.QueryCandidates()
+        qc.evaluate(candidates)
+        qc.finalizeCandidates()
+        assertEquals(2, qc.topCandidates1080().size)
+
+        // 5. Detail page &amp; magnet unescaping
+        val detailHtml = """
+            <html>
+              <head><title>Angela White Brazzers 1080p - XXXCLUB</title></head>
+              <body>
+                <a href="magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&amp;tr=udp%3A%2F%2Ftracker.opentrackr.org">Download</a>
+              </body>
+            </html>
+        """.trimIndent()
+        val detailRes = TorrentScraper.parseXxxclubDetail(detailHtml, "https://xxxclub.to/torrents/details/202")
+        assertNotNull(detailRes)
+        assertEquals(
+            "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&tr=udp%3A%2F%2Ftracker.opentrackr.org",
+            detailRes?.magnet1080p
+        )
+
+        // 6. Cloudflare detection covers cf-mitigated & challenge-platform markers
+        assertTrue(TorrentScraper.isCloudflareBlocked(403, "challenge", "<html>blocked</html>"))
+        assertTrue(TorrentScraper.isCloudflareBlocked(200, null, "<script src='/cdn-cgi/challenge-platform/h/b'></script>"))
+        assertFalse(TorrentScraper.isCloudflareBlocked(200, null, "<ul class='tsearch'></ul>"))
+
+        // 7. WebView UA sanitization & Turnstile detection
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36",
+            TorrentScraper.sanitizeWebViewUserAgent(
+                "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/128.0.0.0 Mobile Safari/537.36"
+            )
+        )
+        assertTrue(TorrentScraper.isInteractiveTurnstileHtml("<div class='cf-turnstile'>Verify you are human</div>"))
+        assertTrue(TorrentScraper.hasValidXxxclubDocument("<ul class=\"tsearch\"><li><a href=\"/torrents/details/1\">Scene</a></li></ul>"))
+    }
 }

@@ -467,7 +467,7 @@ class SequentialDownloadEngine(
             scene.title
         }
 
-        val directExtractCandidate = listOf(searchTitle, scene.studioUrl.orEmpty())
+        val directExtractCandidate = (listOf(searchTitle, scene.studioUrl.orEmpty()) + scene.sceneUrls.map { it.url })
             .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
 
         val torrentResult = when {

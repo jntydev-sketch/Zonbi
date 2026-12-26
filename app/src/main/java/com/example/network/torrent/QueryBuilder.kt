@@ -181,6 +181,30 @@ object QueryBuilder {
             addQuery(buildQueryString(studioVar, dateStr))
         }
 
+        // 8. Dateless fallback queries (only when a date was supplied; appended last so dated precision always runs first)
+        if (dateStr.isNotBlank()) {
+            for (actorVar in primaryActorVariants) {
+                for (studioVar in allStudioVariants) {
+                    addQuery(buildQueryString(actorVar, studioVar))
+                }
+            }
+            if (titleClean.isNotBlank()) {
+                for (actorVar in primaryActorVariants) {
+                    addQuery(buildQueryString(actorVar, titleClean))
+                }
+                if (!isGenericTitle(titleClean)) {
+                    addQuery(buildQueryString(titleClean))
+                }
+            }
+            for (otherActor in otherActorVariantsList) {
+                for (actorVar in otherActor.toList()) {
+                    for (studioVar in allStudioVariants) {
+                        addQuery(buildQueryString(actorVar, studioVar))
+                    }
+                }
+            }
+        }
+
         return queries
     }
 }

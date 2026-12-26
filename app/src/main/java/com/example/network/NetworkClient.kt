@@ -223,6 +223,8 @@ object NetworkClient {
                         host.contains("exhentai", ignoreCase = true) ||
                         host.contains("ehgt.org", ignoreCase = true) ||
                         host.contains("hath.network", ignoreCase = true) -> EKentaiScraper.effectiveUserAgent()
+                    host.contains("xxxclub", ignoreCase = true) ->
+                        com.example.network.torrent.TorrentScraper.effectiveUserAgent()
                     else -> DEFAULT_BROWSER_UA
                 }
             if (original.header("User-Agent") == null) {
@@ -343,6 +345,10 @@ object NetworkClient {
             ) {
                 if (original.header("Referer") == null) {
                     requestBuilder.header("Referer", "https://e-hentai.org/")
+                }
+            } else if (host.contains("xxxclub", ignoreCase = true)) {
+                if (original.header("Referer") == null) {
+                    requestBuilder.header("Referer", "https://xxxclub.to/")
                 }
             }
 

@@ -141,6 +141,38 @@ object DatePatterns {
     }
 
     /**
+     * Generates date patterns for +/- 1 calendar day around the target date,
+     * used as a secondary fallback when strict same-day matching yields no results.
+     */
+    fun generateAdjacentDayPatterns(
+        date: String? = null,
+        dateStr: String? = null,
+        targetDateMs: Long? = null
+    ): Set<String> {
+        val oneDayMs = 86_400_000L
+        val results = mutableSetOf<String>()
+
+        if (targetDateMs != null && targetDateMs > 0L) {
+            results.addAll(generatePatterns(targetDateMs = targetDateMs - oneDayMs))
+            results.addAll(generatePatterns(targetDateMs = targetDateMs + oneDayMs))
+        }
+
+        val parsed = parseDateComponents(date) ?: parseDateComponents(dateStr)
+        if (parsed != null) {
+            val baseCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                set(parsed.year, (parsed.month - 1).coerceIn(0, 11), parsed.day, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val prevCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -1) }
+            val nextCal = (baseCal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 1) }
+            results.addAll(generatePatterns(targetDateMs = prevCal.timeInMillis))
+            results.addAll(generatePatterns(targetDateMs = nextCal.timeInMillis))
+        }
+
+        return results
+    }
+
+    /**
      * Checks if a title (case-insensitive) contains at least one of the accepted date patterns.
      */
     fun matchesAnyDatePattern(title: String, patterns: Set<String>): Boolean {

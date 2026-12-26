@@ -17919,12 +17919,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     scene.title
                 }
 
+                val directXxxclubUrl = (listOfNotNull(scene.studioUrl) + scene.sceneUrls.map { it.url })
+                    .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
+                    .orEmpty()
                 val torrentResult = fetchMagnetInternal(
                     title = searchTitle,
                     selectedActors = actorEntities,
                     selectedStudios = studioEntities,
                     assignedDate = parsedDate,
-                    urlHD = scene.coverUrl.orEmpty(),
+                    urlHD = directXxxclubUrl,
                     url4K = ""
                 )
 
@@ -19472,13 +19475,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 roomPersisted = true
                 scheduleAutoCloudSync()
 
+                val directQuickSaveXxxclubUrl = (listOfNotNull(normalizedScene.studioUrl) + normalizedScene.sceneUrls.map { it.url })
+                    .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
+                    .orEmpty()
                 val torrentResult = try {
                     fetchMagnetInternal(
                         title = normalizedScene.title,
                         selectedActors = actorEntitiesForSearch,
                         selectedStudios = studioEntitiesForSearch,
                         assignedDate = parsedDate,
-                        urlHD = normalizedScene.coverUrl ?: "",
+                        urlHD = directQuickSaveXxxclubUrl,
                         url4K = ""
                     )
                 } catch (e: Exception) {
@@ -20129,12 +20135,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         scene.title
                     }
 
+                    val directXxxclubUrl = (listOfNotNull(scene.studioUrl) + scene.sceneUrls.map { it.url })
+                        .firstOrNull { it.contains("xxxclub.to/torrents/details/", ignoreCase = true) }
+                        .orEmpty()
                     val torrentResult = fetchMagnetInternal(
                         title = searchTitle,
                         selectedActors = actorEntities,
                         selectedStudios = studioEntities,
                         assignedDate = parsedDate,
-                        urlHD = scene.coverUrl.orEmpty(),
+                        urlHD = directXxxclubUrl,
                         url4K = ""
                     )
 
