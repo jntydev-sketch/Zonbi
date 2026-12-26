@@ -25,10 +25,13 @@ object InstagramClient {
     private const val IG_ASBD_ID = "129477"
     private const val MIN_REQUEST_INTERVAL_MS = 450L
     private const val BOOTSTRAP_CACHE_TTL_MS = 15_000L
+    private const val DOC_IDS_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+    private const val MAX_BUNDLE_SCAN_COUNT = 10
 
     private val requestMutex = Mutex()
     private val highPriorityMutex = Mutex()
     private val bootstrapMutex = Mutex()
+    private val bundleScanMutex = Mutex()
     @Volatile
     private var lastRequestAtMs: Long = 0L
     @Volatile
@@ -41,12 +44,114 @@ object InstagramClient {
     private var cachedBootstrapUserId: String = ""
     @Volatile
     private var cachedBootstrap: InstagramHomeBootstrapData? = null
+    @Volatile
+    private var cachedDocIds: InstagramDiscoveredDocIds = InstagramDiscoveredDocIds()
+    @Volatile
+    private var cachedDocIdsAtMs: Long = 0L
+    @Volatile
+    private var cachedDocIdsUserId: String = ""
 
     private val emptyFormBody = "".toRequestBody("application/x-www-form-urlencoded".toMediaType())
 
     fun clearCache() {
         cachedBootstrapUserId = ""
         cachedBootstrap = null
+        cachedDocIds = InstagramDiscoveredDocIds()
+        cachedDocIdsAtMs = 0L
+        cachedDocIdsUserId = ""
+    }
+
+    private fun getCachedDocIds(dsUserId: String): InstagramDiscoveredDocIds {
+        if (cachedDocIdsUserId != dsUserId ||
+            System.currentTimeMillis() - cachedDocIdsAtMs > DOC_IDS_CACHE_TTL_MS
+        ) {
+            return InstagramDiscoveredDocIds()
+        }
+        return cachedDocIds
+    }
+
+    private fun mergeCachedDocIds(dsUserId: String, discovered: InstagramDiscoveredDocIds): InstagramDiscoveredDocIds {
+        val base = getCachedDocIds(dsUserId)
+        val merged = discovered.mergeWith(base)
+        cachedDocIdsUserId = dsUserId
+        cachedDocIds = merged
+        cachedDocIdsAtMs = System.currentTimeMillis()
+        return merged
+    }
+
+    private fun invalidateDocIdIfQueryError(dsUserId: String, message: String, isFeed: Boolean = false, isProfilePosts: Boolean = false, isProfilePage: Boolean = false) {
+        val lower = message.lowercase(Locale.US)
+        if (lower.contains("persisted") || lower.contains("doc_id") || lower.contains("query") || lower.contains("invalid")) {
+            val cur = getCachedDocIds(dsUserId)
+            cachedDocIds = cur.copy(
+                feedTimeline = if (isFeed) "" else cur.feedTimeline,
+                feedPagination = if (isFeed) "" else cur.feedPagination,
+                profilePosts = if (isProfilePosts) "" else cur.profilePosts,
+                profilePage = if (isProfilePage) "" else cur.profilePage
+            )
+        }
+    }
+
+    private suspend fun discoverDocIdsFromHtmlAndBundles(
+        html: String,
+        session: InstagramSession,
+        needFeed: Boolean = false,
+        needProfilePosts: Boolean = false,
+        needProfilePage: Boolean = false
+    ): InstagramDiscoveredDocIds {
+        var current = mergeCachedDocIds(
+            session.dsUserId,
+            InstagramWebParser.extractDocIdsFromText(html)
+        )
+        val isSatisfied = (!needFeed || current.hasFeedPagination) &&
+            (!needProfilePosts || current.hasProfilePosts) &&
+            (!needProfilePage || current.hasProfilePage)
+        if (isSatisfied || html.isBlank()) return current
+
+        val bundleUrls = InstagramWebParser.extractScriptBundleUrls(html, MAX_BUNDLE_SCAN_COUNT)
+        if (bundleUrls.isEmpty()) return current
+
+        return withContext(Dispatchers.IO) {
+            bundleScanMutex.withLock {
+                current = getCachedDocIds(session.dsUserId)
+                val stillNeed = (needFeed && !current.hasFeedPagination) ||
+                    (needProfilePosts && !current.hasProfilePosts) ||
+                    (needProfilePage && !current.hasProfilePage)
+                if (!stillNeed) return@withLock current
+
+                val effectiveUa = session.userAgent.ifBlank { InstagramSession.DEFAULT_WEB_USER_AGENT }
+                for (bundleUrl in bundleUrls) {
+                    val found = runCatching {
+                        val req = Request.Builder()
+                            .url(bundleUrl)
+                            .header("User-Agent", effectiveUa)
+                            .header("Accept", "*/*")
+                            .header("Referer", "$BASE_URL/")
+                            .get()
+                            .build()
+                        NetworkClient.mediaHttpClient.newCall(req).execute().use { resp ->
+                            if (resp.code !in 200..299) return@use null
+                            val js = resp.body?.string().orEmpty()
+                            if (js.contains("PolarisFeedTimeline") ||
+                                js.contains("PolarisProfilePosts") ||
+                                js.contains("PolarisProfilePageContent") ||
+                                js.contains("PolarisStoriesV3")
+                            ) {
+                                InstagramWebParser.extractDocIdsFromText(js)
+                            } else null
+                        }
+                    }.getOrNull()
+                    if (found != null) {
+                        current = mergeCachedDocIds(session.dsUserId, current.mergeWith(found))
+                        val nowDone = (!needFeed || current.hasFeedPagination) &&
+                            (!needProfilePosts || current.hasProfilePosts) &&
+                            (!needProfilePage || current.hasProfilePage)
+                        if (nowDone) break
+                    }
+                }
+                current
+            }
+        }
     }
 
     private sealed class BootstrapFetchResult {
@@ -302,10 +407,34 @@ object InstagramClient {
             }
         }
 
-        // 2) Web SSR Relay + GraphQL fallback (avoid unnecessary HTML refetch on pagination when cached doc_id exists)
+        // 2) Web SSR Relay + GraphQL fallback
+        val cachedIdsBefore = getCachedDocIds(activeSession.dsUserId)
         val cachedBoot = getFreshBootstrap(activeSession.dsUserId)
+        var lastGqlError: InstagramApiResult.Error? = null
+
+        // Fast path for GraphQL pagination when doc_id is already cached (avoids refetching HTML every 15s)
+        if (isGqlCursor && !rawCursor.isNullOrBlank() && cachedIdsBefore.hasFeedPagination && activeSession.lsdToken.isNotBlank()) {
+            val fastDocId = cachedIdsBefore.feedPagination.ifBlank { cachedIdsBefore.feedTimeline }
+            val fastGqlRes = executeFeedGraphQl(activeSession, fastDocId, rawCursor, deviceId)
+            when (fastGqlRes) {
+                is InstagramApiResult.AuthRequired,
+                is InstagramApiResult.ChallengeRequired,
+                is InstagramApiResult.RateLimited -> return fastGqlRes
+                is InstagramApiResult.Success -> {
+                    val gqlPage = InstagramWebParser.extractFeedPageFromJson(fastGqlRes.data)
+                    if (gqlPage.items.isNotEmpty() || InstagramWebParser.hasRecognizedFeedContainer(fastGqlRes.data)) {
+                        return InstagramApiResult.Success(tagGraphQlCursor(gqlPage))
+                    }
+                }
+                is InstagramApiResult.Error -> {
+                    invalidateDocIdIfQueryError(activeSession.dsUserId, fastGqlRes.message, isFeed = true)
+                    lastGqlError = fastGqlRes
+                }
+            }
+        }
+
         val needForceRefresh = cachedBoot == null ||
-            (rawCursor.isNullOrBlank() && cachedBoot.ssrFeedPage?.items.isNullOrEmpty() && cachedBoot.feedTimelineDocId.isBlank())
+            (rawCursor.isNullOrBlank() && cachedBoot.ssrFeedPage?.items.isNullOrEmpty() && !cachedIdsBefore.hasFeedPagination)
         val bootstrapResult = fetchHomePageBootstrap(
             activeSession,
             forceRefresh = needForceRefresh
@@ -320,34 +449,23 @@ object InstagramClient {
                 if (rawCursor.isNullOrBlank() && bootData.ssrFeedPage != null && bootData.ssrFeedPage.items.isNotEmpty()) {
                     return InstagramApiResult.Success(tagGraphQlCursor(bootData.ssrFeedPage))
                 }
+                var docIds = getCachedDocIds(updatedSession.dsUserId)
+                if (!docIds.hasFeedPagination && bootData.html.isNotBlank()) {
+                    docIds = discoverDocIdsFromHtmlAndBundles(
+                        html = bootData.html,
+                        session = updatedSession,
+                        needFeed = true
+                    )
+                }
                 val docId = if (rawCursor.isNullOrBlank()) {
-                    bootData.feedTimelineDocId
+                    docIds.feedTimeline.ifBlank { bootData.feedTimelineDocId }
                 } else {
-                    bootData.feedPaginationDocId.ifBlank { bootData.feedTimelineDocId }
+                    docIds.feedPagination.ifBlank { docIds.feedTimeline }.ifBlank {
+                        bootData.feedPaginationDocId.ifBlank { bootData.feedTimelineDocId }
+                    }
                 }
                 if (docId.isNotBlank() && (rawCursor.isNullOrBlank() || isGqlCursor)) {
-                    val friendlyName = if (rawCursor.isNullOrBlank()) {
-                        "PolarisFeedTimelineRootV2Query"
-                    } else {
-                        "PolarisFeedTimelinePaginationQuery"
-                    }
-                    val variablesJson = JSONObject().apply {
-                        put("after", rawCursor ?: JSONObject.NULL)
-                        put("before", JSONObject.NULL)
-                        put("first", 12)
-                        put("last", JSONObject.NULL)
-                        put(
-                            "data",
-                            JSONObject().apply {
-                                put("device_id", "web_${deviceId.take(12)}")
-                                put("is_async_ads_double_request", "0")
-                                put("is_async_ads_in_headload_enabled", "0")
-                                put("is_async_ads_rti", "0")
-                                put("rti_delivery_backend", "0")
-                            }
-                        )
-                    }.toString()
-                    val gqlRes = executeGraphQlPost(updatedSession, docId, friendlyName, variablesJson)
+                    val gqlRes = executeFeedGraphQl(updatedSession, docId, rawCursor, deviceId)
                     when (gqlRes) {
                         is InstagramApiResult.AuthRequired,
                         is InstagramApiResult.ChallengeRequired,
@@ -358,7 +476,10 @@ object InstagramClient {
                                 return InstagramApiResult.Success(tagGraphQlCursor(gqlPage))
                             }
                         }
-                        is InstagramApiResult.Error -> Unit
+                        is InstagramApiResult.Error -> {
+                            invalidateDocIdIfQueryError(updatedSession.dsUserId, gqlRes.message, isFeed = true)
+                            lastGqlError = gqlRes
+                        }
                     }
                 }
                 if (rawCursor.isNullOrBlank() && bootData.ssrFeedPage != null) {
@@ -372,10 +493,43 @@ object InstagramClient {
         if (restRes is InstagramApiResult.Success && InstagramWebParser.hasRecognizedFeedContainer(restRes.data)) {
             return InstagramApiResult.Success(InstagramWebParser.extractFeedPageFromJson(restRes.data))
         }
-        return when (restRes) {
-            is InstagramApiResult.Error -> restRes
-            else -> InstagramApiResult.Error("Could not parse home feed response from Instagram.")
+        return when {
+            lastGqlError != null -> lastGqlError
+            restRes is InstagramApiResult.Error -> restRes
+            else -> InstagramApiResult.Error("Could not load more feed posts from Instagram.")
         }
+    }
+
+    private suspend fun executeFeedGraphQl(
+        session: InstagramSession,
+        docId: String,
+        rawCursor: String?,
+        deviceId: String
+    ): InstagramApiResult<JSONObject> {
+        val friendlyName = if (rawCursor.isNullOrBlank()) {
+            "PolarisFeedTimelineRootV2Query"
+        } else {
+            "PolarisFeedTimelinePaginationQuery"
+        }
+        val variablesJson = JSONObject().apply {
+            put("after", rawCursor ?: JSONObject.NULL)
+            put("before", JSONObject.NULL)
+            put("first", 12)
+            put("last", JSONObject.NULL)
+            put(
+                "data",
+                JSONObject().apply {
+                    put("device_id", "web_${deviceId.take(12)}")
+                    put("is_async_ads_double_request", "0")
+                    put("is_async_ads_in_headload_enabled", "0")
+                    put("is_async_ads_rti", "0")
+                    put("rti_delivery_backend", "0")
+                }
+            )
+            put("__relay_internal__pv__PolarisIsLoggedInrelayprovider", true)
+            put("__relay_internal__pv__PolarisFeedShareMenurelayprovider", false)
+        }.toString()
+        return executeGraphQlPost(session, docId, friendlyName, variablesJson)
     }
 
     private fun tagGraphQlCursor(page: InstagramPagedResult<InstagramPost>): InstagramPagedResult<InstagramPost> {
@@ -661,11 +815,18 @@ object InstagramClient {
                 (!user.isPrivate || user.id == activeSession.dsUserId || user.isFollowedByViewer)
         }
 
-        suspend fun buildPayloadFromUser(user: InstagramUser): InstagramProfilePayload {
+        suspend fun buildPayloadFromUser(user: InstagramUser, profileHtml: String = ""): InstagramProfilePayload {
             if (!canViewPosts(user)) {
                 return InstagramProfilePayload(user = user, posts = emptyList())
             }
-            val postsRes = fetchUserPosts(activeSession, user.id, null, user.username)
+            val postsRes = fetchUserPosts(
+                session = activeSession,
+                userId = user.id,
+                maxId = null,
+                refererUsername = user.username,
+                fallbackOwner = user,
+                profileHtmlHint = profileHtml
+            )
             return when (postsRes) {
                 is InstagramApiResult.Success -> InstagramProfilePayload(
                     user = user,
@@ -836,23 +997,69 @@ object InstagramClient {
                 }
             }
 
-            // 4) Fallback: Web SSR HTML profile page
+            // 4) Fallback: Web SSR HTML profile page + GraphQL profile info discovery
             when (val htmlRes = fetchHtmlWithSession(profileReferer, activeSession)) {
                 is InstagramApiResult.ChallengeRequired -> return htmlRes
                 is InstagramApiResult.AuthRequired -> if (lastAuthIssue == null) lastAuthIssue = htmlRes
                 is InstagramApiResult.RateLimited -> if (lastRateLimitIssue == null) lastRateLimitIssue = htmlRes
                 is InstagramApiResult.Error -> Unit
                 is InstagramApiResult.Success -> {
-                    val parsed = InstagramWebParser.parseProfileFromHtml(htmlRes.data, lookupName)
+                    val html = htmlRes.data
+                    val discoveredIds = mergeCachedDocIds(
+                        activeSession.dsUserId,
+                        InstagramWebParser.extractDocIdsFromText(html)
+                    )
+                    val parsed = InstagramWebParser.parseProfileFromHtml(
+                        html = html,
+                        targetUsername = lookupName,
+                        viewerUserId = activeSession.dsUserId
+                    )
                     if (parsed != null) {
-                        if (parsed.posts.isEmpty() && canViewPosts(parsed.user)) {
-                            return InstagramApiResult.Success(buildPayloadFromUser(parsed.user))
+                        var resolvedUser = parsed.user
+                        // Enrich missing bio/counts via GraphQL PolarisProfilePageContentQuery if available
+                        if (!resolvedUser.countsKnown && resolvedUser.id.isNotBlank()) {
+                            val pageDocIds = if (discoveredIds.hasProfilePage) discoveredIds else {
+                                discoverDocIdsFromHtmlAndBundles(html, activeSession, needProfilePage = true)
+                            }
+                            if (pageDocIds.hasProfilePage) {
+                                val vars = JSONObject().apply {
+                                    put("id", resolvedUser.id)
+                                    put("render_surface", "PROFILE")
+                                }.toString()
+                                val gqlProfileRes = executeGraphQlPost(
+                                    activeSession,
+                                    pageDocIds.profilePage,
+                                    "PolarisProfilePageContentQuery",
+                                    vars,
+                                    referer = profileReferer
+                                )
+                                if (gqlProfileRes is InstagramApiResult.Success) {
+                                    val userNode = gqlProfileRes.data.optJSONObject("data")?.optJSONObject("user")
+                                    if (userNode != null) {
+                                        val enriched = InstagramWebParser.parseUser(userNode)
+                                        if (enriched.id.isNotBlank() || enriched.username.isNotBlank()) {
+                                            resolvedUser = enriched.copy(
+                                                id = enriched.id.ifBlank { resolvedUser.id },
+                                                username = enriched.username.ifBlank { resolvedUser.username },
+                                                profilePicUrl = enriched.profilePicUrl.ifBlank { resolvedUser.profilePicUrl }
+                                            )
+                                        }
+                                    }
+                                } else if (gqlProfileRes is InstagramApiResult.Error) {
+                                    invalidateDocIdIfQueryError(activeSession.dsUserId, gqlProfileRes.message, isProfilePage = true)
+                                }
+                            }
+                        }
+
+                        if (parsed.posts.isEmpty() && canViewPosts(resolvedUser)) {
+                            return InstagramApiResult.Success(buildPayloadFromUser(resolvedUser, profileHtml = html))
                         }
                         val taggedCursor = parsed.nextMaxId?.takeIf { it.isNotBlank() && it != "null" }?.let {
                             if (it.startsWith(GQL_CURSOR_PREFIX)) it else "$GQL_CURSOR_PREFIX$it"
                         }
                         return InstagramApiResult.Success(
                             parsed.copy(
+                                user = resolvedUser,
                                 nextMaxId = taggedCursor,
                                 moreAvailable = parsed.moreAvailable && taggedCursor != null
                             )
@@ -869,7 +1076,9 @@ object InstagramClient {
         session: InstagramSession,
         userId: String,
         maxId: String? = null,
-        refererUsername: String = ""
+        refererUsername: String = "",
+        fallbackOwner: InstagramUser? = null,
+        profileHtmlHint: String = ""
     ): InstagramApiResult<InstagramPagedResult<InstagramPost>> {
         if (!session.isLoggedIn) return InstagramApiResult.AuthRequired()
         val activeSession = ensureWebSessionReady(session)
@@ -882,7 +1091,7 @@ object InstagramClient {
             if (items != null) {
                 for (i in 0 until items.length()) {
                     val obj = items.optJSONObject(i) ?: continue
-                    InstagramWebParser.parsePost(obj)?.let(posts::add)
+                    InstagramWebParser.parsePost(obj, fallbackOwner)?.let(posts::add)
                 }
             }
             val nextMaxId = json.takeIf { !it.isNull("next_max_id") }
@@ -899,77 +1108,117 @@ object InstagramClient {
         val isGqlCursor = maxId?.startsWith(GQL_CURSOR_PREFIX) == true
         val rawCursor = if (isGqlCursor) maxId?.removePrefix(GQL_CURSOR_PREFIX) else maxId
 
-        // GraphQL cursor came from web_profile_info or SSR HTML: never pass it directly to REST max_id.
-        if (isGqlCursor && !rawCursor.isNullOrBlank()) {
-            val cachedDocId = getFreshBootstrap(activeSession.dsUserId)?.profilePostsDocId.orEmpty()
-            if (cachedDocId.isNotBlank() && cleanRefererUser.isNotBlank()) {
+        // 1) GraphQL PolarisProfilePostsQuery (works for BOTH initial load and GraphQL pagination!)
+        if (cleanRefererUser.isNotBlank() && (rawCursor.isNullOrBlank() || isGqlCursor)) {
+            var docIds = getCachedDocIds(activeSession.dsUserId)
+            if (!docIds.hasProfilePosts) {
+                val htmlForScan = profileHtmlHint.ifBlank {
+                    (fetchHtmlWithSession(referer, activeSession) as? InstagramApiResult.Success)?.data.orEmpty()
+                }
+                if (htmlForScan.isNotBlank()) {
+                    docIds = discoverDocIdsFromHtmlAndBundles(
+                        html = htmlForScan,
+                        session = activeSession,
+                        needProfilePosts = true
+                    )
+                }
+            }
+            if (docIds.hasProfilePosts) {
                 val vars = JSONObject().apply {
-                    put("after", rawCursor)
+                    put("after", rawCursor ?: JSONObject.NULL)
                     put("before", JSONObject.NULL)
                     put("first", 12)
                     put("last", JSONObject.NULL)
                     put("username", cleanRefererUser)
-                    put("data", JSONObject().apply { put("count", 12) })
+                    put(
+                        "data",
+                        JSONObject().apply {
+                            put("count", 12)
+                            put("include_reel_media_seen_timestamp", true)
+                            put("include_relationship_info", true)
+                            put("latest_besties_reel_media", true)
+                            put("latest_reel_media", true)
+                        }
+                    )
+                    put("__relay_internal__pv__PolarisIsLoggedInrelayprovider", true)
+                    put("__relay_internal__pv__PolarisFeedShareMenurelayprovider", false)
                 }.toString()
-                val gqlRes = executeGraphQlPost(activeSession, cachedDocId, "PolarisProfilePostsQuery", vars)
-                if (gqlRes is InstagramApiResult.Success) {
-                    val conn = gqlRes.data.optJSONObject("data")
-                        ?.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection")
-                    if (conn != null) {
-                        val page = InstagramWebParser.extractFeedPageFromJson(JSONObject().put("data", gqlRes.data.optJSONObject("data")))
-                        if (page.items.isNotEmpty() || !page.moreAvailable) {
+                val gqlRes = executeGraphQlPost(
+                    activeSession,
+                    docIds.profilePosts,
+                    "PolarisProfilePostsQuery",
+                    vars,
+                    referer = referer
+                )
+                when (gqlRes) {
+                    is InstagramApiResult.ChallengeRequired,
+                    is InstagramApiResult.RateLimited -> return gqlRes
+                    is InstagramApiResult.Success -> {
+                        val page = InstagramWebParser.extractFeedPageFromJson(gqlRes.data, fallbackOwner)
+                        if (page.items.isNotEmpty() ||
+                            (InstagramWebParser.hasRecognizedFeedContainer(gqlRes.data) && !page.moreAvailable)
+                        ) {
                             return InstagramApiResult.Success(tagGraphQlCursor(page))
                         }
                     }
+                    is InstagramApiResult.Error -> {
+                        invalidateDocIdIfQueryError(activeSession.dsUserId, gqlRes.message, isProfilePosts = true)
+                    }
+                    is InstagramApiResult.AuthRequired -> Unit
                 }
             }
-            // Safe fallback: fetch a larger fresh REST page without the incompatible GraphQL cursor.
-            val restFallbackUrl = "$BASE_URL/api/v1/feed/user/${URLEncoder.encode(userId, "UTF-8")}/?count=30"
-            val fbRes = executeJsonGet(restFallbackUrl, activeSession, referer = referer)
-            if (fbRes is InstagramApiResult.Success) {
-                return InstagramApiResult.Success(parseUserPostsResponse(fbRes.data))
-            }
         }
 
-        val url = buildString {
-            append("$BASE_URL/api/v1/feed/user/${URLEncoder.encode(userId, "UTF-8")}/?count=18")
-            if (!isGqlCursor && !rawCursor.isNullOrBlank()) {
-                append("&max_id=")
-                append(URLEncoder.encode(rawCursor, "UTF-8"))
-            }
-        }
-        val res = executeJsonGet(url, activeSession, referer = referer)
-        if (res is InstagramApiResult.Success) {
-            val parsed = parseUserPostsResponse(res.data)
-            if (parsed.items.isNotEmpty() || cleanRefererUser.isBlank()) {
-                return InstagramApiResult.Success(parsed)
-            }
-        } else if (res is InstagramApiResult.ChallengeRequired || res is InstagramApiResult.RateLimited) {
-            return res
-        }
-
-        // Fallback: username-based user feed endpoint
+        // 2) REST username-based endpoint (safe even if numeric userId was fallback-extracted)
+        var lastErrorRes: InstagramApiResult<InstagramPagedResult<InstagramPost>>? = null
         if (cleanRefererUser.isNotBlank()) {
             val unameUrl = buildString {
-                append("$BASE_URL/api/v1/feed/user/${URLEncoder.encode(cleanRefererUser, "UTF-8")}/username/?count=18")
+                append("$BASE_URL/api/v1/feed/user/${URLEncoder.encode(cleanRefererUser, "UTF-8")}/username/?count=")
+                append(if (isGqlCursor) 30 else 18)
                 if (!isGqlCursor && !rawCursor.isNullOrBlank()) {
                     append("&max_id=")
                     append(URLEncoder.encode(rawCursor, "UTF-8"))
                 }
             }
             val unameRes = executeJsonGet(unameUrl, activeSession, referer = referer)
-            if (unameRes is InstagramApiResult.Success) {
-                return InstagramApiResult.Success(parseUserPostsResponse(unameRes.data))
+            when (unameRes) {
+                is InstagramApiResult.ChallengeRequired,
+                is InstagramApiResult.RateLimited -> return unameRes
+                is InstagramApiResult.Success -> {
+                    val parsed = parseUserPostsResponse(unameRes.data)
+                    if (parsed.items.isNotEmpty()) return InstagramApiResult.Success(parsed)
+                    lastErrorRes = InstagramApiResult.Success(parsed)
+                }
+                is InstagramApiResult.AuthRequired -> lastErrorRes = unameRes
+                is InstagramApiResult.Error -> lastErrorRes = unameRes
             }
         }
 
-        return when (res) {
-            is InstagramApiResult.Success -> InstagramApiResult.Success(parseUserPostsResponse(res.data))
-            is InstagramApiResult.AuthRequired -> res
-            is InstagramApiResult.ChallengeRequired -> res
-            is InstagramApiResult.RateLimited -> res
-            is InstagramApiResult.Error -> res
+        // 3) REST user-id endpoint
+        if (userId.isNotBlank()) {
+            val url = buildString {
+                append("$BASE_URL/api/v1/feed/user/${URLEncoder.encode(userId, "UTF-8")}/?count=")
+                append(if (isGqlCursor) 30 else 18)
+                if (!isGqlCursor && !rawCursor.isNullOrBlank()) {
+                    append("&max_id=")
+                    append(URLEncoder.encode(rawCursor, "UTF-8"))
+                }
+            }
+            val res = executeJsonGet(url, activeSession, referer = referer)
+            when (res) {
+                is InstagramApiResult.ChallengeRequired,
+                is InstagramApiResult.RateLimited -> return res
+                is InstagramApiResult.Success -> return InstagramApiResult.Success(parseUserPostsResponse(res.data))
+                is InstagramApiResult.AuthRequired -> return res
+                is InstagramApiResult.Error -> {
+                    if (lastErrorRes !is InstagramApiResult.Success) {
+                        return res
+                    }
+                }
+            }
         }
+
+        return lastErrorRes ?: InstagramApiResult.Error("Could not load posts for this profile.")
     }
 
     suspend fun fetchUserReels(
@@ -1183,6 +1432,17 @@ object InstagramClient {
                         val parsed = InstagramWebParser.parseHtmlBootstrap(html)
                         cachedBootstrapUserId = session.dsUserId
                         cachedBootstrap = parsed
+                        mergeCachedDocIds(
+                            session.dsUserId,
+                            InstagramDiscoveredDocIds(
+                                feedTimeline = parsed.feedTimelineDocId,
+                                feedPagination = parsed.feedPaginationDocId,
+                                storiesTray = parsed.storiesTrayDocId,
+                                storiesMedia = parsed.storiesMediaDocId,
+                                profilePage = parsed.profilePageDocId,
+                                profilePosts = parsed.profilePostsDocId
+                            )
+                        )
 
                         InstagramSessionStore.mergeResponseMetadata(
                             setCookieHeaders = setCookies,
@@ -1253,11 +1513,15 @@ object InstagramClient {
         session: InstagramSession,
         docId: String,
         friendlyName: String,
-        variablesJson: String
+        variablesJson: String,
+        referer: String = "$BASE_URL/"
     ): InstagramApiResult<JSONObject> = withContext(Dispatchers.IO) {
         val formStr = buildString {
             append("__a=1&__req=1")
             append("&__user=").append(URLEncoder.encode(session.dsUserId.ifBlank { "0" }, "UTF-8"))
+            if (session.dsUserId.isNotBlank()) {
+                append("&av=").append(URLEncoder.encode(session.dsUserId, "UTF-8"))
+            }
             if (session.fbDtsg.isNotBlank()) {
                 append("&fb_dtsg=").append(URLEncoder.encode(session.fbDtsg, "UTF-8"))
             }
@@ -1267,16 +1531,18 @@ object InstagramClient {
             append("&fb_api_caller_class=RelayModern")
             append("&fb_api_req_friendly_name=").append(URLEncoder.encode(friendlyName, "UTF-8"))
             append("&variables=").append(URLEncoder.encode(variablesJson, "UTF-8"))
+            append("&server_timestamps=true")
             append("&doc_id=").append(URLEncoder.encode(docId, "UTF-8"))
         }
         val body = formStr.toRequestBody("application/x-www-form-urlencoded".toMediaType())
-        requestMutex.withLock {
+
+        suspend fun postTo(endpoint: String): InstagramApiResult<JSONObject> = requestMutex.withLock {
             throttleIfNeeded()
             runCatching {
                 val request = buildAuthenticatedRequest(
-                    url = "$BASE_URL/graphql/query",
+                    url = endpoint,
                     session = session,
-                    referer = "$BASE_URL/",
+                    referer = referer,
                     isPost = true,
                     friendlyName = friendlyName
                 ).post(body).build()
@@ -1287,12 +1553,37 @@ object InstagramClient {
                         expectedSessionId = session.sessionId,
                         expectedDsUserId = session.dsUserId
                     )
-                    parseHttpResponse(response.code, response.body?.string().orEmpty(), response.request.url.toString())
+                    val parsed = parseHttpResponse(
+                        response.code,
+                        response.body?.string().orEmpty(),
+                        response.request.url.toString()
+                    )
+                    if (parsed is InstagramApiResult.Success) {
+                        val hasData = parsed.data.optJSONObject("data") != null
+                        val errorsArr = parsed.data.optJSONArray("errors")
+                        if (!hasData && errorsArr != null && errorsArr.length() > 0) {
+                            val errMsg = errorsArr.optJSONObject(0)?.optString("message").orEmpty()
+                                .ifBlank { "Instagram GraphQL query failed." }
+                            return@use InstagramApiResult.Error(errMsg)
+                        }
+                    }
+                    parsed
                 }
             }.getOrElse { e ->
                 InstagramApiResult.Error(e.message ?: "Network error while contacting Instagram.")
             }
         }
+
+        val primary = postTo("$BASE_URL/graphql/query")
+        if (primary is InstagramApiResult.Success ||
+            primary is InstagramApiResult.AuthRequired ||
+            primary is InstagramApiResult.ChallengeRequired ||
+            primary is InstagramApiResult.RateLimited
+        ) {
+            return@withContext primary
+        }
+        val secondary = postTo("$BASE_URL/api/graphql")
+        if (secondary is InstagramApiResult.Error) primary else secondary
     }
 
     private suspend fun executeJsonGet(
@@ -1474,15 +1765,19 @@ object InstagramClient {
         if (statusCode == 429) {
             return InstagramApiResult.RateLimited()
         }
-        val trimmed = body.trim()
-        if (trimmed.isEmpty() || !trimmed.startsWith("{")) {
+        var normalized = body.trim()
+        if (normalized.startsWith("for (;;);")) {
+            normalized = normalized.removePrefix("for (;;);").trim()
+        }
+        if (normalized.isEmpty() || !normalized.startsWith("{")) {
             return when (statusCode) {
                 401, 403 -> InstagramApiResult.AuthRequired()
                 404 -> InstagramApiResult.Error("Content not found on Instagram.")
                 else -> InstagramApiResult.Error("Unexpected response from Instagram (HTTP $statusCode).")
             }
         }
-        val json = runCatching { JSONObject(trimmed) }.getOrNull()
+        val json = runCatching { JSONObject(normalized) }.getOrNull()
+            ?: parseNdjsonResponse(normalized)
             ?: return InstagramApiResult.Error("Could not parse Instagram response.")
         val message = json.optString("message").lowercase(Locale.US)
         if (message.contains("challenge_required") || message.contains("checkpoint_required") || json.optBoolean("checkpoint", false)) {
@@ -1512,5 +1807,46 @@ object InstagramClient {
             )
         }
         return InstagramApiResult.Success(json)
+    }
+
+    private fun parseNdjsonResponse(normalized: String): JSONObject? {
+        val objects = mutableListOf<JSONObject>()
+        normalized.lineSequence().forEach { line ->
+            val t = line.trim().removePrefix("for (;;);").trim()
+            if (t.startsWith("{")) {
+                runCatching { JSONObject(t) }.getOrNull()?.let(objects::add)
+            }
+        }
+        if (objects.isEmpty()) return null
+        if (objects.size == 1) return objects[0]
+        // Merge streamed Relay/GraphQL JSON chunks, preferring objects containing data/feed fields
+        val merged = JSONObject()
+        val mergedData = JSONObject()
+        var hasData = false
+        for (obj in objects) {
+            val dataObj = obj.optJSONObject("data")
+            if (dataObj != null) {
+                hasData = true
+                val keys = dataObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (!mergedData.has(k) || mergedData.isNull(k)) {
+                        mergedData.put(k, dataObj.opt(k))
+                    }
+                }
+            }
+            val topKeys = obj.keys()
+            while (topKeys.hasNext()) {
+                val k = topKeys.next()
+                if (k == "data") continue
+                if (!merged.has(k) || merged.isNull(k)) {
+                    merged.put(k, obj.opt(k))
+                }
+            }
+        }
+        if (hasData) {
+            merged.put("data", mergedData)
+        }
+        return merged
     }
 }

@@ -732,7 +732,7 @@ class InstagramViewModel(application: Application) : AndroidViewModel(applicatio
                 val cur = map[key] ?: return@update map
                 map + (key to cur.copy(isLoadingMore = true, issue = InstagramUiIssue(), postsError = null))
             }
-            when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username)) {
+            when (val res = InstagramClient.fetchUserPosts(session, userId, maxId, state.user.username, fallbackOwner = state.user)) {
                 is InstagramApiResult.Success -> {
                     val returnedCursor = res.data.nextMaxId?.takeIf { it.isNotBlank() && it != maxId }
                     _profileStates.update { map ->

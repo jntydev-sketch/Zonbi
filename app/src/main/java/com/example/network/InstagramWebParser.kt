@@ -12,17 +12,45 @@ internal data class InstagramHomeBootstrapData(
     val feedPaginationDocId: String = "",
     val storiesTrayDocId: String = "",
     val storiesMediaDocId: String = "",
+    val profilePageDocId: String = "",
     val profilePostsDocId: String = "",
     val ssrFeedPage: InstagramPagedResult<InstagramPost>? = null,
     val ssrStoryReels: List<InstagramStoryReel>? = null,
     val ssrStoryItems: List<InstagramStoryItem>? = null,
+    val html: String = "",
     val fetchedAtMs: Long = System.currentTimeMillis()
 )
+
+internal data class InstagramDiscoveredDocIds(
+    val feedTimeline: String = "",
+    val feedPagination: String = "",
+    val storiesTray: String = "",
+    val storiesMedia: String = "",
+    val profilePage: String = "",
+    val profilePosts: String = ""
+) {
+    fun mergeWith(other: InstagramDiscoveredDocIds): InstagramDiscoveredDocIds = InstagramDiscoveredDocIds(
+        feedTimeline = feedTimeline.ifBlank { other.feedTimeline },
+        feedPagination = feedPagination.ifBlank { other.feedPagination },
+        storiesTray = storiesTray.ifBlank { other.storiesTray },
+        storiesMedia = storiesMedia.ifBlank { other.storiesMedia },
+        profilePage = profilePage.ifBlank { other.profilePage },
+        profilePosts = profilePosts.ifBlank { other.profilePosts }
+    )
+
+    val hasFeedPagination: Boolean get() = feedPagination.isNotBlank() || feedTimeline.isNotBlank()
+    val hasProfilePosts: Boolean get() = profilePosts.isNotBlank()
+    val hasProfilePage: Boolean get() = profilePage.isNotBlank()
+}
 
 internal object InstagramWebParser {
     private val SCRIPT_JSON_REGEX = Regex(
         """<script[^>]*type=["']application/json["'][^>]*>(.*?)</script>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val SCRIPT_SRC_REGEX = Regex(
+        """<(?:script[^>]+src|link[^>]+rel=["']preload["'][^>]+as=["']script["'][^>]+href)=["'](https://[^"']+\.js(?:\?[^"']*)?)["']""",
+        RegexOption.IGNORE_CASE
     )
     private val ROLLOUT_REGEXES = listOf(
         Regex(""""server_revision"\s*:\s*(\d+)"""),
@@ -39,15 +67,129 @@ internal object InstagramWebParser {
         Regex(""""lsd"\s*:\s*"([^"]+)"""")
     )
     private val CLAIM_REGEX = Regex(""""(?:www_claim|claim)"\s*:\s*"(hmac\.[^"]+)"""")
+    private val RELAY_OPERATION_DOC_ID_REGEX = Regex(
+        """["']([A-Za-z0-9_]+)_instagramRelayOperation["']\s*,\s*\[\s*\]\s*,\s*(?:\(\s*)?function[^{]*\{[^}]*exports\s*=\s*["'](\d{10,24})["']"""
+    )
+    private val GENERIC_DOC_ID_REGEX = Regex(
+        """(?:"queryID"|"id"|"doc_id"|queryID|doc_id|\bid)\s*[:=]\s*["'](\d{10,24})["']"""
+    )
+    private val AD_WORD_REGEX = Regex("""\bad\b""", RegexOption.IGNORE_CASE)
 
-    private fun findDocIdNearQuery(html: String, queryName: String): String {
-        val idx = html.indexOf(queryName)
-        if (idx < 0) return ""
-        val start = (idx - 400).coerceAtLeast(0)
-        val end = (idx + queryName.length + 800).coerceAtMost(html.length)
-        val window = html.substring(start, end)
-        val idPattern = Regex("""(?:"queryID"|"id"|queryID|doc_id)\s*[:=]\s*["'](\d{10,24})["']""")
-        return idPattern.find(window)?.groupValues?.getOrNull(1).orEmpty()
+    private fun findDocIdNearQuery(source: String, queryName: String): String {
+        if (source.isBlank() || queryName.isBlank()) return ""
+        // 1) Exact Relay operation module definition: __d("<QueryName>_instagramRelayOperation",[],(...{e.exports="<doc_id>"}))
+        val opPattern = Regex(
+            """["']${Regex.escape(queryName)}_instagramRelayOperation["']\s*,\s*\[\s*\]\s*,\s*(?:\(\s*)?function[^{]*\{[^}]{0,220}exports\s*=\s*["'](\d{10,24})["']"""
+        )
+        opPattern.find(source)?.groupValues?.getOrNull(1)?.let { return it }
+
+        // 2) Scan ALL occurrences (not just the first route-table reference)
+        var searchFrom = 0
+        while (searchFrom < source.length) {
+            val idx = source.indexOf(queryName, searchFrom)
+            if (idx < 0) break
+            val start = (idx - 350).coerceAtLeast(0)
+            val end = (idx + queryName.length + 700).coerceAtMost(source.length)
+            val window = source.substring(start, end)
+            // Prefer an ID right after queryName, then before
+            val after = window.substring((idx - start).coerceAtLeast(0))
+            GENERIC_DOC_ID_REGEX.find(after)?.groupValues?.getOrNull(1)?.let { return it }
+            val before = window.substring(0, (idx - start).coerceAtLeast(0))
+            GENERIC_DOC_ID_REGEX.findAll(before).lastOrNull()?.groupValues?.getOrNull(1)?.let { return it }
+            searchFrom = idx + queryName.length
+        }
+        return ""
+    }
+
+    fun extractDocIdsFromText(text: String): InstagramDiscoveredDocIds {
+        if (text.isBlank()) return InstagramDiscoveredDocIds()
+        val relayOps = mutableMapOf<String, String>()
+        RELAY_OPERATION_DOC_ID_REGEX.findAll(text).forEach { m ->
+            val name = m.groupValues.getOrNull(1).orEmpty()
+            val id = m.groupValues.getOrNull(2).orEmpty()
+            if (name.isNotBlank() && id.isNotBlank()) {
+                relayOps.putIfAbsent(name, id)
+            }
+        }
+        fun lookup(vararg names: String): String {
+            for (n in names) {
+                relayOps[n]?.let { if (it.isNotBlank()) return it }
+            }
+            for (n in names) {
+                val found = findDocIdNearQuery(text, n)
+                if (found.isNotBlank()) return found
+            }
+            return ""
+        }
+        val feedTimeline = lookup(
+            "PolarisFeedTimelineRootV2Query",
+            "PolarisFeedTimelineQuery",
+            "PolarisFeedTimelineRootQuery"
+        )
+        val feedPagination = lookup(
+            "PolarisFeedTimelinePaginationQuery",
+            "PolarisFeedTimelineRootV2Query_pagination"
+        ).ifBlank { feedTimeline }
+        val storiesTray = lookup(
+            "PolarisStoriesV3TrayContainerQuery",
+            "PolarisStoriesV3TrayQuery"
+        )
+        val storiesMedia = lookup(
+            "PolarisStoriesV3ReelPageGalleryQuery",
+            "PolarisStoriesV3ReelPageStandaloneQuery"
+        )
+        val profilePage = lookup(
+            "PolarisProfilePageContentQuery",
+            "PolarisProfilePageContentDirectQuery"
+        )
+        val profilePosts = lookup(
+            "PolarisProfilePostsQuery",
+            "PolarisProfilePostsDirectQuery",
+            "PolarisProfilePostsTabContentQuery_connection",
+            "PolarisProfilePostsTabContentQuery"
+        )
+        return InstagramDiscoveredDocIds(
+            feedTimeline = feedTimeline,
+            feedPagination = feedPagination,
+            storiesTray = storiesTray,
+            storiesMedia = storiesMedia,
+            profilePage = profilePage,
+            profilePosts = profilePosts
+        )
+    }
+
+    fun extractScriptBundleUrls(html: String, maxUrls: Int = 12): List<String> {
+        if (html.isBlank()) return emptyList()
+        val urls = linkedSetOf<String>()
+        SCRIPT_SRC_REGEX.findAll(html).forEach { m ->
+            val raw = m.groupValues.getOrNull(1)?.replace("&amp;", "&").orEmpty()
+            val lower = raw.lowercase()
+            if (raw.startsWith("https://") &&
+                (lower.contains("cdninstagram.com") || lower.contains("fbcdn.net"))
+            ) {
+                urls.add(raw)
+            }
+        }
+        // Also scan inline JSON-escaped static.cdninstagram.com bundle URLs inside BootloaderConfig
+        Regex("""https:\\/\\/static\.cdninstagram\.com\\/rsrc\.php\\/[^"'\s]+\.js[^"'\s]*""")
+            .findAll(html)
+            .forEach { m ->
+                val unescaped = m.value.replace("\\/", "/").replace("\\u0026", "&")
+                if (unescaped.startsWith("https://")) {
+                    urls.add(unescaped)
+                }
+            }
+        return urls
+            .sortedByDescending { u ->
+                val l = u.lowercase()
+                when {
+                    l.contains("polaris") && (l.contains("feed") || l.contains("profile")) -> 3
+                    l.contains("polaris") -> 2
+                    l.contains("rsrc.php/v4") || l.contains("rsrc.php/v3") -> 1
+                    else -> 0
+                }
+            }
+            .take(maxUrls)
     }
 
     fun parseHtmlBootstrap(html: String, targetStoryUserId: String = ""): InstagramHomeBootstrapData {
@@ -57,18 +199,7 @@ internal object InstagramWebParser {
         val fbDtsg = DTSG_REGEXES.firstNotNullOfOrNull { it.find(html)?.groupValues?.getOrNull(1) }.orEmpty()
         val lsd = LSD_REGEXES.firstNotNullOfOrNull { it.find(html)?.groupValues?.getOrNull(1) }.orEmpty()
         val claim = CLAIM_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
-
-        val feedDocId = findDocIdNearQuery(html, "PolarisFeedTimelineRootV2Query")
-            .ifBlank { findDocIdNearQuery(html, "PolarisFeedTimelineQuery") }
-        val feedPageDocId = findDocIdNearQuery(html, "PolarisFeedTimelinePaginationQuery")
-            .ifBlank { feedDocId }
-        val storiesTrayDocId = findDocIdNearQuery(html, "PolarisStoriesV3TrayContainerQuery")
-            .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3TrayQuery") }
-        val storiesMediaDocId = findDocIdNearQuery(html, "PolarisStoriesV3ReelPageGalleryQuery")
-            .ifBlank { findDocIdNearQuery(html, "PolarisStoriesV3ReelPageStandaloneQuery") }
-        val profilePostsDocId = findDocIdNearQuery(html, "PolarisProfilePostsQuery")
-            .ifBlank { findDocIdNearQuery(html, "PolarisProfilePostsTabContentQuery_connection") }
-            .ifBlank { findDocIdNearQuery(html, "PolarisProfilePageContentQuery") }
+        val docIds = extractDocIdsFromText(html)
 
         val feedPosts = mutableListOf<InstagramPost>()
         var feedNextCursor: String? = null
@@ -156,14 +287,16 @@ internal object InstagramWebParser {
             fbDtsg = fbDtsg,
             lsdToken = lsd,
             wwwClaim = claim,
-            feedTimelineDocId = feedDocId,
-            feedPaginationDocId = feedPageDocId,
-            storiesTrayDocId = storiesTrayDocId,
-            storiesMediaDocId = storiesMediaDocId,
-            profilePostsDocId = profilePostsDocId,
+            feedTimelineDocId = docIds.feedTimeline,
+            feedPaginationDocId = docIds.feedPagination,
+            storiesTrayDocId = docIds.storiesTray,
+            storiesMediaDocId = docIds.storiesMedia,
+            profilePageDocId = docIds.profilePage,
+            profilePostsDocId = docIds.profilePosts,
             ssrFeedPage = ssrFeed,
             ssrStoryReels = ssrStories,
-            ssrStoryItems = storyItems.distinctBy { it.id }.takeIf { it.isNotEmpty() }
+            ssrStoryItems = storyItems.distinctBy { it.id }.takeIf { it.isNotEmpty() },
+            html = html
         )
     }
 
@@ -272,13 +405,19 @@ internal object InstagramWebParser {
         if (json.optJSONArray("feed_items") != null ||
             json.optJSONArray("items") != null ||
             json.optJSONArray("posts") != null ||
-            json.optJSONObject("xdt_api__v1__feed__timeline__connection") != null
+            json.optJSONObject("xdt_api__v1__feed__timeline__connection") != null ||
+            json.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection") != null ||
+            json.has("num_results")
         ) {
             return true
         }
         val dataObj = json.optJSONObject("data") ?: return false
         return dataObj.optJSONObject("xdt_api__v1__feed__timeline__connection") != null ||
-            dataObj.optJSONArray("feed_items") != null
+            dataObj.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection") != null ||
+            dataObj.optJSONArray("feed_items") != null ||
+            dataObj.optJSONArray("items") != null ||
+            findNestedObjectByKey(dataObj, "xdt_api__v1__feed__timeline__connection") != null ||
+            findNestedObjectByKey(dataObj, "xdt_api__v1__feed__user_timeline_graphql_connection") != null
     }
 
     fun hasRecognizedStoryTrayContainer(json: JSONObject): Boolean {
@@ -294,15 +433,22 @@ internal object InstagramWebParser {
             dataObj.optJSONArray("tray") != null
     }
 
-    fun extractFeedPageFromJson(json: JSONObject): InstagramPagedResult<InstagramPost> {
-        val graphConn = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__timeline__connection")
+    fun extractFeedPageFromJson(
+        json: JSONObject,
+        fallbackOwner: InstagramUser? = null
+    ): InstagramPagedResult<InstagramPost> {
+        val dataObj = json.optJSONObject("data")
+        val graphConn = dataObj?.optJSONObject("xdt_api__v1__feed__timeline__connection")
             ?: json.optJSONObject("xdt_api__v1__feed__timeline__connection")
+            ?: dataObj?.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection")
+            ?: json.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection")
+            ?: findNestedObjectByKey(dataObj ?: json, "xdt_api__v1__feed__timeline__connection")
+            ?: findNestedObjectByKey(dataObj ?: json, "xdt_api__v1__feed__user_timeline_graphql_connection")
         if (graphConn != null) {
-            return extractTimelineConnection(graphConn)
+            return extractTimelineConnection(graphConn, fallbackOwner)
         }
 
-        val posts = extractFeedPosts(json)
-        val dataObj = json.optJSONObject("data")
+        val posts = extractFeedPosts(json, fallbackOwner)
         val rawNextMax = json.takeIf { !it.isNull("next_max_id") }
             ?.optString("next_max_id")
             ?.takeIf { it.isNotBlank() && it != "null" }
@@ -325,13 +471,16 @@ internal object InstagramWebParser {
         )
     }
 
-    private fun extractTimelineConnection(conn: JSONObject): InstagramPagedResult<InstagramPost> {
+    private fun extractTimelineConnection(
+        conn: JSONObject,
+        fallbackOwner: InstagramUser? = null
+    ): InstagramPagedResult<InstagramPost> {
         val posts = mutableListOf<InstagramPost>()
         val edges = conn.optJSONArray("edges")
         if (edges != null) {
             for (i in 0 until edges.length()) {
                 val node = edges.optJSONObject(i)?.optJSONObject("node") ?: continue
-                extractPostsFromFeedEntry(node, posts)
+                extractPostsFromFeedEntry(node, posts, fallbackOwner)
             }
         }
         val pageInfo = conn.optJSONObject("page_info")
@@ -349,37 +498,47 @@ internal object InstagramWebParser {
         )
     }
 
-    fun extractFeedPosts(json: JSONObject): List<InstagramPost> {
-        val graphConn = json.optJSONObject("data")?.optJSONObject("xdt_api__v1__feed__timeline__connection")
+    fun extractFeedPosts(
+        json: JSONObject,
+        fallbackOwner: InstagramUser? = null
+    ): List<InstagramPost> {
+        val dataObj = json.optJSONObject("data")
+        val graphConn = dataObj?.optJSONObject("xdt_api__v1__feed__timeline__connection")
             ?: json.optJSONObject("xdt_api__v1__feed__timeline__connection")
+            ?: dataObj?.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection")
+            ?: json.optJSONObject("xdt_api__v1__feed__user_timeline_graphql_connection")
         if (graphConn != null) {
-            return extractTimelineConnection(graphConn).items
+            return extractTimelineConnection(graphConn, fallbackOwner).items
         }
 
         val posts = mutableListOf<InstagramPost>()
         val feedItems = json.optJSONArray("feed_items")
-            ?: json.optJSONObject("data")?.optJSONArray("feed_items")
+            ?: dataObj?.optJSONArray("feed_items")
         if (feedItems != null) {
             for (i in 0 until feedItems.length()) {
                 val entry = feedItems.optJSONObject(i) ?: continue
-                extractPostsFromFeedEntry(entry, posts)
+                extractPostsFromFeedEntry(entry, posts, fallbackOwner)
             }
         }
         val items = json.optJSONArray("items")
             ?: json.optJSONArray("posts")
-            ?: json.optJSONObject("data")?.optJSONArray("items")
+            ?: dataObj?.optJSONArray("items")
         if (items != null) {
             for (i in 0 until items.length()) {
                 val entry = items.optJSONObject(i) ?: continue
                 val media = entry.optJSONObject("media") ?: entry
                 if (isInjectedAdItem(entry.takeIf { it !== media }, media)) continue
-                parsePost(media)?.let(posts::add)
+                parsePost(media, fallbackOwner)?.let(posts::add)
             }
         }
         return posts.distinctBy { it.id }
     }
 
-    private fun extractPostsFromFeedEntry(entry: JSONObject, out: MutableList<InstagramPost>) {
+    private fun extractPostsFromFeedEntry(
+        entry: JSONObject,
+        out: MutableList<InstagramPost>,
+        fallbackOwner: InstagramUser? = null
+    ) {
         // Handle end-of-feed / Past Posts / Favorites grouped feed items
         val demarcator = entry.optJSONObject("end_of_feed_demarcator")
         val groups = demarcator?.optJSONObject("group_set")?.optJSONArray("groups")
@@ -388,25 +547,29 @@ internal object InstagramWebParser {
                 val groupItems = groups.optJSONObject(g)?.optJSONArray("feed_items") ?: continue
                 for (j in 0 until groupItems.length()) {
                     val subEntry = groupItems.optJSONObject(j) ?: continue
-                    extractPostsFromFeedEntry(subEntry, out)
+                    extractPostsFromFeedEntry(subEntry, out, fallbackOwner)
                 }
             }
         }
 
         if (!entry.isNull("ad") && entry.optJSONObject("ad") != null) return
 
+        val entryOwner = (entry.optJSONObject("user") ?: entry.optJSONObject("owner"))
+            ?.let(::parseUser)
+            ?: fallbackOwner
+
         val media = entry.optJSONObject("media_or_ad")
             ?: entry.optJSONObject("media")
             ?: entry.optJSONObject("explore_story")?.optJSONObject("media")
             ?: entry.optJSONObject("clips")?.optJSONObject("media")
             ?: entry.takeIf {
-                (it.has("user") || it.has("owner") || it.optJSONObject("caption")?.has("user") == true) &&
+                (it.has("user") || it.has("owner") || it.optJSONObject("caption")?.has("user") == true || entryOwner != null) &&
                     (it.has("image_versions2") || it.has("video_versions") || it.has("carousel_media") || it.has("display_url"))
             }
             ?: return
 
         if (isInjectedAdItem(entry.takeIf { it !== media }, media)) return
-        parsePost(media)?.let(out::add)
+        parsePost(media, entryOwner)?.let(out::add)
     }
 
     private fun isInjectedMetadataAd(inj: Any?): Boolean {
@@ -417,7 +580,7 @@ internal object InstagramWebParser {
                 inj.optString("ad_id").let { it.isNotBlank() && it != "null" && it != "0" } ||
                     inj.optString("ad_title").let { it.isNotBlank() && it != "null" } ||
                     inj.optString("tracking_token").let { it.isNotBlank() && it != "null" } ||
-                    inj.optString("label").let { it.contains("sponsored", ignoreCase = true) || it.contains("ad", ignoreCase = true) } ||
+                    inj.optString("label").let { it.contains("sponsored", ignoreCase = true) || AD_WORD_REGEX.containsMatchIn(it) } ||
                     inj.optBoolean("is_demo", false) ||
                     (inj.optJSONArray("hide_reasons_v2")?.length() ?: 0) > 0
             }
@@ -566,15 +729,14 @@ internal object InstagramWebParser {
         )
     }
 
-    fun parsePost(obj: JSONObject): InstagramPost? {
+    fun parsePost(obj: JSONObject, fallbackOwner: InstagramUser? = null): InstagramPost? {
         val id = obj.optString("id").ifBlank { obj.optString("pk") }
         if (id.isBlank()) return null
         val userObj = obj.optJSONObject("user")
             ?: obj.optJSONObject("owner")
             ?: obj.optJSONObject("caption")?.optJSONObject("user")
             ?: obj.optJSONArray("coauthor_producers")?.optJSONObject(0)
-            ?: return null
-        val owner = parseUser(userObj)
+        val owner = userObj?.let(::parseUser) ?: fallbackOwner ?: return null
         val mediaItems = mutableListOf<InstagramMediaItem>()
         val carousel = obj.optJSONArray("carousel_media")
         if (carousel != null && carousel.length() > 0) {
@@ -831,7 +993,11 @@ internal object InstagramWebParser {
         }
         return bestUrl
     }
-    fun parseProfileFromHtml(html: String, targetUsername: String): InstagramProfilePayload? {
+    fun parseProfileFromHtml(
+        html: String,
+        targetUsername: String,
+        viewerUserId: String = ""
+    ): InstagramProfilePayload? {
         if (html.isBlank()) return null
         val targetLower = targetUsername.trim().removePrefix("@").lowercase()
         var bestUser: InstagramUser? = null
@@ -844,6 +1010,7 @@ internal object InstagramWebParser {
             if (rawJson.length < 2 || !rawJson.startsWith("{")) return@forEach
             val hasProfileSignal = rawJson.contains("edge_owner_to_timeline_media") ||
                 rawJson.contains("xdt_api__v1__feed__user_timeline_graphql_connection") ||
+                rawJson.contains("xdt_api__v1__users__web_profile_info") ||
                 rawJson.contains("profile_pic_url_hd") ||
                 (targetLower.isNotBlank() && rawJson.lowercase().contains("\"$targetLower\""))
             if (!hasProfileSignal) return@forEach
@@ -879,7 +1046,7 @@ internal object InstagramWebParser {
 
             val timelineConns = findAllNestedObjectsByKey(rootObj, "xdt_api__v1__feed__user_timeline_graphql_connection")
             for (conn in timelineConns) {
-                val page = extractTimelineConnection(conn)
+                val page = extractTimelineConnection(conn, bestUser)
                 posts.addAll(page.items)
                 if (nextCursor.isNullOrBlank() && !page.nextMaxId.isNullOrBlank()) {
                     nextCursor = page.nextMaxId
@@ -889,21 +1056,43 @@ internal object InstagramWebParser {
         }
 
         val resolvedUser = bestUser ?: run {
-            val userId = Regex(""""profilePage_(\d+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: Regex(""""user_id"\s*:\s*"(\d+)"""").find(html)?.groupValues?.getOrNull(1)
-                ?: ""
-            if (userId.isBlank()) return null
+            val profilePageId = Regex(""""profilePage_(\d+)"""").find(html)?.groupValues?.getOrNull(1)
+            val fallbackId = if (profilePageId.isNullOrBlank()) {
+                Regex(""""target_id"\s*:\s*"(\d+)"""").find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex(""""page_id"\s*:\s*"(\d+)"""").find(html)?.groupValues?.getOrNull(1)
+                    ?: Regex(""""user_id"\s*:\s*"(\d+)"""").findAll(html)
+                        .mapNotNull { it.groupValues.getOrNull(1) }
+                        .firstOrNull { id -> viewerUserId.isBlank() || id != viewerUserId }
+            } else {
+                profilePageId
+            }.orEmpty()
+            if (fallbackId.isBlank()) return null
+
             val ogImage = Regex("""<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1).orEmpty().replace("&amp;", "&")
             val ogTitle = Regex("""<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.getOrNull(1).orEmpty()
-            val fullName = ogTitle.substringBefore("(@").trim().takeIf { it.isNotBlank() && !it.contains("Instagram", ignoreCase = true) }.orEmpty()
+            val fullName = ogTitle.substringBefore("(@").trim()
+                .takeIf { it.isNotBlank() && !it.contains("Instagram", ignoreCase = true) }
+                .orEmpty()
+            val metaDesc = Regex(
+                """<meta[^>]+(?:name=["']description["']|property=["']og:description["'])[^>]+content=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1).orEmpty()
+            val parsedFollowers = parseMetaCount(metaDesc, "Followers")
+            val parsedFollowing = parseMetaCount(metaDesc, "Following")
+            val parsedPosts = parseMetaCount(metaDesc, "Posts")
+            val hasMetaCounts = parsedFollowers != null || parsedFollowing != null || parsedPosts != null
+
             InstagramUser(
-                id = userId,
+                id = fallbackId,
                 username = targetLower,
                 fullName = fullName,
                 profilePicUrl = ogImage,
-                countsKnown = false
+                followerCount = parsedFollowers ?: 0L,
+                followingCount = parsedFollowing ?: 0L,
+                postCount = parsedPosts?.toInt() ?: 0,
+                countsKnown = hasMetaCounts
             )
         }
 
@@ -913,6 +1102,22 @@ internal object InstagramWebParser {
             nextMaxId = if (hasNext) nextCursor else null,
             moreAvailable = hasNext && !nextCursor.isNullOrBlank()
         )
+    }
+
+    private fun parseMetaCount(metaDesc: String, label: String): Long? {
+        if (metaDesc.isBlank()) return null
+        val m = Regex("""([\d.,]+)\s*([KMBkmb]?)\s+${Regex.escape(label)}\b""", RegexOption.IGNORE_CASE)
+            .find(metaDesc) ?: return null
+        val numStr = m.groupValues.getOrNull(1)?.replace(",", "") ?: return null
+        val num = numStr.toDoubleOrNull() ?: return null
+        val suffix = m.groupValues.getOrNull(2)?.uppercase().orEmpty()
+        val mult = when (suffix) {
+            "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return (num * mult).toLong()
     }
 
     private fun findMatchingUserObject(node: Any?, targetLower: String, depth: Int = 0): JSONObject? {
